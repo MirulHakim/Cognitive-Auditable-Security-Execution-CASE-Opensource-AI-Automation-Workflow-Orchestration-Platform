@@ -25,3 +25,5 @@ htmlcov/
 
 #Generic
 __pycache__/
+.venv/
+venv/
