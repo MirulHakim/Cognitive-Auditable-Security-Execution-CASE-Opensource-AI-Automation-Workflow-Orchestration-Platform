@@ -116,13 +116,13 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
           </h3>
         </button>
 
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="text-muted">Sort by:</span>
           {(["recent", "name", "status"] as SortField[]).map((field) => (
             <button
               key={field}
               onClick={() => handleSort(field)}
-              className={`capitalize px-2.5 py-1 rounded-md border transition-colors flex items-center gap-1 ${
+              className={`capitalize min-h-9 px-2.5 py-1 rounded-md border transition-colors flex items-center gap-1 ${
                 sortField === field
                   ? "bg-accent-primary/10 border-accent-primary/30 text-accent-primary"
                   : "border-subtle text-muted hover:text-secondary"
@@ -141,8 +141,11 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
       </div>
 
       {/* Table */}
-      <div className="overflow-x-auto">
-        <table className="w-full text-left border-collapse">
+      <div className="overflow-x-auto overscroll-x-contain">
+        <p className="px-4 pt-2 text-[10px] text-faint md:hidden">
+          Swipe sideways to see every column.
+        </p>
+        <table className="w-full min-w-[680px] text-left border-collapse">
           <thead>
             <tr className="border-b border-subtle text-[11px] uppercase tracking-wider text-muted bg-surface-sunken/30">
               <th className="py-3 px-4 font-medium">Workflow</th>
@@ -167,7 +170,7 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
                     key={item.id}
                     className="hover:bg-surface-sunken/40 transition-colors group"
                   >
-                    <td className="py-3 px-4">
+                    <td className="py-3 px-4 max-w-[280px]">
                       {/* With onSelectWorkflow (Workflows page) the name opens
                           the builder; without it (Dashboard) it renders as
                           plain static text — no link hover affordances. */}
@@ -175,12 +178,12 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
                         <button
                           type="button"
                           onClick={() => onSelectWorkflow(item.id)}
-                          className="font-medium text-secondary hover:text-accent-primary hover:underline transition-colors text-left block"
+                          className="font-medium text-secondary hover:text-accent-primary hover:underline transition-colors text-left block max-w-full truncate"
                         >
                           {item.name}
                         </button>
                       ) : (
-                        <span className="font-medium text-secondary text-left block select-none">
+                        <span className="font-medium text-secondary text-left block select-none truncate">
                           {item.name}
                         </span>
                       )}
@@ -270,7 +273,7 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
 
       {/* Pagination Footer */}
       {workflows.length > ITEMS_PER_PAGE && (
-        <div className="px-4 py-3 border-t border-subtle flex items-center justify-between text-xs text-muted">
+        <div className="px-4 py-3 border-t border-subtle flex flex-col gap-2 text-xs text-muted sm:flex-row sm:items-center sm:justify-between">
           <span>
             Showing <strong className="text-secondary">{startIndex + 1}</strong>{" "}
             to{" "}
@@ -280,7 +283,7 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
             of <strong className="text-secondary">{workflows.length}</strong>
           </span>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               disabled={currentPage === 1}

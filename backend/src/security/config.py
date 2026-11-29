@@ -44,6 +44,15 @@ def _csv(name: str, default: str = "") -> tuple[str, ...]:
     return tuple(part.strip() for part in _str(name, default).split(",") if part.strip())
 
 
+def _first(*names: str, default: str = "") -> str:
+    """Accept current and legacy key names without duplicating a value."""
+    for name in names:
+        value = _str(name)
+        if value:
+            return value
+    return default
+
+
 def _uuid(name: str, default: str) -> UUID:
     try:
         return UUID(_str(name, default))
@@ -81,18 +90,29 @@ class SecuritySettings:
     google_client_id: str = field(default_factory=lambda: _str("GOOGLE_CLIENT_ID"))
     google_client_secret: str = field(default_factory=lambda: _str("GOOGLE_CLIENT_SECRET"))
     google_redirect_uri: str = field(
-        default_factory=lambda: _str(
-            "AUTH_GOOGLE_REDIRECT_URI", "http://localhost:8000/api/auth/google/callback"
+        default_factory=lambda: _first(
+            "AUTH_GOOGLE_REDIRECT_URI",
+            "AUTH_REDIRECT_URI",
+            default="http://localhost:5174/api/auth/google/callback",
         )
     )
     google_hosted_domain: str = field(default_factory=lambda: _str("GOOGLE_HOSTED_DOMAIN"))
 
-    public_url: str = field(default_factory=lambda: _str("AUTH_PUBLIC_URL", "http://localhost:8000").rstrip("/"))
+    public_url: str = field(
+        default_factory=lambda: _first(
+            "AUTH_PUBLIC_URL", "PUBLIC_URL", default="http://localhost:5174"
+        ).rstrip("/")
+    )
     dashboard_url: str = field(default_factory=lambda: _str("DASHBOARD_URL", "http://localhost:5174"))
 
     invitation_ttl_minutes: int = field(default_factory=lambda: _int("AUTH_INVITATION_TTL_MINUTES", 120))
     dev_log_magic_links: bool = field(default_factory=lambda: _bool("AUTH_DEV_LOG_MAGIC_LINKS", False))
     invitation_app_name: str = field(default_factory=lambda: _str("AUTH_APP_NAME", "CASE"))
+    # Optional pre-login allow-list for the root admin. Empty means "the first
+    # person who completes Google sign-in on an admin-less database".
+    initial_admin_email: str = field(
+        default_factory=lambda: _str("INITIAL_ADMIN_EMAIL").strip().lower()
+    )
 
     smtp_host: str = field(default_factory=lambda: _str("SMTP_HOST"))
     smtp_port: int = field(default_factory=lambda: _int("SMTP_PORT", 587))

@@ -85,7 +85,7 @@ export const HashChainInspector: React.FC<HashChainInspectorProps> = ({
   return (
     <div className="bg-surface border border-subtle rounded-xl p-5 shadow-sm flex flex-col justify-between text-secondary">
       <div>
-        <div className="flex items-center justify-between pb-3 mb-4 border-b border-subtle">
+        <div className="flex items-center justify-between gap-2 pb-3 mb-4 border-b border-subtle">
           <div className="flex items-center gap-2">
             <FiLink className="text-accent-primary w-4 h-4" />
             <h3 className="text-sm font-semibold text-primary">
@@ -106,9 +106,9 @@ export const HashChainInspector: React.FC<HashChainInspectorProps> = ({
                   : "bg-background border-subtle/80 hover:border-strong"
               }`}
             >
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="flex items-center gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-semibold text-secondary">
                       Previous · #{previousRecord.sequence}
                     </span>
@@ -126,7 +126,7 @@ export const HashChainInspector: React.FC<HashChainInspectorProps> = ({
                   )}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex shrink-0 items-center gap-2">
                   <span className="text-[10px] text-faint hover:text-secondary">
                     {expandedCards.prev ? "Hide hashes" : "Show hashes"}
                   </span>
@@ -146,8 +146,8 @@ export const HashChainInspector: React.FC<HashChainInspectorProps> = ({
                 >
                   <div>
                     <span className="text-faint block">prev_hash</span>
-                    <div className="flex items-center justify-between bg-background p-1.5 rounded border border-subtle/60 mt-0.5">
-                      <span className="text-muted break-all select-all">
+                    <div className="flex items-start justify-between gap-2 bg-background p-1.5 rounded border border-subtle/60 mt-0.5">
+                      <span className="min-w-0 flex-1 text-muted break-all select-all">
                         {previousRecord.prevHash}
                       </span>
                       <button
@@ -167,8 +167,8 @@ export const HashChainInspector: React.FC<HashChainInspectorProps> = ({
 
                   <div>
                     <span className="text-faint block">hash</span>
-                    <div className="flex items-center justify-between bg-background p-1.5 rounded border border-subtle/60 mt-0.5">
-                      <span className="text-accent-primary break-all select-all">
+                    <div className="flex items-start justify-between gap-2 bg-background p-1.5 rounded border border-subtle/60 mt-0.5">
+                      <span className="min-w-0 flex-1 text-accent-primary break-all select-all">
                         {previousRecord.hash}
                       </span>
                       <button
@@ -207,9 +207,9 @@ export const HashChainInspector: React.FC<HashChainInspectorProps> = ({
                 : "bg-surface-sunken border-accent-primary/30 hover:border-accent-primary/50"
             }`}
           >
-            <div className="flex items-center justify-between">
-              <div>
-                <div className="flex items-center gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-bold text-primary">
                     This record · #{currentRecord.sequence}
                   </span>
@@ -227,7 +227,7 @@ export const HashChainInspector: React.FC<HashChainInspectorProps> = ({
                 )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2">
                 <span className="text-[10px] text-accent-primary hover:underline">
                   {expandedCards.current ? "Collapse" : "Expand hashes"}
                 </span>
@@ -247,8 +247,8 @@ export const HashChainInspector: React.FC<HashChainInspectorProps> = ({
               >
                 <div>
                   <span className="text-faint block">prev_hash</span>
-                  <div className="flex items-center justify-between bg-background p-1.5 rounded border border-subtle/80 mt-0.5">
-                    <span className="text-muted break-all select-all">
+                  <div className="flex items-start justify-between gap-2 bg-background p-1.5 rounded border border-subtle/80 mt-0.5">
+                    <span className="min-w-0 flex-1 text-muted break-all select-all">
                       {currentRecord.prevHash}
                     </span>
                     <button
@@ -268,8 +268,8 @@ export const HashChainInspector: React.FC<HashChainInspectorProps> = ({
 
                 <div>
                   <span className="text-faint block">hash</span>
-                  <div className="flex items-center justify-between bg-background p-1.5 rounded border border-accent-primary/30 mt-0.5">
-                    <span className="text-accent-primary font-medium break-all select-all">
+                  <div className="flex items-start justify-between gap-2 bg-background p-1.5 rounded border border-accent-primary/30 mt-0.5">
+                    <span className="min-w-0 flex-1 text-accent-primary font-medium break-all select-all">
                       {currentRecord.hash}
                     </span>
                     <button
@@ -321,7 +321,7 @@ export const HashChainInspector: React.FC<HashChainInspectorProps> = ({
           type="button"
           onClick={handleRecomputeHash}
           disabled={isVerifying}
-          className="px-3 py-1.5 rounded-lg border border-strong bg-surface-hover/80 hover:bg-surface-hover text-xs font-medium text-secondary transition-colors flex items-center gap-2 disabled:opacity-50"
+          className="min-h-11 w-full sm:w-auto px-3 py-2 rounded-lg border border-strong bg-surface-hover/80 hover:bg-surface-hover text-xs font-medium text-secondary transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
         >
           <FiRefreshCw
             className={`w-3.5 h-3.5 ${isVerifying ? "animate-spin" : ""}`}

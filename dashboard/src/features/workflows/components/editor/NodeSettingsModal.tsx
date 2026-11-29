@@ -521,7 +521,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({ node, onCl
               key={tab}
               type="button"
               onClick={() => setActiveTab(tab)}
-              className={`px-4 py-2.5 text-xs font-medium border-b-2 transition-colors ${
+            className={`min-h-11 px-4 py-2.5 text-xs font-medium border-b-2 transition-colors ${
                 activeTab === tab
                   ? "border-accent-primary text-accent-primary bg-accent-primary/5"
                   : "border-transparent text-muted hover:text-secondary"
@@ -536,13 +536,13 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({ node, onCl
           {activeTab === "general" ? renderGeneralTab() : renderAdvancedTab()}
         </div>
 
-        <div className="p-3 border-t border-subtle flex flex-wrap justify-end gap-2 shrink-0 bg-surface-sunken/30">
+        <div className="p-3 border-t border-subtle flex flex-col-reverse sm:flex-row sm:flex-wrap sm:justify-end gap-2 shrink-0 bg-surface-sunken/30">
           {node.type === "approval-human" ? (
             <>
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 rounded-lg border border-subtle text-xs font-medium text-muted hover:text-secondary hover:bg-surface-hover transition-colors"
+                className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center px-4 py-2 rounded-lg border border-subtle text-xs font-medium text-muted hover:text-secondary hover:bg-surface-hover transition-colors"
               >
                 Cancel
               </button>
@@ -552,7 +552,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({ node, onCl
                   updateFieldValue("reviewDecision", "rejected");
                   onClose();
                 }}
-                className="px-4 py-2 rounded-lg border border-danger/50 text-danger hover:bg-danger/10 font-semibold text-xs transition-colors inline-flex items-center gap-1.5"
+                className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center gap-1.5 px-4 py-2 rounded-lg border border-danger/50 text-danger hover:bg-danger/10 font-semibold text-xs transition-colors"
               >
                 <FiX className="w-3.5 h-3.5" />
                 Reject
@@ -563,7 +563,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({ node, onCl
                   updateFieldValue("reviewDecision", "approved");
                   onClose();
                 }}
-                className="px-4 py-2 rounded-lg bg-success hover:bg-success/85 text-black font-semibold text-xs transition-colors shadow-sm shadow-success/40 inline-flex items-center gap-1.5"
+                className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-success hover:bg-success/85 text-black font-semibold text-xs transition-colors shadow-sm shadow-success/40"
               >
                 <FiCheck className="w-3.5 h-3.5 stroke-[3]" />
                 Approve
@@ -574,14 +574,14 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({ node, onCl
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 rounded-lg border border-subtle text-xs font-medium text-muted hover:text-secondary hover:bg-surface-hover transition-colors"
+                className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center px-4 py-2 rounded-lg border border-subtle text-xs font-medium text-muted hover:text-secondary hover:bg-surface-hover transition-colors"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={handleSave}
-                className="px-4 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast font-semibold text-xs transition-colors shadow-sm shadow-accent-primary/40 inline-flex items-center gap-1.5"
+                className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast font-semibold text-xs transition-colors shadow-sm shadow-accent-primary/40"
               >
                 <FiSave className="w-3.5 h-3.5" />
                 Save Settings

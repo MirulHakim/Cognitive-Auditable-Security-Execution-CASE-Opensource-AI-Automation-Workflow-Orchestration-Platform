@@ -40,7 +40,7 @@ export const Notification: React.FC<NotificationDropdownProps> = ({
   };
 
   return (
-    <div className="absolute right-0 top-12 w-80 sm:w-96 bg-surface border border-subtle rounded-xl shadow-2xl z-50 overflow-hidden">
+    <div className="fixed left-3 right-3 top-20 w-auto bg-surface border border-subtle rounded-xl shadow-2xl z-50 overflow-hidden sm:absolute sm:left-auto sm:right-0 sm:top-12 sm:w-96">
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-subtle bg-surface-sunken/40">
         <div className="flex items-center gap-2">

@@ -202,7 +202,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const inputEntries = Object.entries(instance.input);
 
   return (
-    <div className="p-6 space-y-5 max-w-6xl mx-auto">
+    <div className="p-4 sm:p-6 lg:p-8 space-y-5 max-w-6xl mx-auto w-full">
       <button
         type="button"
         onClick={onBack}
@@ -218,7 +218,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
             <h1 className="text-lg font-bold text-primary tracking-tight">
               {instance.templateName}
             </h1>
-            <p className="mt-1 font-mono text-[10px] text-faint">{instance.instanceId}</p>
+            <p className="mt-1 break-all font-mono text-[10px] text-faint">{instance.instanceId}</p>
           </div>
           <StatusBadge status={instance.status} />
         </div>
@@ -347,12 +347,12 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                 placeholder="Comments (required to reject)"
                 className="mt-3 w-full bg-background border border-warning/40 rounded-lg px-3 py-2 text-xs text-primary focus:outline-none focus:border-warning"
               />
-              <div className="mt-3 flex gap-2">
+              <div className="mt-3 flex flex-col-reverse gap-2 sm:flex-row">
                 <button
                   type="button"
                   onClick={() => void respond(true)}
                   disabled={busy}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-success hover:bg-success-fill text-white text-xs font-semibold disabled:opacity-60"
+                  className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-success hover:bg-success-fill text-white text-xs font-semibold disabled:opacity-60"
                 >
                   <FiCheckCircle className="w-3.5 h-3.5" />
                   Approve &amp; continue
@@ -361,7 +361,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                   type="button"
                   onClick={() => void respond(false)}
                   disabled={busy}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-danger/40 text-danger hover:bg-danger/10 text-xs font-semibold disabled:opacity-60"
+                  className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-danger/40 text-danger hover:bg-danger/10 text-xs font-semibold disabled:opacity-60"
                 >
                   <FiXCircle className="w-3.5 h-3.5" />
                   Reject run
@@ -473,7 +473,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
           type="button"
           onClick={() => void cancel()}
           disabled={busy}
-          className="px-4 py-2 rounded-lg border border-strong bg-surface text-xs text-secondary hover:bg-surface-hover disabled:opacity-60"
+          className="min-h-11 w-full sm:w-auto px-4 py-2 rounded-lg border border-strong bg-surface text-xs text-secondary hover:bg-surface-hover disabled:opacity-60"
         >
           Cancel run
         </button>

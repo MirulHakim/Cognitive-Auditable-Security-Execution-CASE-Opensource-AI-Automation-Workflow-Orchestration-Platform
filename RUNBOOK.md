@@ -63,21 +63,30 @@ npm ci
 
 ### 1.3 Environment file
 
+`start-dev` creates this file for you on a fresh clone (see Section 2). To do it
+by hand instead:
+
 ```bash
 cp backend/.env.example backend/.env
 ```
 
-Edit `backend/.env` (never commit it). The shipped defaults already use port
-`5433` and the `case_workflow_db` database. Fill these in:
+The launcher generates `AUTH_JWT_SECRET` and `VAULT_MASTER_KEY` with a
+cryptographically secure random source and keeps the `:5174` URLs, so the only
+values it asks for are the two Google OAuth credentials. Never commit
+`backend/.env`.
+
+The shipped defaults already use port `5433` and the `case_workflow_db`
+database. The keys that matter:
 
 | Key | Value |
 |---|---|
 | `DATABASE_URL` | `postgresql://case_app:case_app_dev@127.0.0.1:5433/case_workflow_db` |
 | `CASE_MIGRATION_URL` | `postgresql://case_owner:case_owner_dev@127.0.0.1:5433/case_workflow_db` |
 | `CASE_WORKSPACE_ID` | keep the template UUID |
-| `AUTH_JWT_SECRET` | long random string |
-| `VAULT_MASTER_KEY` | exactly 32 bytes, hex (64 characters) |
+| `AUTH_JWT_SECRET` | generated on first run; long random string |
+| `VAULT_MASTER_KEY` | generated on first run; exactly 32 bytes, hex (64 characters) |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OAuth Web client |
+| `INITIAL_ADMIN_EMAIL` | optional; reserve the root admin for one address |
 
 Generate the two secrets (same commands in PowerShell, Git Bash, macOS, Linux):
 
@@ -89,8 +98,9 @@ python -c "import secrets; print(secrets.token_hex(32))"       # VAULT_MASTER_KE
 `VAULT_MASTER_KEY` encrypts every stored integration credential. Changing it
 makes existing vault rows unreadable (members must reconnect), so keep it.
 
-SMTP is optional: with `AUTH_DEV_LOG_MAGIC_LINKS=true` and blank `SMTP_*`,
-invitation links are printed in the backend log.
+SMTP is optional at this stage: the first-login wizard can seal a platform
+mailbox in PostgreSQL, or you can skip it and print invitation links in the
+backend log with `AUTH_DEV_LOG_MAGIC_LINKS=true`.
 
 ### 1.4 Google OAuth redirect URI
 
@@ -131,7 +141,9 @@ Both options start PostgreSQL for you. Choose one.
 
 One command does all of this:
 
-1. checks `backend/.env` exists and warns about empty/placeholder secrets;
+1. on a fresh clone, creates `backend/.env` from the example, generates
+   `AUTH_JWT_SECRET` and `VAULT_MASTER_KEY`, keeps the `:5174` URLs and asks
+   only for `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`; later runs skip prompts;
 2. creates `backend/.venv` and installs requirements if missing or changed;
 3. runs `npm ci` if `dashboard/node_modules` is missing;
 4. `docker compose up -d postgres`, then waits for the container to report
@@ -144,6 +156,8 @@ One command does all of this:
 
 Open `http://localhost:5174`. Edit Python or React files and each side reloads.
 `Ctrl+C` stops both apps; PostgreSQL keeps running (see Section 4 to stop it).
+The first Google sign-in on an admin-less database becomes root admin and lands
+on `/setup` (Section 3).
 
 If the default ports are taken, move both:
 
@@ -160,7 +174,7 @@ The script points the Vite proxy at the chosen API port.
 ### Option B — all-in-one Docker (no local Python or Node)
 
 ```bash
-cp backend/.env.example backend/.env    # once, then edit it
+cp backend/.env.example backend/.env    # once; then set Google + generated secrets (1.3)
 docker compose up -d --build
 ```
 
@@ -172,6 +186,10 @@ What Compose does:
    answers;
 3. starts `dashboard` only after the backend `/health` check passes, and serves
    Vite on `:5174` with `/api` proxied to `http://backend:8000`.
+
+The backend container also maps `host.docker.internal` to the host gateway, so
+the wizard's **Docker container** Ollama preset works on Windows, macOS and
+Linux.
 
 The first build takes a few minutes.
 
@@ -192,16 +210,69 @@ curl http://127.0.0.1:8000/health
 
 ---
 
-## 3. First-Time Root Admin Bootstrap
+## 3. First Login: Zero-SQL Root Admin + Setup Wizard
 
-Sign-in is Google-only, and the first admin has to exist before anyone can
-invite the rest.
+Sign-in is Google-only and the first admin has to exist before anyone can be
+invited. There is no SQL step.
 
-**Automatic:** if the `operators` table is empty, the first Google sign-in
-becomes the root **admin**.
+### 3.1 Who becomes the root admin
 
-**Explicit seed (works on an existing database too):** insert the Google account
-email as an admin, then sign in with that same address:
+When the database has **no active admin**:
+
+- with `INITIAL_ADMIN_EMAIL` empty (the default), the **first Google account**
+  to complete sign-in is created as the root `ADMIN` and sent straight to
+  `/setup`;
+- with `INITIAL_ADMIN_EMAIL` set, only that address may claim the role. Anyone
+  else who signs in before the root admin sees `INVITATION_REQUIRED`.
+
+The decision is made atomically under a PostgreSQL advisory lock, so two people
+signing in at once cannot both become root admin. The event is logged as
+`ROOT_ADMIN_INITIALIZED`.
+
+Once at least one active admin exists, every uninvited account is redirected to
+`/login?error=INVITATION_REQUIRED`. There is no self-service sign-up.
+
+### 3.2 Finish configuration in the browser (`/setup`)
+
+The setup wizard is admin-only and appears before the dashboard until it is
+complete. Non-admin members see "Workspace setup is in progress" if they sign in
+early.
+
+1. **Workspace identity** — any human name (`CASE Lab`, `Acme Operations`). The
+   UUID underneath is `workspace_id`, the identifier the audit module validates;
+   it is displayed read-only.
+2. **AI engine (Ollama)** — choose one:
+   - **Localhost** → `http://127.0.0.1:11434` (Ollama on this computer);
+   - **Docker container** → `http://host.docker.internal:11434` (backend in
+     Compose, Ollama on the host; `docker-compose.yml` adds the required
+     `host.docker.internal:host-gateway` mapping on Linux);
+   - **Custom URL** → a remote/reverse-proxied endpoint plus an optional API
+     token.
+   **Test connection** calls `GET {url}/api/tags` (5 s timeout) and fills the
+   model dropdown with the installed models. The default model is
+   `qwen3.5:9b`.
+3. **Outbound email (SMTP)** — the platform Gmail address and its 16-character
+   Google App Password. CASE verifies the STARTTLS sign-in before saving. Choose
+   **Skip for now** to print invitation links in the backend log instead.
+
+Every submitted secret is verified live, then sealed with the same
+AES-256-GCM helper as the integration vault (`cipher_text` + fresh `iv` +
+`auth_tag`) and stored in `workspace_settings`. No endpoint returns the secret or
+the ciphertext; status exposes only booleans and a masked address. AI and
+invitation email read the decrypted values from memory immediately after saving
+— no restart.
+
+The same settings can be changed later in **Settings → Workspace & System
+Settings** (admin only).
+
+Admins then invite operators/auditors from the dashboard. Invitations use the
+wizard mailbox when configured, otherwise `.env` SMTP, otherwise the backend log
+when `AUTH_DEV_LOG_MAGIC_LINKS=true`.
+
+### 3.3 Optional: seed an admin with SQL (existing databases)
+
+Only needed for an older database you do not want to re-bootstrap. Insert the
+Google address as an admin, then sign in with that same address:
 
 ```bash
 docker compose exec postgres psql -U postgres -d case_workflow_db -c "INSERT INTO operators (operator_id, display_name, role, email) VALUES ('root-admin', 'Root Admin', 'admin', 'you@example.com') ON CONFLICT DO NOTHING;"
@@ -213,19 +284,15 @@ Or from the host, through the published port `5433`:
 psql "postgresql://case_owner:case_owner_dev@127.0.0.1:5433/case_workflow_db" -c "INSERT INTO operators (operator_id, display_name, role, email) VALUES ('root-admin', 'Root Admin', 'admin', 'you@example.com') ON CONFLICT DO NOTHING;"
 ```
 
-Replace `you@example.com` with the Google account you will sign in with. On the
-first sign-in the Google account is linked to that row (email match is
-case-insensitive) and keeps the `admin` role.
+Replace `you@example.com` with the Google account you will sign in with. The
+first sign-in links the account by email (case-insensitive) and keeps the
+`admin` role.
 
 Check the roster:
 
 ```bash
 docker compose exec postgres psql -U postgres -d case_workflow_db -c "SELECT operator_id, email, role, revoked_at FROM operators ORDER BY created_at;"
 ```
-
-Admins then invite operators/auditors from the dashboard. Invitations are
-emailed through SMTP, or printed in the backend log when
-`AUTH_DEV_LOG_MAGIC_LINKS=true`.
 
 ---
 
@@ -267,7 +334,7 @@ npm run preview                              # http://localhost:4174
 
 ```bash
 cd backend
-python -m pytest tests -q                    # 701 passed, 57 skipped
+python -m pytest tests -q                    # 714 passed, 57 skipped
 python -m pytest tests/security -q           # one suite
 
 cd dashboard
@@ -284,14 +351,21 @@ python -m src.storage.migrate
 python -m src.storage.checkpoint_setup
 ```
 
-Then repeat the Section 3 seed if you need the admin row back.
+Then sign in again: with no active admin, the first Google sign-in becomes root
+admin and `/setup` runs from a clean slate.
 
 ### Troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
 | Backend hangs on DB connect (Windows) | `127.0.0.1`, not `localhost`; start via `run.py`, not bare `uvicorn` |
-| `start-dev` says `.env` is missing | `cp backend/.env.example backend/.env`, then fill the required keys |
+| `start-dev` asks for Google credentials every time | It only prompts when `backend/.env` is missing; check the script runs from the repo root |
+| Admin is sent to `/setup` and wants a different root admin | There is no in-app "change root admin". Set `INITIAL_ADMIN_EMAIL` **before** the first sign-in, or update the claimed row with SQL (`UPDATE operators SET role='operator' WHERE lower(email)=lower('wrong@example.com');`) and seed the intended address (Section 3.3) |
+| Non-admin sees the waiting screen | Expected while `setupCompleted=false`; the root/admin must finish `/setup` first |
+| Setup says `VAULT_NOT_CONFIGURED` | `VAULT_MASTER_KEY` is missing or not 32 bytes; rerun `start-dev` or regenerate it (existing secrets become unreadable) |
+| Setup test says `OLLAMA_UNREACHABLE` | Check the URL and that Ollama answers `GET /api/tags`; inside Docker use `http://host.docker.internal:11434` |
+| Invitations are not emailed | Set the mailbox in the wizard, or use `AUTH_DEV_LOG_MAGIC_LINKS=true` and read the backend log |
+| `workspace_settings` does not exist after a pull | `cd backend && python -m src.storage.migrate` (migration 008) |
 | PostgreSQL never becomes healthy | `docker compose logs postgres`; another Postgres on `5433`? |
 | `CASE_MIGRATION_URL` error | Migrations must run as `case_owner`, not `case_app` |
 | `permission denied for schema public` | Recreate the volume (`down -v`) or run the `ALTER DATABASE`/`ALTER SCHEMA` lines from `01_roles.sql` as `postgres` |
@@ -325,6 +399,7 @@ machines. Reinstall dependencies and rerun migrations instead.
 | Health | `GET /health` | DB + workflow readiness |
 | Auth | `/api/auth/*` | Google start/callback, refresh, logout, me, presence |
 | Members | `/api/operators/*` | Roster, roles, revocation, invitations |
+| Setup | `/api/setup/*` | Status, Ollama test, complete wizard, update settings (admin) |
 | Vault | `/api/auth/vault` | Per-operator Telegram/Gmail secrets (write-only; status exposes only a verified label) |
 | Templates | `/api/templates/*` | Draft, approve, activate, versions |
 | Runs | `/api/instances/*` | Start, gates, intake, cancel, timeline |

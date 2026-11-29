@@ -36,6 +36,11 @@ services:
   backend:
     build: ./backend
     container_name: case-backend
+    # Let a containerised backend reach Ollama running on the host. The Setup
+    # Wizard's "Docker Container" preset uses http://host.docker.internal:11434.
+    # Docker Desktop provides this name; on Linux host-gateway wires it up.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     env_file:
       # Optional so `docker compose up postgres` works on a fresh clone.
       - path: ./backend/.env

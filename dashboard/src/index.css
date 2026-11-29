@@ -1,6 +1,39 @@
 @import "tailwindcss";
 
 /* ==========================================================================
+   Viewport guards
+   --------------------------------------------------------------------------
+   `w-screen`/fixed widths must never turn into a horizontal page scroll on
+   phones. Panels that are intentionally wider (data tables, canvas) scroll
+   inside their own container instead.
+   ========================================================================== */
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  overflow-x: hidden;
+}
+
+/* Mobile browsers zoom the viewport when a focused form control is under
+   16px. Unlayered on purpose: it must win over the dense `text-xs` utilities. */
+@media (max-width: 767px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select,
+  textarea {
+    font-size: 16px;
+    line-height: 1.4;
+  }
+}
+
+/* ==========================================================================
    CASE Design Tokens
    --------------------------------------------------------------------------
    Runtime theme variables live WITHOUT the `--color-` prefix because

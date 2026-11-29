@@ -52,6 +52,7 @@ from .verification import (
     verify_gmail_app_password,
     verify_telegram_token,
 )
+from .workspace import get_runtime
 
 logger = logging.getLogger(__name__)
 
@@ -229,6 +230,7 @@ class AuthService:
             email=profile.email,
             display_name=profile.name,
             workspace_id=str(self.settings.workspace_id),
+            initial_admin_email=self.settings.initial_admin_email,
         )
         if bootstrapped is not None:
             # TODO(audit-catalogue): awaiting teammate mapping for ROOT_ADMIN_INITIALIZED
@@ -478,7 +480,26 @@ class Mailer:
         self.settings = settings
 
     async def send_invitation(self, *, email: str, role: str, magic_link: str) -> str:
-        if not self.settings.smtp_configured:
+        # Workspace Settings (sealed in PostgreSQL, projected into memory) take
+        # precedence; .env SMTP remains the fallback for existing installs.
+        runtime = get_runtime()
+        if runtime.smtp_configured:
+            host = runtime.smtp_host
+            port = runtime.smtp_port
+            username = runtime.smtp_user
+            password = runtime.smtp_password
+            use_tls = False
+            start_tls = True
+            sender = runtime.smtp_user or ""
+        elif self.settings.smtp_configured:
+            host = self.settings.smtp_host
+            port = self.settings.smtp_port
+            username = self.settings.smtp_user or None
+            password = self.settings.smtp_password or None
+            use_tls = self.settings.smtp_secure
+            start_tls = not self.settings.smtp_secure
+            sender = self.settings.smtp_from
+        else:
             if self.settings.dev_log_magic_links:
                 # Development only: this link is a credential. Never enable in production.
                 logger.info("invitation.magic_link email=%s role=%s link=%s", email, role, magic_link)
@@ -492,7 +513,7 @@ class Mailer:
             ttl_minutes=self.settings.invitation_ttl_minutes,
         )
         message = EmailMessage()
-        message["From"] = self.settings.smtp_from
+        message["From"] = sender
         message["To"] = email
         message["Subject"] = f"Your {self.settings.invitation_app_name} invitation"
         if self.settings.smtp_reply_to:
@@ -503,12 +524,12 @@ class Mailer:
         try:
             await aiosmtplib.send(
                 message,
-                hostname=self.settings.smtp_host,
-                port=self.settings.smtp_port,
-                username=self.settings.smtp_user or None,
-                password=self.settings.smtp_password or None,
-                use_tls=self.settings.smtp_secure,
-                start_tls=not self.settings.smtp_secure,
+                hostname=host,
+                port=port,
+                username=username,
+                password=password,
+                use_tls=use_tls,
+                start_tls=start_tls,
                 timeout=20,
             )
         except Exception as exc:

@@ -74,7 +74,7 @@ export const AuditView: React.FC = () => {
   const nextRecord = selection.next ? toRecord(selection.next) : null;
 
   return (
-    <div className="p-6 space-y-6 max-w-7xl mx-auto text-primary">
+    <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto w-full text-primary">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <button
@@ -91,7 +91,7 @@ export const AuditView: React.FC = () => {
           <p className="text-xs text-muted mt-0.5">{record.displayTime}</p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${
               record.outcome === "Success"
@@ -109,7 +109,7 @@ export const AuditView: React.FC = () => {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
         <RecordDetailsCard record={record} />
         <HashChainInspector
           currentRecord={record}

@@ -83,6 +83,44 @@ export interface Me {
   permissions: string[];
 }
 
+/** `GET /api/setup/status` — booleans and labels only, never a secret. */
+export interface SetupStatus {
+  setupCompleted: boolean;
+  /** Valid UUID used by the audit module; the name is the human label. */
+  workspaceId: string;
+  workspaceName: string;
+  ollamaBaseUrl: string;
+  ollamaModel: string;
+  ollamaHasToken: boolean;
+  smtpConfigured: boolean;
+  smtpUserMasked: string | null;
+}
+
+/** `POST /api/setup/test-ollama` — `/api/tags` succeeded. */
+export interface OllamaTestResult {
+  ok: true;
+  models: string[];
+}
+
+export interface SetupCompleteInput {
+  workspaceName: string;
+  ollamaBaseUrl: string;
+  ollamaModel: string;
+  ollamaApiKey?: string;
+  smtpUser?: string;
+  smtpAppPassword?: string;
+  skipSmtp?: boolean;
+}
+
+export interface WorkspaceSettingsInput {
+  workspaceName?: string;
+  ollamaBaseUrl?: string;
+  ollamaModel?: string;
+  ollamaApiKey?: string;
+  smtpUser?: string;
+  smtpAppPassword?: string;
+}
+
 /** Persisted per account; null means the member never chose a theme. */
 export type ThemePreference = "light" | "dark" | "system";
 
@@ -316,6 +354,46 @@ export interface AuditVerification {
   brokenAt: number | null;
   checkedAt: string;
   headHash: string;
+}
+
+/* ---------------- layered ingress whitelist ---------------- */
+
+export type WhitelistScope = "WORKSPACE" | "PERSONAL";
+export type WhitelistChannel = "GMAIL" | "TELEGRAM";
+export type WhitelistMatchType = "EXACT" | "DOMAIN";
+
+export interface WhitelistEntry {
+  id: string;
+  scope: WhitelistScope;
+  channel: WhitelistChannel;
+  matchType: WhitelistMatchType;
+  /** Normalised email, @domain or Telegram id/handle. */
+  identifier: string;
+  label: string | null;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface WhitelistListResult {
+  workspaceEntries: WhitelistEntry[];
+  personalEntries: WhitelistEntry[];
+  /** True only for ADMINs; the server re-checks every mutation. */
+  canManageWorkspace: boolean;
+}
+
+export interface WhitelistEntryInput {
+  scope: WhitelistScope;
+  channel: WhitelistChannel;
+  matchType: WhitelistMatchType;
+  identifier: string;
+  label?: string;
+}
+
+export interface IngressTestResult {
+  allowed: boolean;
+  matchedScope: WhitelistScope | null;
+  matchedEntryId: string | null;
+  reasonCode: string;
 }
 
 export interface ApiErrorDetails {

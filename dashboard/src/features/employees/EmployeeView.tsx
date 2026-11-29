@@ -3,6 +3,7 @@ import { FiUserPlus, FiSearch, FiFilter, FiDownloadCloud, FiX } from "react-icon
 import EmployeeList, { type Employee } from "./components/EmployeeList";
 import EmployeeStats from "./components/EmployeeStats";
 import ConfirmModal from "../../components/ConfirmModal";
+import { Select } from "../../components/Select";
 import {
   deleteMember,
   errorMessage,
@@ -227,7 +228,7 @@ export const EmployeeView: React.FC = () => {
   const isAdmin = can("users:manage");
 
   return (
-    <div className="w-full min-h-screen bg-background text-primary p-6 flex flex-col gap-6">
+    <div className="w-full min-h-full bg-background text-primary p-4 sm:p-6 lg:p-8 flex flex-col gap-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-primary tracking-wide">
@@ -240,11 +241,11 @@ export const EmployeeView: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center sm:gap-2.5">
           <button
             type="button"
             onClick={exportCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-subtle bg-surface hover:bg-surface-hover text-xs font-medium text-secondary transition-colors"
+            className="inline-flex min-h-11 w-full items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-subtle bg-surface hover:bg-surface-hover text-xs font-medium text-secondary transition-colors sm:w-auto"
           >
             <FiDownloadCloud className="w-3.5 h-3.5 text-muted" />
             <span>Export CSV</span>
@@ -253,7 +254,7 @@ export const EmployeeView: React.FC = () => {
             <button
               type="button"
               onClick={() => setInviteOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast font-semibold text-xs transition-colors shadow-sm shadow-accent-primary/40"
+              className="inline-flex min-h-11 w-full items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast font-semibold text-xs transition-colors shadow-sm shadow-accent-primary/40 sm:w-auto"
             >
               <FiUserPlus className="w-4 h-4 stroke-[2.5]" />
               <span>Invite Member</span>
@@ -292,21 +293,23 @@ export const EmployeeView: React.FC = () => {
           />
         </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto">
+        <div className="flex w-full items-center gap-2 sm:w-auto">
           <div className="flex items-center gap-1.5 text-xs text-muted">
             <FiFilter className="w-3.5 h-3.5 text-accent-primary" />
             <span>Filter Role:</span>
           </div>
-          <select
+          <Select
             value={roleFilter}
-            onChange={(e) => setRoleFilter(e.target.value)}
-            className="bg-background border border-subtle text-xs text-primary rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-accent-primary/50"
-          >
-            <option value="all">All Roles</option>
-            <option value="admin">Admins</option>
-            <option value="staff">Staff</option>
-            <option value="auditor">Auditors</option>
-          </select>
+            onChange={setRoleFilter}
+            ariaLabel="Filter by role"
+            className="min-w-0 flex-1 sm:w-40 sm:flex-none"
+            options={[
+              { value: "all", label: "All Roles" },
+              { value: "admin", label: "Admins" },
+              { value: "staff", label: "Staff" },
+              { value: "auditor", label: "Auditors" },
+            ]}
+          />
         </div>
       </div>
 
@@ -346,19 +349,19 @@ export const EmployeeView: React.FC = () => {
 
       {inviteOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="bg-surface border border-subtle rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
-            <div className="p-4 border-b border-subtle flex items-center justify-between">
+          <div className="bg-surface border border-subtle rounded-2xl w-[calc(100vw-2rem)] max-w-md max-h-[90dvh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="p-4 border-b border-subtle flex items-center justify-between gap-2 shrink-0">
               <h3 className="text-sm font-semibold text-primary">Invite a member</h3>
               <button
                 type="button"
                 onClick={() => setInviteOpen(false)}
-                className="text-muted hover:text-primary p-1 rounded-lg hover:bg-surface-hover"
+                className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-muted hover:text-primary hover:bg-surface-hover"
                 aria-label="Close invite"
               >
                 <FiX className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-4 space-y-3">
+            <div className="p-4 space-y-3 overflow-y-auto">
               <label className="block">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-muted">
                   Work email
@@ -374,27 +377,29 @@ export const EmployeeView: React.FC = () => {
                 <span className="text-[10px] font-bold uppercase tracking-wider text-muted">
                   Role
                 </span>
-                <select
+                <Select
                   value={inviteRole}
-                  onChange={(event) =>
-                    setInviteRole(event.target.value as "operator" | "auditor")
+                  onChange={(next) =>
+                    setInviteRole(next as "operator" | "auditor")
                   }
-                  className="mt-1 w-full bg-background border border-subtle rounded-lg px-3 py-2 text-xs text-primary focus:outline-none focus:border-accent-primary/50"
-                >
-                  <option value="operator">Operator — create, approve, run</option>
-                  <option value="auditor">Auditor — read only</option>
-                </select>
+                  ariaLabel="Role"
+                  className="mt-1 w-full"
+                  options={[
+                    { value: "operator", label: "Operator — create, approve, run" },
+                    { value: "auditor", label: "Auditor — read only" },
+                  ]}
+                />
               </label>
               <p className="text-[11px] text-faint leading-relaxed">
                 We email a single-use magic link from the CASE system account. It
                 expires in 2 hours. The person stays <strong>Pending</strong> until
                 they accept; only then does presence tracking start.
               </p>
-              <div className="flex justify-end gap-2 pt-1">
+              <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
                 <button
                   type="button"
                   onClick={() => setInviteOpen(false)}
-                  className="px-3 py-1.5 rounded-lg border border-strong text-xs text-secondary hover:bg-surface-hover"
+                  className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center px-3 py-2 rounded-lg border border-strong text-xs text-secondary hover:bg-surface-hover"
                 >
                   Cancel
                 </button>
@@ -402,7 +407,7 @@ export const EmployeeView: React.FC = () => {
                   type="button"
                   onClick={() => void handleInvite()}
                   disabled={busy || !inviteEmail.includes("@")}
-                  className="px-3.5 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast text-xs font-semibold disabled:opacity-50"
+                  className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center px-3.5 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast text-xs font-semibold disabled:opacity-50"
                 >
                   {busy ? "Sending…" : "Send invitation"}
                 </button>
@@ -414,7 +419,7 @@ export const EmployeeView: React.FC = () => {
 
       {roleTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="bg-surface border border-subtle rounded-2xl w-full max-w-sm shadow-2xl p-5 space-y-3">
+          <div className="bg-surface border border-subtle rounded-2xl w-[calc(100vw-2rem)] max-w-sm max-h-[90dvh] overflow-y-auto shadow-2xl p-5 space-y-3">
             <h3 className="text-sm font-semibold text-primary">
               Change role — {roleTarget.displayName}
             </h3>
@@ -448,11 +453,11 @@ export const EmployeeView: React.FC = () => {
                 Admin roles are provisioned outside this module.
               </p>
             )}
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <button
                 type="button"
                 onClick={() => setRoleTarget(null)}
-                className="px-3 py-1.5 rounded-lg border border-strong text-xs text-secondary hover:bg-surface-hover"
+                className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center px-3 py-2 rounded-lg border border-strong text-xs text-secondary hover:bg-surface-hover"
               >
                 Cancel
               </button>
@@ -460,7 +465,7 @@ export const EmployeeView: React.FC = () => {
                 type="button"
                 onClick={() => void handleSaveRole()}
                 disabled={busy}
-                className="px-3.5 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast text-xs font-semibold disabled:opacity-50"
+                className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center px-3.5 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast text-xs font-semibold disabled:opacity-50"
               >
                 Save role
               </button>

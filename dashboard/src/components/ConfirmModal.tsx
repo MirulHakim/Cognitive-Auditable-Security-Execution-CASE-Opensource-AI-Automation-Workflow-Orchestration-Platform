@@ -57,8 +57,8 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-      <div className="bg-surface border border-subtle rounded-2xl w-full max-w-sm shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-        <div className="p-4 border-b border-subtle flex items-center justify-between">
+      <div className="bg-surface border border-subtle rounded-2xl w-[calc(100vw-2rem)] max-w-sm max-h-[90dvh] flex flex-col shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+        <div className="p-4 border-b border-subtle flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2.5">
             <div
               className={`w-7 h-7 rounded-lg border flex items-center justify-center ${styles.iconBg} ${styles.iconColor}`}
@@ -70,28 +70,29 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           <button
             type="button"
             onClick={onCancel}
-            className="text-muted hover:text-primary p-1 rounded-lg hover:bg-surface-hover transition-colors"
+            className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-muted hover:text-primary hover:bg-surface-hover transition-colors"
+            aria-label="Close dialog"
           >
             <FiX className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-5">
+        <div className="p-5 overflow-y-auto">
           <p className="text-xs text-secondary leading-relaxed">{message}</p>
         </div>
 
-        <div className="px-5 py-3.5 bg-surface-sunken/40 border-t border-subtle flex items-center justify-end gap-2 text-xs">
+        <div className="px-5 py-3.5 bg-surface-sunken/40 border-t border-subtle flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 text-xs shrink-0">
           <button
             type="button"
             onClick={onCancel}
-            className="px-3.5 py-1.5 rounded-lg border border-strong text-secondary hover:bg-surface-hover transition-colors font-medium"
+            className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center px-3.5 py-2 rounded-lg border border-strong text-secondary hover:bg-surface-hover transition-colors font-medium"
           >
             {cancelLabel}
           </button>
           <button
             type="button"
             onClick={onConfirm}
-            className={`px-3.5 py-1.5 rounded-lg font-semibold transition-colors shadow-sm ${styles.btnColor}`}
+            className={`inline-flex min-h-11 w-full sm:w-auto items-center justify-center px-3.5 py-2 rounded-lg font-semibold transition-colors shadow-sm ${styles.btnColor}`}
           >
             {confirmLabel}
           </button>
