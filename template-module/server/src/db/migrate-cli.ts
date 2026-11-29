@@ -22,7 +22,7 @@ loadEnv({ path: join(serverRoot, ".env") });
 loadEnv();
 
 const DEFAULT_DATABASE_URL =
-  "postgresql://postgres:postgres@127.0.0.1:5432/template_module";
+  "postgresql://postgres:postgres@127.0.0.1:5433/case_workflow_db";
 
 /** host:port/database — never the credentials. */
 function describeTarget(connectionString: string): string {

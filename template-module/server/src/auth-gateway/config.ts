@@ -223,11 +223,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AuthGatewayCon
     databaseUrl:
       env.AUTH_DATABASE_URL?.trim() ||
       env.DATABASE_URL ||
-      "postgresql://postgres:postgres@127.0.0.1:5432/template_module",
+      "postgresql://postgres:postgres@127.0.0.1:5433/case_workflow_db",
     autoMigrate: bool(env.AUTH_AUTO_MIGRATE, true),
     nodeApiUrl,
     fastapiUrl,
-    fastapiPrefixes: csv(env.AUTH_FASTAPI_PREFIXES, ["/api/v1"]).map(trimSlash),
+    // The current stack serves every workflow route from FastAPI, so /api is
+    // the default. Legacy deployments can still narrow this to /api/v1.
+    fastapiPrefixes: csv(env.AUTH_FASTAPI_PREFIXES, ["/api"]).map(trimSlash),
     corsOrigins: csv(env.AUTH_CORS_ORIGINS, [publicUrl]),
     workspaceId: workspaceId.toLowerCase(),
     jwt: {

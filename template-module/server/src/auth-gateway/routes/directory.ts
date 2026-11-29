@@ -78,7 +78,10 @@ async function fetchLegacyMembers(
   operatorId: string,
   doFetch: typeof fetch,
 ): Promise<LegacyMember[]> {
-  if (!config.nodeApiUrl) {
+  // FastAPI now owns /api/operators in the unified stack. Fall back to the
+  // legacy Express API only when FastAPI is not configured.
+  const workflowApiUrl = config.fastapiUrl ?? config.nodeApiUrl;
+  if (!workflowApiUrl) {
     throw new GatewayError(
       503,
       "UPSTREAM_NOT_CONFIGURED",
@@ -87,7 +90,7 @@ async function fetchLegacyMembers(
   }
 
   try {
-    const response = await doFetch(`${config.nodeApiUrl}/api/operators`, {
+    const response = await doFetch(`${workflowApiUrl}/api/operators`, {
       headers: {
         accept: "application/json",
         // The legacy API authenticates this header. The value comes from the

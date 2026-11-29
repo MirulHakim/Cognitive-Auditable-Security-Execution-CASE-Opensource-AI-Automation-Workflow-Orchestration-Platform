@@ -622,7 +622,7 @@ The invitee must sign in with the **exact invited Google address**. Invitation a
 | Vite fails with a Node engine or `crypto` error | Node is older than Vite 8's minimum | Install Node 22 LTS or newer, then reinstall in `dashboard/` |
 | `ECONNREFUSED 127.0.0.1:5432` | PostgreSQL is not running, or the port is occupied by another install | `docker compose ps`; use `127.0.0.1`, not `localhost` |
 | `port is already allocated` on `5432` | A native PostgreSQL service owns the port | Stop it, or change the Compose host port and update both database URLs |
-| Migrations say `target: .../template_module` | `.env` is missing or not being loaded | Create `template-module/server/.env` from `.env.example` and run the command from `template-module/server` |
+| Migrations say `target: .../case_workflow_db` | `.env` is missing or not being loaded | Create `template-module/server/.env` from `.env.example` and run the command from `template-module/server` |
 | Gateway exits: `VAULT_MASTER_KEY is required` | Key missing from `.env` | Generate a 32-byte key and paste it in |
 | Gateway exits: `VAULT_MASTER_KEY must decode to exactly 32 bytes` | Key is a passphrase or wrong length | Use `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"` |
 | `audit_events is missing` | Gateway started before legacy migrations | Run `npm run migrate` first |

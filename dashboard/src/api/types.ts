@@ -6,7 +6,19 @@ export type StepType =
   | "approval"
   | "intake"
   | "document"
-  | "notification";
+  | "notification"
+  | "trigger_webhook"
+  | "trigger_cron"
+  | "trigger_email"
+  | "trigger_telegram"
+  | "llm_agent"
+  | "agent_react"
+  | "logic_condition"
+  | "http_request"
+  | "document_reader"
+  | "db_query"
+  | "gmail"
+  | "telegram";
 
 /** File kinds an intake step may require. */
 export type FileType = "pdf" | "jpg" | "jpeg" | "png";
@@ -162,6 +174,8 @@ export interface WorkflowStep {
   acceptedFileTypes?: FileType[];
   /** intake only — what the AI should read from the upload. */
   instruction?: string;
+  /** Per-node settings. The graph editor also keeps its outgoing wires here. */
+  config?: Record<string, unknown>;
   /** Canvas arrangement from the step editor; execution order stays array order. */
   position?: { x: number; y: number };
 }

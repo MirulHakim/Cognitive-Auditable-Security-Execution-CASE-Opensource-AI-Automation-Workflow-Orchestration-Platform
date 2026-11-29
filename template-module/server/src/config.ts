@@ -30,7 +30,7 @@ export const config = {
   port: port(process.env.PORT, 8000),
   databaseUrl:
     process.env.DATABASE_URL ??
-    "postgresql://postgres:postgres@127.0.0.1:5432/template_module",
+    "postgresql://postgres:postgres@127.0.0.1:5433/case_workflow_db",
   autoMigrate: bool(process.env.AUTO_MIGRATE, true),
   /** Where `document` steps write their generated files. */
   documentOutputDir:

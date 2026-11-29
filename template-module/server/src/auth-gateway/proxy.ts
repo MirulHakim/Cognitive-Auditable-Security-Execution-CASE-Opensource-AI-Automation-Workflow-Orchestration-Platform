@@ -54,8 +54,10 @@ export function createProxy(config: AuthGatewayConfig): RequestHandler {
     // This middleware is mounted at /api, so req.path is relative. Routing
     // decisions and the forwarded URL must use the full original path.
     const path = req.originalUrl.split("?")[0] ?? req.path;
+    // Prefer FastAPI for workflow routes. The legacy Express server is only a
+    // fallback for deployments that have not migrated yet.
     const target = isFastApiPath(path, config.fastapiPrefixes)
-      ? config.fastapiUrl
+      ? config.fastapiUrl ?? config.nodeApiUrl
       : config.nodeApiUrl;
 
     if (!target) {

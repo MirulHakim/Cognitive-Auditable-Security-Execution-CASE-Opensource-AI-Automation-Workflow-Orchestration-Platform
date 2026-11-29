@@ -55,7 +55,7 @@ class Settings:
     port: int = field(default_factory=lambda: _int("PORT", 8000))
     database_url: str = field(
         default_factory=lambda: _str(
-            "DATABASE_URL", "postgresql://postgres:postgres@127.0.0.1:5433/template_module"
+            "DATABASE_URL", "postgresql://postgres:postgres@127.0.0.1:5433/case_workflow_db"
         )
     )
     auto_migrate: bool = field(default_factory=lambda: _bool("AUTO_MIGRATE", True))

@@ -87,7 +87,7 @@ row, and every privileged action appends a hash-chained `audit_events` row.
 | Variable | Default | Meaning |
 |---|---|---|
 | `PORT` | 8000 | advertised port |
-| `DATABASE_URL` | `postgresql://postgres:postgres@127.0.0.1:5433/template_module` | Postgres |
+| `DATABASE_URL` | `postgresql://postgres:postgres@127.0.0.1:5433/case_workflow_db` | Postgres |
 | `AUTO_MIGRATE` | true | apply pending SQL migrations on startup |
 | `OLLAMA_BASE_URL` / `OLLAMA_MODEL` | `http://127.0.0.1:11434` / `qwen3.5:9b` | the model |
 | `DOCUMENT_OUTPUT_DIR` | `../../output/documents` | where generated documents are written |

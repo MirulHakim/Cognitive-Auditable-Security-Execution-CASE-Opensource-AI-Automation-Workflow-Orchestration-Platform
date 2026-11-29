@@ -44,7 +44,7 @@ async function main(): Promise<void> {
   const databaseUrl =
     process.env.AUTH_DATABASE_URL?.trim() ||
     process.env.DATABASE_URL ||
-    "postgresql://postgres:postgres@127.0.0.1:5432/template_module";
+    "postgresql://postgres:postgres@127.0.0.1:5433/case_workflow_db";
 
   // The gateway must share the workflow API's database: its foreign keys point
   // at operators(operator_id). Warn loudly when the two differ.
