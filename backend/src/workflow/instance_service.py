@@ -107,11 +107,13 @@ class InstanceService:
         session: Any = None,
         outcome: str = "SUCCESS",
         source: str = "WEB_APP",
+        actor: str | None = None,
+        role: str | None = None,
     ) -> None:
         await self._audit.log_event(
             workspace_id=str(self.settings.workspace_id),
-            actor=user.user_id,
-            role=user.audit_role,
+            actor=actor or user.user_id,
+            role=role or user.audit_role,
             action=action.value,
             target=f"instance:{instance_id}",
             source=source,
@@ -634,6 +636,9 @@ class InstanceService:
                     action=AuditAction.AI_CONTENT_GENERATED,
                     instance_id=instance_id,
                     details=ai_details,
+                    actor=self._llm.model_name,
+                    role="AI",
+                    source="SYSTEM",
                 )
             elif event.get("stepType") == "document" and event.get("status") == "COMPLETED":
                 payload = dict(event.get("result") or {})

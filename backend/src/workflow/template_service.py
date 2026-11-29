@@ -269,7 +269,6 @@ class TemplateService:
         user: CurrentUser,
         *,
         execution_id: str | None = None,
-        source: str = "WEB_APP",
     ) -> dict[str, Any]:
         """Pick an active template and record the AI decision (§S3).
 
@@ -287,7 +286,7 @@ class TemplateService:
                 role="AI",
                 action=AuditAction.AI_TEMPLATE_NO_MATCH.value,
                 target="template:none",
-                source=source,
+                source="SYSTEM",
                 outcome="FAILURE",
                 details={
                     "candidates_checked": max(0, int(match.candidates_checked)),
@@ -312,7 +311,7 @@ class TemplateService:
             role="AI",
             action=AuditAction.AI_TEMPLATE_SELECTED.value,
             target=f"template:{match.template_id}",
-            source=source,
+            source="SYSTEM",
             outcome="SUCCESS",
             details={
                 "template_id": match.template_id,

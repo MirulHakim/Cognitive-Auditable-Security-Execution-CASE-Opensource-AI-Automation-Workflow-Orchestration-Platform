@@ -19,7 +19,8 @@ from src.security.models import CurrentUser, Role
 from src.standardization.schemas import MessageSource
 from src.standardization.utils import sha256_hex
 from src.workflow.config import get_workflow_settings
-from src.workflow.instance_service import template_executable
+from src.audit.catalogue import AuditAction
+from src.workflow.instance_service import InstanceService, template_executable
 from src.workflow.steps import ai_content_details
 from src.workflow.template_service import TemplateService
 
@@ -174,7 +175,7 @@ async def test_selection_is_recorded_under_the_request_execution_id():
     run_id = str(uuid4())
 
     result = await service.select(
-        "invoice payment approval", _user(), execution_id=run_id, source="GMAIL"
+        "invoice payment approval", _user(), execution_id=run_id
     )
 
     assert result["matched"] is True
@@ -183,7 +184,8 @@ async def test_selection_is_recorded_under_the_request_execution_id():
     assert [event.action for event in events] == ["AI_TEMPLATE_SELECTED"]
     assert events[0].execution_id == run_id
     assert events[0].actor_role.value == "AI"
-    assert "GMAIL" in str(events[0].source)
+    assert events[0].actor_id == "qwen3.5:9b"
+    assert "SYSTEM" in str(events[0].source)
 
 
 @pytest.mark.anyio
@@ -196,7 +198,7 @@ async def test_no_match_is_recorded_under_the_request_execution_id():
     run_id = str(uuid4())
 
     result = await service.select(
-        "volunteer roster for the weekend", _user(), execution_id=run_id, source="TELEGRAM"
+        "volunteer roster for the weekend", _user(), execution_id=run_id
     )
 
     assert result["matched"] is False
@@ -204,7 +206,7 @@ async def test_no_match_is_recorded_under_the_request_execution_id():
     assert events[-1].action == "AI_TEMPLATE_NO_MATCH"
     assert events[-1].execution_id == run_id
     assert events[-1].details["reason_code"] == "NO_CONFIDENT_MATCH"
-    assert "TELEGRAM" in str(events[-1].source)
+    assert "SYSTEM" in str(events[-1].source)
 
 
 # ---------------------------------------------------------------------------
@@ -327,3 +329,32 @@ def test_ai_content_audit_uses_hash_and_counts_not_the_text():
     }
     assert ai_content_details(degraded) is None
     assert ai_content_details({"stepId": "s2", "stepType": "review", "status": "COMPLETED"}) is None
+
+
+@pytest.mark.anyio
+async def test_ai_content_event_is_attributed_to_the_model():
+    repository = InMemoryAuditRepository()
+    service = InstanceService(
+        database=None,
+        templates=None,
+        instances=None,
+        engine=None,
+        llm=_StubLlm(),
+        audit=AuditService(repository),
+    )
+
+    await service._log(
+        user=_user(),
+        action=AuditAction.AI_CONTENT_GENERATED,
+        instance_id=str(uuid4()),
+        details={"step_id": "s1", "output_hash": HASH, "output_chars": 10},
+        actor=service._llm.model_name,
+        role="AI",
+        source="SYSTEM",
+    )
+
+    event = (await repository.list_events(WS))[-1]
+    assert event.action == "AI_CONTENT_GENERATED"
+    assert event.actor_id == "qwen3.5:9b"
+    assert event.actor_role.value == "AI"
+    assert "SYSTEM" in str(event.source)

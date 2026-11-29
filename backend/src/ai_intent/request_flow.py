@@ -72,9 +72,7 @@ async def start_request(
     """
     run_id = str(execution_id or uuid4())
     source = audit_source(message)
-    decision = await templates.select(
-        request_text(message), user, execution_id=run_id, source=source
-    )
+    decision = await templates.select(request_text(message), user, execution_id=run_id)
     if not decision.get("matched"):
         if draft_template_id is None:
             return {
