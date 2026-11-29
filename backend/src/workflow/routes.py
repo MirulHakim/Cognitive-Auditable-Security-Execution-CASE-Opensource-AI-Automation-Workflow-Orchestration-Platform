@@ -259,7 +259,10 @@ async def start_instance(
     context: WorkflowContext = Depends(get_workflow_context),
 ):
     detail = await context.instance_service.start(
-        template_id=body.templateId, case_input=body.input, user=user
+        template_id=body.templateId,
+        case_input=body.input,
+        user=user,
+        run_once=body.runOnce,
     )
     return _payload(detail, status=201)
 

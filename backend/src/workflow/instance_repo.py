@@ -104,28 +104,37 @@ class InstanceRepo:
         approved_template_hash: str,
         executed_template_hash: str,
         source: str = "WEB_APP",
+        instance_id: str | None = None,
         session: AsyncConnection | None = None,
     ) -> dict[str, Any]:
+        columns = (
+            "template_id, template_name, template_version, steps, status, source, "
+            "current_step, cursor_index, input, approved_template_hash, "
+            "executed_template_hash, created_by"
+        )
+        values = "%s, %s, %s, %s::jsonb, 'RUNNING', %s, NULL, 0, %s::jsonb, %s, %s, %s"
+        params: list[Any] = [
+            template_id,
+            template_name,
+            template_version,
+            json.dumps(steps),
+            source,
+            json.dumps(input_data),
+            approved_template_hash,
+            executed_template_hash,
+            created_by,
+        ]
+        if instance_id:
+            # Ingress supplies the request id, so audit, instance and thread agree.
+            columns = f"instance_id, {columns}"
+            values = f"%s::uuid, {values}"
+            params.insert(0, instance_id)
         async with self._session(session) as conn:
             row = await self._one(
                 conn,
-                "INSERT INTO workflow_instances "
-                "  (template_id, template_name, template_version, steps, status, source, "
-                "   current_step, cursor_index, input, approved_template_hash, "
-                "   executed_template_hash, created_by) "
-                "VALUES (%s, %s, %s, %s::jsonb, 'RUNNING', %s, NULL, 0, %s::jsonb, %s, %s, %s) "
+                f"INSERT INTO workflow_instances ({columns}) VALUES ({values}) "
                 "RETURNING instance_id",
-                (
-                    template_id,
-                    template_name,
-                    template_version,
-                    json.dumps(steps),
-                    source,
-                    json.dumps(input_data),
-                    approved_template_hash,
-                    executed_template_hash,
-                    created_by,
-                ),
+                tuple(params),
             )
             assert row is not None
             created = await self._one(

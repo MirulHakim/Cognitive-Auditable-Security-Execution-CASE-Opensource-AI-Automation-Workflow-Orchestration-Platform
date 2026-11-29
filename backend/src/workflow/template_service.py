@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from ..ai_intent.drafter import CLARIFY_QUESTION, draft_template
 from ..ai_intent.llm import LlmClient, LlmUnavailable
-from ..ai_intent.matcher import MatchResult, match_templates
+from ..ai_intent.matcher import MatchResult, match_template, match_templates
 from ..audit.catalogue import AuditAction
 from ..audit.port import AuditLogger, NullAuditLogger
 from ..security.models import CurrentUser
@@ -263,28 +263,43 @@ class TemplateService:
     def match(self, request_text: str, templates: list[dict[str, Any]]) -> MatchResult:
         return match_templates(request_text, templates)
 
-    async def select(self, request_text: str, user: CurrentUser) -> dict[str, Any]:
-        """Pick an active template and record the AI decision."""
-        match = match_templates(request_text, await self.list({"is_active": "true"}))
+    async def select(
+        self,
+        request_text: str,
+        user: CurrentUser,
+        *,
+        execution_id: str | None = None,
+        source: str = "WEB_APP",
+    ) -> dict[str, Any]:
+        """Pick an active template and record the AI decision (§S3).
+
+        The model chooses; a deterministic score answers when the model is down
+        or picks an id that is not in the list. Only active templates are
+        candidates (D2).
+        """
+        match = await match_template(
+            request_text, await self.list({"is_active": "true"}), self._llm
+        )
         if not match.matched:
             await self._audit.log_event(
                 workspace_id=str(self.settings.workspace_id),
                 actor=self._llm.model_name,
                 role="AI",
                 action=AuditAction.AI_TEMPLATE_NO_MATCH.value,
-                target="template_match:none",
-                source="SYSTEM",
+                target="template:none",
+                source=source,
                 outcome="FAILURE",
                 details={
-                    "candidates_checked": match.candidates_checked,
+                    "candidates_checked": max(0, int(match.candidates_checked)),
                     "reason_code": match.reason_code or "NO_CONFIDENT_MATCH",
                 },
-                execution_id=None,
+                execution_id=execution_id,
             )
             return {
                 "matched": False,
                 "reason": match.reason_code,
                 "candidatesChecked": match.candidates_checked,
+                "method": match.method,
             }
 
         template = await self._templates.get(str(match.template_id))
@@ -297,7 +312,7 @@ class TemplateService:
             role="AI",
             action=AuditAction.AI_TEMPLATE_SELECTED.value,
             target=f"template:{match.template_id}",
-            source="SYSTEM",
+            source=source,
             outcome="SUCCESS",
             details={
                 "template_id": match.template_id,
@@ -305,7 +320,7 @@ class TemplateService:
                 "source_template_hash": source_hash,
                 "confidence": match.confidence_string(),
             },
-            execution_id=None,
+            execution_id=execution_id,
         )
         return {
             "matched": True,
@@ -313,6 +328,7 @@ class TemplateService:
             "templateVersion": match.template_version,
             "confidence": match.confidence_string(),
             "candidatesChecked": match.candidates_checked,
+            "method": match.method,
         }
 
     # -- edit / versions -----------------------------------------------

@@ -622,6 +622,8 @@ class StartInstanceRequest(BaseModel):
 
     templateId: str
     input: dict[str, str] | None = None
+    # D2: run this request's own AI draft once under Gate 1 (it stays PENDING).
+    runOnce: bool = False
 
     @field_validator("input")
     @classmethod

@@ -16,6 +16,7 @@ import json
 import logging
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from ..ai_intent.llm import LlmClient, LlmUnavailable
 from ..ai_intent.file_reader import FileReadError, read_upload
@@ -37,7 +38,7 @@ from .schemas import (
     StartInstanceRequest,
     step_to_json,
 )
-from .steps import attachment_event, file_hash, intake_payload
+from .steps import ai_content_details, attachment_event, file_hash, intake_payload
 from .template_repo import TemplateRepo
 from .template_service import compute_template_hash
 
@@ -45,6 +46,31 @@ logger = logging.getLogger(__name__)
 
 TERMINAL_STATUSES = {"COMPLETED", "REJECTED", "CANCELLED", "FAILED"}
 GATE_STEPS = {"gate_1", "gate_2"}
+
+
+def template_executable(template: dict[str, Any], *, run_once: bool = False) -> bool:
+    """Whether this template may run now.
+
+    D2: a template drafted for one request runs once under Gate 1 and stays
+    PENDING (inactive) until it is approved, so later requests cannot pick it.
+    """
+    if template.get("reviewStatus") == "APPROVED" and template.get("isActive"):
+        return True
+    return bool(
+        run_once
+        and template.get("origin") == "AI_DRAFTED"
+        and template.get("reviewStatus") == "PENDING"
+    )
+
+
+def execution_id_of(value: str) -> str:
+    """Normalise the id Ingress supplied; it becomes the instance and thread id."""
+    try:
+        return str(UUID(str(value)))
+    except (TypeError, ValueError):
+        raise unprocessable(
+            "The request id is not a valid execution id.", {"executionId": str(value)}
+        ) from None
 
 
 class InstanceService:
@@ -80,6 +106,7 @@ class InstanceService:
         details: dict[str, Any],
         session: Any = None,
         outcome: str = "SUCCESS",
+        source: str = "WEB_APP",
     ) -> None:
         await self._audit.log_event(
             workspace_id=str(self.settings.workspace_id),
@@ -87,7 +114,7 @@ class InstanceService:
             role=user.audit_role,
             action=action.value,
             target=f"instance:{instance_id}",
-            source="WEB_APP",
+            source=source,
             outcome=outcome,
             details=details,
             execution_id=instance_id,
@@ -202,16 +229,26 @@ class InstanceService:
     # ------------------------------------------------------------------
 
     async def start(
-        self, *, template_id: str, case_input: dict[str, str] | None, user: CurrentUser
+        self,
+        *,
+        template_id: str,
+        case_input: dict[str, str] | None,
+        user: CurrentUser,
+        run_once: bool = False,
+        source: str = "WEB_APP",
+        ai_template_id: str | None = None,
+        instance_id: str | None = None,
     ) -> dict[str, Any]:
         template = await self._templates.get(template_id)
         if template is None:
             raise not_found(f"Template {template_id} not found.")
-        if template["reviewStatus"] != "APPROVED" or not template["isActive"]:
+        if not template_executable(template, run_once=run_once):
             raise conflict(
                 "Only templates that are APPROVED and active can be executed.",
                 {"reviewStatus": template["reviewStatus"], "isActive": template["isActive"]},
             )
+        if instance_id is not None:
+            instance_id = execution_id_of(instance_id)
 
         steps = [step_to_json(item) for item in template["steps"]]
         template_hash = template.get("templateHash") or compute_template_hash(steps)
@@ -227,15 +264,17 @@ class InstanceService:
                 created_by=user.user_id,
                 approved_template_hash=template_hash,
                 executed_template_hash=executed_hash,
-                source="WEB_APP",
+                source=source,
+                instance_id=instance_id,
                 session=tx,
             )
             await self._log(
                 user=user,
                 action=AuditAction.TEMPLATE_MANUALLY_SELECTED,
                 instance_id=instance["instanceId"],
+                source=source,
                 details={
-                    "ai_template_id": None,
+                    "ai_template_id": ai_template_id,
                     "template_id": template["templateId"],
                     "template_version": template["version"],
                     "source_template_hash": template_hash,
@@ -253,6 +292,7 @@ class InstanceService:
                     "revision": 0,
                     "content_hash": executed_hash,
                 },
+                source=source,
                 session=tx,
             )
 
@@ -261,6 +301,7 @@ class InstanceService:
             user=user,
             action=AuditAction.GATE1_SUBMITTED,
             instance_id=instance["instanceId"],
+            source=source,
             details={
                 "revision": 0,
                 "template_id": template["templateId"],
@@ -585,7 +626,16 @@ class InstanceService:
             )
             if key in existing:
                 continue
-            if event.get("stepType") == "document" and event.get("status") == "COMPLETED":
+            ai_details = ai_content_details(event)
+            if ai_details is not None:
+                # Rule 5: the text itself never reaches Audit, only its hash.
+                await self._log(
+                    user=user,
+                    action=AuditAction.AI_CONTENT_GENERATED,
+                    instance_id=instance_id,
+                    details=ai_details,
+                )
+            elif event.get("stepType") == "document" and event.get("status") == "COMPLETED":
                 payload = dict(event.get("result") or {})
                 await self._log(
                     user=user,
