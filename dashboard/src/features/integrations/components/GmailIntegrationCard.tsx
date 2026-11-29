@@ -1,49 +1,28 @@
 import React, { useState } from "react";
-import {
-  FiMail,
-  FiCheckCircle,
-  FiTrash2,
-  FiRefreshCw,
-  FiLock,
-} from "react-icons/fi";
+import { FiMail, FiCheckCircle, FiTrash2, FiLock } from "react-icons/fi";
 import SecretInputModal from "./SecretInputModal";
 
 interface GmailIntegrationCardProps {
   /** Server-reported connection state; the credential itself never reaches the UI. */
   connected: boolean;
-  onSaveCredentials: (credential: string) => Promise<void>;
+  /** Masked mailbox address returned by the live SMTP handshake. */
+  label?: string | null;
+  onSaveCredentials: (credential: string, email?: string) => Promise<void>;
   onDisconnect: () => void;
 }
 
 // UI-REGION: Gmail integration card — link/unlink states for the user's
-// personal mailbox sync handle.
+// personal mailbox. The app password is proven with an SMTP handshake before
+// it is encrypted, so there is no separate "check sync" step here.
 export const GmailIntegrationCard: React.FC<GmailIntegrationCardProps> = ({
   connected,
+  label,
   onSaveCredentials,
   onDisconnect,
 }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [isCheckingSync, setIsCheckingSync] = useState(false);
-  const [syncStatus, setSyncStatus] = useState<string | null>(null);
 
   const isConnected = connected;
-
-  // TODO[BACKEND]: The1.5s sync result below is mocked — replace with
-  // GET /api/integrations/gmail/status so the backend verifies IMAP/Gmail
-  // API access with the stored credential and reports the real listener
-  // state; linking should ultimately use Google OAuth with the gmail.readonly
-  // scope instead of a typed handle.
-  const handleTestInboxSync = () => {
-    setIsCheckingSync(true);
-    setSyncStatus(null);
-    setTimeout(() => {
-      setIsCheckingSync(false);
-      setSyncStatus(
-        "Inbox reader active. Listening for trigger events via IMAP/Gmail API.",
-      );
-      setTimeout(() => setSyncStatus(null), 4000);
-    }, 1500);
-  };
 
   return (
     <div className="bg-surface border border-subtle rounded-xl p-5 shadow-sm flex flex-col justify-between">
@@ -79,23 +58,24 @@ export const GmailIntegrationCard: React.FC<GmailIntegrationCardProps> = ({
         {/* Status block */}
         <div className="mt-4 p-3 bg-background border border-subtle/80 rounded-lg text-xs space-y-1">
           {isConnected ? (
-            <div className="flex items-center justify-between">
-              <span className="text-muted font-mono">Linked Inbox:</span>
-              <span className="font-mono text-success font-medium">
-                Encrypted in your vault
-              </span>
-            </div>
+            <>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-muted font-mono">Linked Inbox:</span>
+                <span className="font-mono text-success font-medium">
+                  Encrypted in your vault
+                </span>
+              </div>
+              <p className="text-[11px] text-success flex items-center gap-1.5 pt-1 border-t border-subtle">
+                <FiCheckCircle className="w-3.5 h-3.5 shrink-0" />
+                {label
+                  ? `Verified with Gmail: ${label}`
+                  : "Credentials verified with Gmail."}
+              </p>
+            </>
           ) : (
             <p className="text-faint text-[11px]">
-              No mailbox linked. Connect your work Gmail account or App Password
-              to enable email-driven triggers.
-            </p>
-          )}
-
-          {syncStatus && (
-            <p className="text-[11px] text-success flex items-center gap-1.5 pt-1 border-t border-subtle">
-              <FiCheckCircle className="w-3.5 h-3.5" />
-              {syncStatus}
+              No mailbox linked. Connect your work Gmail account with a
+              16-character Google App Password to enable email-driven triggers.
             </p>
           )}
         </div>
@@ -110,27 +90,14 @@ export const GmailIntegrationCard: React.FC<GmailIntegrationCardProps> = ({
 
         <div className="flex items-center gap-2">
           {isConnected ? (
-            <>
-              <button
-                type="button"
-                onClick={handleTestInboxSync}
-                disabled={isCheckingSync}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-strong hover:bg-surface-hover text-secondary transition-colors font-medium disabled:opacity-50"
-              >
-                <FiRefreshCw
-                  className={`w-3 h-3 ${isCheckingSync ? "animate-spin" : ""}`}
-                />
-                <span>{isCheckingSync ? "Verifying..." : "Check Sync"}</span>
-              </button>
-              <button
-                type="button"
-                onClick={onDisconnect}
-                className="p-1.5 rounded-lg border border-danger/20 bg-danger/10 text-danger hover:bg-danger-fill-hover/20 transition-colors"
-                title="Unlink Gmail Account"
-              >
-                <FiTrash2 className="w-4 h-4" />
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={onDisconnect}
+              className="p-1.5 rounded-lg border border-danger/20 bg-danger/10 text-danger hover:bg-danger-fill-hover/20 transition-colors"
+              title="Unlink Gmail Account"
+            >
+              <FiTrash2 className="w-4 h-4" />
+            </button>
           ) : (
             <button
               type="button"
@@ -147,9 +114,10 @@ export const GmailIntegrationCard: React.FC<GmailIntegrationCardProps> = ({
       <SecretInputModal
         isOpen={isModalOpen}
         title="Connect Personal Gmail"
-        description="Paste your Google Workspace App Password. It is encrypted at rest and cannot be read back from this page; reconnect with a new password to rotate it."
+        description="CASE signs in to smtp.gmail.com with these credentials before encrypting them, so a wrong address or app password is rejected immediately and never stored."
         inputLabel="Google App Password"
         placeholder="abcd efgh ijkl mnop"
+        emailField={{ label: "Gmail address", placeholder: "you@gmail.com" }}
         onClose={() => setIsModalOpen(false)}
         onSubmit={onSaveCredentials}
       />

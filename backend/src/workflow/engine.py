@@ -1,0 +1,299 @@
+"""CASE — LangGraph execution with two fixed approval gates (D7).
+
+    START -> Gate 1 -> automatic steps (intake may pause) -> Gate 2 -> deliver -> END
+
+An `approval` node is no longer a template step. The only pauses a person can
+answer are the two engine gates and an intake upload. Checkpoints are keyed by
+the workflow instance id, so a restart resumes exactly where the run stopped.
+"""
+
+from __future__ import annotations
+
+import logging
+import operator
+from typing import Annotated, Any, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
+
+from ..ai_intent.llm import LlmClient
+from ..security.services import VaultService
+from ..security.vault import VaultError
+from .steps import QueryRunner, StepFailure, attachment_event, execute_step, intake_payload
+from .schemas import TERMINAL_TYPES
+
+logger = logging.getLogger(__name__)
+
+
+class ExecutionState(TypedDict, total=False):
+    instanceId: str
+    operatorId: str
+    templateName: str
+    input: dict[str, str]
+    steps: list[dict[str, Any]]
+    cursor: int
+    outcome: str  # RUNNING | REJECTED | FAILED
+    finalStatus: str | None
+    failureCode: str | None
+    events: Annotated[list[dict[str, Any]], operator.add]
+
+
+def _gate_payload(state: ExecutionState, gate: int) -> dict[str, Any]:
+    total = len(state.get("steps") or []) + 2
+    return {
+        "kind": "approval",
+        "gate": gate,
+        "instanceId": state["instanceId"],
+        "stepNumber": gate if gate == 1 else total - 1,
+        "totalSteps": total,
+        "step": {
+            "id": f"gate_{gate}",
+            "name": "Approval gate 1" if gate == 1 else "Approval gate 2",
+            "type": "approval",
+            "description": (
+                "A person must approve the plan before any step runs."
+                if gate == 1
+                else "A person must approve the result before it is delivered."
+            ),
+            "config": {},
+        },
+    }
+
+
+def _gate_event(gate: int, approved: bool, decision: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "stepId": f"gate_{gate}",
+        "stepType": f"gate_{gate}",
+        "status": "APPROVED" if approved else "REJECTED",
+        "performedBy": decision.get("by"),
+        "result": {"comments": decision.get("comments")},
+        "gate": gate,
+    }
+
+
+def build_execution_graph(
+    *,
+    llm: LlmClient,
+    vault: VaultService | None,
+    query_runner: QueryRunner | None,
+):
+    async def gate1(state: ExecutionState) -> dict[str, Any]:
+        decision = interrupt(_gate_payload(state, 1))
+        decision = decision if isinstance(decision, dict) else {}
+        approved = bool(decision.get("approved"))
+        if not approved:
+            return {
+                "outcome": "REJECTED",
+                "finalStatus": "REJECTED_GATE1",
+                "events": [_gate_event(1, False, decision)],
+            }
+        return {"events": [_gate_event(1, True, decision)]}
+
+    async def run_step(state: ExecutionState) -> dict[str, Any]:
+        steps = state.get("steps") or []
+        cursor = int(state.get("cursor") or 0)
+        if cursor >= len(steps):
+            return {}
+        step = steps[cursor]
+
+        if step["type"] == "intake":
+            submission = interrupt(intake_payload(state, step))
+            submission = submission if isinstance(submission, dict) else {}
+            if not submission.get("text"):
+                return {
+                    "outcome": "FAILED",
+                    "finalStatus": "FAILED",
+                    "failureCode": "INTAKE_NO_TEXT",
+                    "events": [
+                        {
+                            "stepId": step["id"],
+                            "stepType": "intake",
+                            "status": "FAILED",
+                            "performedBy": submission.get("by"),
+                            "result": {"reason": "No readable file was supplied at the intake step."},
+                        }
+                    ],
+                }
+            updated_input = dict(state.get("input") or {})
+            updated_input[f"intake.{step['id']}"] = submission.get("aiSummary") or submission.get("text", "")[:4000]
+            return {
+                "cursor": cursor + 1,
+                "input": updated_input,
+                "events": [attachment_event(step, submission)],
+            }
+
+        try:
+            event = await execute_step(
+                step, state, llm=llm, query_runner=query_runner
+            )
+        except StepFailure as exc:
+            return {
+                "outcome": "FAILED",
+                "finalStatus": "FAILED",
+                "failureCode": exc.code,
+                "events": [
+                    {
+                        "stepId": step["id"],
+                        "stepType": step["type"],
+                        "status": "FAILED",
+                        "performedBy": None,
+                        "result": {"reason": exc.code},
+                    }
+                ],
+            }
+        except Exception:
+            logger.exception("workflow step failed step_type=%s", step.get("type"))
+            return {
+                "outcome": "FAILED",
+                "finalStatus": "FAILED",
+                "failureCode": "STEP_FAILED",
+                "events": [
+                    {
+                        "stepId": step["id"],
+                        "stepType": step["type"],
+                        "status": "FAILED",
+                        "performedBy": None,
+                        "result": {"reason": "STEP_FAILED"},
+                    }
+                ],
+            }
+        return {"cursor": cursor + 1, "events": [event]}
+
+    async def gate2(state: ExecutionState) -> dict[str, Any]:
+        decision = interrupt(_gate_payload(state, 2))
+        decision = decision if isinstance(decision, dict) else {}
+        approved = bool(decision.get("approved"))
+        if not approved:
+            return {
+                "outcome": "REJECTED",
+                "finalStatus": "REJECTED_GATE2",
+                "events": [_gate_event(2, False, decision)],
+            }
+        return {"events": [_gate_event(2, True, decision)]}
+
+    async def deliver(state: ExecutionState) -> dict[str, Any]:
+        steps = state.get("steps") or []
+        cursor = int(state.get("cursor") or 0)
+        events: list[dict[str, Any]] = []
+        for step in steps[cursor:]:
+            if step["type"] not in TERMINAL_TYPES:
+                try:
+                    events.append(await execute_step(step, state, llm=llm, query_runner=query_runner))
+                except StepFailure as exc:
+                    return {
+                        "outcome": "FAILED",
+                        "finalStatus": "FAILED",
+                        "failureCode": exc.code,
+                        "events": events
+                        + [
+                            {
+                                "stepId": step["id"],
+                                "stepType": step["type"],
+                                "status": "FAILED",
+                                "performedBy": None,
+                                "result": {"reason": exc.code},
+                            }
+                        ],
+                    }
+                continue
+
+            provider = "gmail" if step["type"] == "gmail" else "telegram"
+            credential_loaded = False
+            if vault is not None and state.get("operatorId"):
+                try:
+                    # Just-in-time decryption: the plaintext lives only in this
+                    # call. Delivery is simulated in the MVP, so the value is
+                    # never used or logged; `credentialLoaded` is all that is
+                    # recorded.
+                    credential_loaded = bool(
+                        await vault.decrypt_secret(state["operatorId"], provider)
+                    )
+                except (VaultError, Exception):
+                    credential_loaded = False
+            events.append(
+                {
+                    "stepId": step["id"],
+                    "stepType": step["type"],
+                    "status": "COMPLETED",
+                    "performedBy": None,
+                    "result": {
+                        "channel": provider.upper(),
+                        "delivered": False,
+                        "mode": "simulated",
+                        "credentialLoaded": credential_loaded,
+                    },
+                }
+            )
+
+        return {
+            "cursor": len(steps),
+            "finalStatus": "DELIVERED",
+            "events": events,
+        }
+
+    def after_gate1(state: ExecutionState) -> str:
+        return END if state.get("outcome") != "RUNNING" else "run_step"
+
+    def after_step(state: ExecutionState) -> str:
+        if state.get("outcome") != "RUNNING":
+            return END
+        steps = state.get("steps") or []
+        cursor = int(state.get("cursor") or 0)
+        if cursor >= len(steps):
+            return "gate2"
+        if steps[cursor].get("type") in TERMINAL_TYPES:
+            return "gate2"
+        return "run_step"
+
+    def after_gate2(state: ExecutionState) -> str:
+        return END if state.get("outcome") != "RUNNING" else "deliver"
+
+    builder = StateGraph(ExecutionState)
+    builder.add_node("gate1", gate1)
+    builder.add_node("run_step", run_step)
+    builder.add_node("gate2", gate2)
+    builder.add_node("deliver", deliver)
+    builder.add_edge(START, "gate1")
+    builder.add_conditional_edges("gate1", after_gate1, ["run_step", END])
+    builder.add_conditional_edges("run_step", after_step, ["run_step", "gate2", END])
+    builder.add_conditional_edges("gate2", after_gate2, ["deliver", END])
+    builder.add_edge("deliver", END)
+    return builder
+
+
+class WorkflowEngine:
+    def __init__(
+        self,
+        *,
+        checkpointer: Any,
+        llm: LlmClient,
+        vault: VaultService | None = None,
+        query_runner: QueryRunner | None = None,
+    ) -> None:
+        self._graph = build_execution_graph(
+            llm=llm, vault=vault, query_runner=query_runner
+        ).compile(checkpointer=checkpointer)
+
+    @staticmethod
+    def _config(instance_id: str) -> dict[str, Any]:
+        return {"configurable": {"thread_id": instance_id}, "recursion_limit": 100}
+
+    async def start(self, state: ExecutionState) -> dict[str, Any]:
+        return await self._graph.ainvoke(state, self._config(state["instanceId"]))
+
+    async def resume(self, instance_id: str, value: dict[str, Any]) -> dict[str, Any]:
+        return await self._graph.ainvoke(Command(resume=value), self._config(instance_id))
+
+    @staticmethod
+    def interrupt_of(result: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not result:
+            return None
+        interrupts = result.get("__interrupt__")
+        if not interrupts:
+            return None
+        first = interrupts[0]
+        value = getattr(first, "value", None)
+        return value if isinstance(value, dict) else None
+
+
+__all__ = ["WorkflowEngine", "ExecutionState", "build_execution_graph"]

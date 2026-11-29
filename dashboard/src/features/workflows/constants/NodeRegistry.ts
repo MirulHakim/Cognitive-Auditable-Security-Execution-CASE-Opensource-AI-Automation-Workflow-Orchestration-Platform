@@ -9,8 +9,10 @@ import {
   FiGitBranch,
   FiShare2,
   FiFolder,
-  FiUserCheck,
   FiFileText,
+  FiCheckSquare,
+  FiUploadCloud,
+  FiDatabase,
 } from "react-icons/fi";
 
 export type NodeCategory =
@@ -161,21 +163,26 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     defaultConfig: {
       model: "gpt-4o",
       temperature: 0.2,
-      dataSource: null, // excel | folder | file | db
+      dataSource: "case_input",
+      instruction:
+        "Summarise the case and list the facts an approver must check.",
     },
   },
   {
     type: "agent-tool-use",
     category: "ai",
-    title: "ReAct Agent",
-    description: "Autonomous agent that loops actions with defined API tools.",
+    title: "AI agent",
+    description:
+      "The AI works through the case in steps, then answers.",
     icon: FiTerminal,
     color: "text-accent-primary bg-accent-primary/10 border-accent-primary/20",
     badge: "AUTONOMOUS",
     defaultConfig: {
       model: "claude-3-5-sonnet",
-      maxIterations: 5,
-      dataSource: null,
+      maxIterations: 3,
+      tools: ["case_lookup"],
+      dataSource: "case_input",
+      instruction: "Look into the case and suggest what to do next.",
     },
   },
 
@@ -183,9 +190,8 @@ export const NODE_REGISTRY: NodeDefinition[] = [
   {
     type: "logic-condition",
     category: "logic",
-    title: "If / Else Branch",
-    description:
-      "Checks a condition, then continues down the True or False path.",
+    title: "If / else",
+    description: "Sends the case down one path or another.",
     icon: FiGitBranch,
     color: "text-demo bg-demo/10 border-demo/20",
     defaultConfig: {
@@ -195,24 +201,11 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     } satisfies Partial<LogicConfig>,
   },
   {
-    type: "approval-human",
-    category: "logic",
-    title: "Human Approval",
-    description:
-      "Pauses execution until a human clicks Approve or Reject.",
-    icon: FiUserCheck,
-    color: "text-warning bg-warning/10 border-warning/20",
-    badge: "REVIEW",
-    order: 70,
-    defaultConfig: {
-      description: "Review the AI output and approve or reject.",
-    },
-  },
-  {
     type: "document-generator",
     category: "tools",
-    title: "Document Generator",
-    description: "Generates formatted documents (PDF, Word) from AI outputs.",
+    title: "Document",
+    description:
+      "Fills a template with the case data and saves a copy.",
     icon: FiFileText,
     color: "text-info bg-info/10 border-info/20",
     badge: "DOC",
@@ -245,8 +238,9 @@ export const NODE_REGISTRY: NodeDefinition[] = [
   {
     type: "connector-docs",
     category: "database",
-    title: "Document Reader",
-    description: "Reads files from folders your team shares with the AI.",
+    title: "Read a folder",
+    description:
+      "Gives the AI PDFs and images from a shared folder.",
     icon: FiFolder,
     color: "text-success bg-success/10 border-success/20",
     defaultConfig: {
@@ -293,5 +287,76 @@ export const NODE_REGISTRY: NodeDefinition[] = [
       telegramMessage: "",
       mapping: [],
     } satisfies Partial<ConnectorConfig>,
+  },
+
+  // Manual FastAPI steps rendered by ManualStepNode (one input, one output).
+  {
+    type: "review",
+    category: "logic",
+    title: "Review",
+    description: "Someone looks at the case. The run keeps going.",
+    icon: FiCheckSquare,
+    color: "text-warning bg-warning/10 border-warning/20",
+    badge: "REVIEW",
+    order: 65,
+    defaultConfig: {
+      description: "Someone looks at the case. The run keeps going.",
+    },
+  },
+  {
+    type: "validation",
+    category: "logic",
+    title: "Validation",
+    description: "Checks the case details before the run continues.",
+    icon: FiCheckSquare,
+    color: "text-demo bg-demo/10 border-demo/20",
+    badge: "CHECK",
+    order: 66,
+    defaultConfig: {
+      description: "Checks the case details before the run continues.",
+    },
+  },
+  {
+    type: "intake",
+    category: "tools",
+    title: "File intake",
+    description: "Pauses for a PDF or image the AI should read.",
+    icon: FiUploadCloud,
+    color: "text-info bg-info/10 border-info/20",
+    badge: "UPLOAD",
+    order: 67,
+    defaultConfig: {
+      description: "Pauses for a PDF or image the AI should read.",
+      acceptedFileTypes: ["pdf", "jpg", "jpeg", "png"],
+      instruction: "Read the uploaded document and extract the key details.",
+    },
+  },
+  {
+    type: "notification",
+    category: "integrations",
+    title: "Notification",
+    description: "Sends a simulated message to email or Telegram.",
+    icon: FiSend,
+    color: "text-success bg-success/10 border-success/20",
+    badge: "SEND",
+    order: 68,
+    defaultConfig: {
+      description: "Sends a simulated message to email or Telegram.",
+      channel: "email",
+    },
+  },
+  {
+    type: "db_query",
+    category: "database",
+    title: "Database query",
+    description: "Reads a safe, read-only table from the case database.",
+    icon: FiDatabase,
+    color: "text-demo bg-demo/10 border-demo/20",
+    badge: "SQL",
+    order: 69,
+    defaultConfig: {
+      description: "Reads a safe, read-only table from the case database.",
+      table: "workflow_templates",
+    },
   },
 ];

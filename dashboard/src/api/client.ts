@@ -262,14 +262,19 @@ export function getVaultStatus(): Promise<VaultStatus> {
   return request<VaultStatus>("/api/auth/vault");
 }
 
-/** Seals the pasted credential server-side and rotates any existing one. */
+/**
+ * Verifies the credential upstream, then seals it server-side and rotates any
+ * existing one. Gmail also needs the mailbox address to run the SMTP handshake.
+ */
 export function connectVaultSecret(
   provider: VaultProvider,
   token: string,
+  email?: string,
 ): Promise<VaultConnectResult> {
+  const body = email ? { token, email } : { token };
   return request<VaultConnectResult>(
     `/api/auth/vault/${encodeURIComponent(provider)}`,
-    { method: "POST", body: JSON.stringify({ token }) },
+    { method: "POST", body: JSON.stringify(body) },
   );
 }
 
@@ -554,6 +559,39 @@ export async function openInstanceDocument(
 
 /* ---------------- audit trail ---------------- */
 
+/** The audit module returns snake_case rows inside its success envelope. */
+interface RawAuditEvent {
+  event_id: string;
+  seq: number;
+  event_timestamp: string;
+  actor_id: string;
+  actor_role: "ADMIN" | "OPERATOR" | "AUDITOR" | "SYSTEM" | "AI";
+  action: string;
+  target_type: string;
+  target_id: string;
+  outcome: "SUCCESS" | "FAILURE";
+  details: Record<string, unknown>;
+  previous_hash: string;
+  current_hash: string;
+}
+
+function mapAuditEvent(raw: RawAuditEvent): AuditEvent {
+  return {
+    id: raw.event_id,
+    sequence: raw.seq,
+    recordedAt: raw.event_timestamp,
+    actorId: raw.actor_id,
+    actorRole: raw.actor_role.toLowerCase() as AuditEvent["actorRole"],
+    action: raw.action,
+    targetType: raw.target_type,
+    targetId: raw.target_id,
+    outcome: raw.outcome,
+    details: raw.details ?? {},
+    prevHash: raw.previous_hash,
+    hash: raw.current_hash,
+  };
+}
+
 export async function listAuditEvents(
   options: {
     limit?: number;
@@ -568,16 +606,43 @@ export async function listAuditEvents(
     if (value !== undefined && value !== "") params.set(key, String(value));
   });
   const query = params.toString();
-  return request<AuditPage>(`/api/audit${query ? `?${query}` : ""}`);
+  const payload = await request<{
+    success: true;
+    data: RawAuditEvent[];
+    metadata: { total: number; limit: number; offset: number };
+  }>(`/api/v1/audit/events${query ? `?${query}` : ""}`);
+  return {
+    events: payload.data.map(mapAuditEvent),
+    total: payload.metadata.total,
+    limit: payload.metadata.limit,
+    offset: payload.metadata.offset,
+  };
 }
 
 export async function getAuditEvent(id: string): Promise<AuditEvent> {
-  const payload = await request<{ event: AuditEvent }>(
-    `/api/audit/events/${encodeURIComponent(id)}`,
+  const payload = await request<{ success: true; data: { event: RawAuditEvent } }>(
+    `/api/v1/audit/events/${encodeURIComponent(id)}`,
   );
-  return payload.event;
+  return mapAuditEvent(payload.data.event);
 }
 
-export function verifyAudit(): Promise<AuditVerification> {
-  return request<AuditVerification>("/api/audit/verify", { method: "POST" });
+export async function verifyAudit(): Promise<AuditVerification> {
+  const payload = await request<{
+    success: true;
+    data: {
+      status: "VERIFIED" | "BROKEN";
+      events_checked: number;
+      broken_at_seq: number | null;
+      verified_at: string;
+      head_hash: string;
+    };
+  }>("/api/v1/audit/verify", { method: "POST", body: JSON.stringify({}) });
+  const result = payload.data;
+  return {
+    verified: result.status === "VERIFIED",
+    checked: result.events_checked,
+    brokenAt: result.broken_at_seq,
+    checkedAt: result.verified_at,
+    headHash: result.head_hash,
+  };
 }

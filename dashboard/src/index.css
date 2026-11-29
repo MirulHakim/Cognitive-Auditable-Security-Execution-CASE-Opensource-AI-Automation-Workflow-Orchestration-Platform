@@ -15,21 +15,21 @@
 :root {
   color-scheme: light;
 
-  /* Surfaces */
-  --background: #f8fafc; /* app background (slate-50) */
-  --surface: #ffffff; /* cards / panels */
-  --surface-sunken: #f1f5f9; /* inset wells, icon chips (slate-100) */
-  --surface-hover: #f1f5f9; /* subtle hover fills (slate-100) */
+  /* Surfaces — warm "paper / milky" light theme, no pure white */
+  --background: #f8f5ee; /* app canvas: milky cream */
+  --surface: #fffdf9; /* cards / panels: soft warm paper */
+  --surface-sunken: #f3efe6; /* inset wells, icon chips */
+  --surface-hover: #f2ede2; /* subtle warm hover fills */
 
   /* Borders */
-  --border-subtle: #e2e8f0; /* card outlines, dividers (slate-200) */
-  --border-strong: #cbd5e1; /* input outlines, secondary buttons (slate-300) */
+  --border-subtle: #e4dec9; /* card outlines, dividers */
+  --border-strong: #d6cfbc; /* input outlines, secondary buttons */
 
-  /* Text */
-  --text-primary: #0f172a; /* headings, key values (slate-900) */
-  --text-secondary: #475569; /* labels, body copy (slate-600) */
-  --text-muted: #64748b; /* captions, metadata (slate-500) */
-  --text-faint: #94a3b8; /* placeholders, disabled (slate-400) */
+  /* Text — deep warm charcoal rather than pure black */
+  --text-primary: #1f1d1a; /* headings, key values */
+  --text-secondary: #5c574f; /* labels, body copy */
+  --text-muted: #6b655b; /* captions, metadata */
+  --text-faint: #857e72; /* placeholders, disabled */
 
   /* Accent: cyan = primary action */
   --accent-primary: #0891b2; /* cyan-600 */
@@ -49,8 +49,8 @@
   --info: #0369a1; /* sky-700 */
 
   /* Chrome */
-  --scrollbar-thumb: #cbd5e1;
-  --scrollbar-track: #f8fafc;
+  --scrollbar-thumb: #d6cfbc;
+  --scrollbar-track: #f8f5ee;
 }
 
 [data-theme="dark"] {

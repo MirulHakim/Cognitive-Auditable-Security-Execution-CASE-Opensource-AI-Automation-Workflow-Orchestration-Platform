@@ -1,0 +1,335 @@
+"""CASE — Workflow HTTP API (templates, runs, node catalogue)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, File, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from ..security.deps import require_permission
+from ..security.models import CurrentUser
+from .context import WorkflowContext, get_workflow_context
+from .errors import WorkflowError
+from .schemas import (
+    CATEGORY_LABELS,
+    NODE_CATALOGUE,
+    CreateTemplateRequest,
+    GenerateTemplateRequest,
+    RespondRequest,
+    StartInstanceRequest,
+    UpdateTemplateRequest,
+)
+
+router = APIRouter(prefix="/api", tags=["workflow"])
+
+READ_TEMPLATES = "template:read"
+WRITE_TEMPLATES = "template:create"
+GENERATE_TEMPLATES = "template:generate"
+EDIT_TEMPLATES = "template:edit"
+APPROVE_TEMPLATES = "template:approve"
+READ_RUNS = "workflow:read"
+START_RUNS = "workflow:start"
+RESPOND_RUNS = "workflow:respond"
+CANCEL_RUNS = "workflow:cancel"
+
+MAX_INTAKE_BYTES = 15 * 1024 * 1024
+
+
+class CommentsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    comments: str | None = Field(default=None, max_length=2000)
+
+
+class GenerateVersionBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+class MatchBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(min_length=1, max_length=8000)
+
+
+def _no_store(response: Any) -> Any:
+    response.headers["cache-control"] = "private, no-store"
+    return response
+
+
+def _payload(result: dict[str, Any], *, status: int = 200) -> JSONResponse:
+    return _no_store(JSONResponse(result, status_code=status))
+
+
+# ---------------------------------------------------------------------------
+# Node catalogue
+# ---------------------------------------------------------------------------
+
+
+@router.get("/nodes")
+async def list_nodes(
+    _user: CurrentUser = Depends(require_permission(READ_TEMPLATES)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    return _no_store(
+        JSONResponse(
+            {
+                "nodes": [
+                    {
+                        "type": node.type,
+                        "category": node.category,
+                        "title": node.title,
+                        "description": node.description,
+                        "badge": node.badge,
+                        "isTerminal": node.is_terminal,
+                        "acceptsInput": node.accepts_input,
+                        "defaults": node.defaults,
+                        "fields": [field.model_dump(exclude_none=True) for field in node.fields],
+                    }
+                    for node in NODE_CATALOGUE
+                ],
+                "categories": [{"id": key, "label": label} for key, label in CATEGORY_LABELS.items()],
+                "limits": {
+                    "maxSteps": context.settings.max_steps,
+                    "supportedRoles": list(context.settings.supported_roles),
+                    "supportedChannels": list(context.settings.supported_channels),
+                },
+            }
+        )
+    )
+
+
+@router.get("/nodes/health")
+async def node_health(
+    _user: CurrentUser = Depends(require_permission(READ_TEMPLATES)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    health = await context.llm.health()
+    return _no_store(JSONResponse({"model": context.llm.model_name, **health}))
+
+
+# ---------------------------------------------------------------------------
+# Templates
+# ---------------------------------------------------------------------------
+
+
+@router.get("/templates")
+async def list_templates(
+    origin: str | None = None,
+    status: str | None = None,
+    is_active: str | None = None,
+    _user: CurrentUser = Depends(require_permission(READ_TEMPLATES)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    filters = {key: value for key, value in {"origin": origin, "status": status, "is_active": is_active}.items() if value}
+    return _payload({"templates": await context.template_service.list(filters)})
+
+
+@router.post("/templates", status_code=201)
+async def create_template(
+    body: CreateTemplateRequest,
+    user: CurrentUser = Depends(require_permission(WRITE_TEMPLATES)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    template = await context.template_service.create(body.name, body.steps, user)
+    return _payload({"template": template}, status=201)
+
+
+@router.post("/templates/generate")
+async def generate_template(
+    body: GenerateTemplateRequest,
+    user: CurrentUser = Depends(require_permission(GENERATE_TEMPLATES)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    result = await context.template_service.generate(body.prompt, user)
+    return _payload(result)
+
+
+@router.post("/templates/match")
+async def match_template(
+    body: MatchBody,
+    user: CurrentUser = Depends(require_permission(READ_TEMPLATES)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    return _payload(await context.template_service.select(body.text, user))
+
+
+@router.get("/templates/{template_id}")
+async def get_template(
+    template_id: str,
+    _user: CurrentUser = Depends(require_permission(READ_TEMPLATES)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    return _payload({"template": await context.template_service.get(template_id)})
+
+
+@router.get("/templates/{template_id}/versions")
+async def list_versions(
+    template_id: str,
+    _user: CurrentUser = Depends(require_permission(READ_TEMPLATES)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    return _payload({"versions": await context.template_service.versions(template_id)})
+
+
+@router.post("/templates/{template_id}/versions", status_code=201)
+async def create_version(
+    template_id: str,
+    body: GenerateVersionBody,
+    user: CurrentUser = Depends(require_permission(EDIT_TEMPLATES)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    template = await context.template_service.create_version(template_id, user, name=body.name)
+    return _payload({"template": template}, status=201)
+
+
+@router.put("/templates/{template_id}")
+async def update_template(
+    template_id: str,
+    body: UpdateTemplateRequest,
+    user: CurrentUser = Depends(require_permission(EDIT_TEMPLATES)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    template = await context.template_service.update(template_id, body, user)
+    return _payload({"template": template})
+
+
+@router.post("/templates/{template_id}/approve")
+async def approve_template(
+    template_id: str,
+    body: CommentsBody,
+    user: CurrentUser = Depends(require_permission(APPROVE_TEMPLATES)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    template = await context.template_service.approve(template_id, user, body.comments)
+    return _payload({"template": template})
+
+
+@router.post("/templates/{template_id}/reject")
+async def reject_template(
+    template_id: str,
+    body: CommentsBody,
+    user: CurrentUser = Depends(require_permission(APPROVE_TEMPLATES)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    template = await context.template_service.reject(template_id, user, body.comments or "")
+    return _payload({"template": template})
+
+
+@router.post("/templates/{template_id}/activate")
+async def activate_template(
+    template_id: str,
+    user: CurrentUser = Depends(require_permission(APPROVE_TEMPLATES)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    template = await context.template_service.activate(template_id, user)
+    return _payload({"template": template})
+
+
+@router.delete("/templates/{template_id}")
+async def deactivate_template(
+    template_id: str,
+    user: CurrentUser = Depends(require_permission("template:deactivate")),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    template = await context.template_service.deactivate(template_id, user)
+    return _payload({"template": template})
+
+
+# ---------------------------------------------------------------------------
+# Instances
+# ---------------------------------------------------------------------------
+
+
+@router.get("/instances")
+async def list_instances(
+    status: str | None = None,
+    template_id: str | None = None,
+    _user: CurrentUser = Depends(require_permission(READ_RUNS)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    filters = {key: value for key, value in {"status": status, "template_id": template_id}.items() if value}
+    return _payload({"instances": await context.instance_service.list(filters)})
+
+
+@router.post("/instances", status_code=201)
+async def start_instance(
+    body: StartInstanceRequest,
+    user: CurrentUser = Depends(require_permission(START_RUNS)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    detail = await context.instance_service.start(
+        template_id=body.templateId, case_input=body.input, user=user
+    )
+    return _payload(detail, status=201)
+
+
+@router.get("/instances/{instance_id}")
+async def get_instance(
+    instance_id: str,
+    _user: CurrentUser = Depends(require_permission(READ_RUNS)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    return _payload(await context.instance_service.detail(instance_id))
+
+
+@router.post("/instances/{instance_id}/respond")
+async def respond_instance(
+    instance_id: str,
+    body: RespondRequest,
+    user: CurrentUser = Depends(require_permission(RESPOND_RUNS)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    detail = await context.instance_service.respond(
+        instance_id, approved=body.approved, comments=body.comments, user=user
+    )
+    return _payload(detail)
+
+
+@router.post("/instances/{instance_id}/intake")
+async def submit_intake(
+    instance_id: str,
+    request: Request,
+    user: CurrentUser = Depends(require_permission(RESPOND_RUNS)),
+    context: WorkflowContext = Depends(get_workflow_context),
+    file: UploadFile = File(...),
+):
+    data = await file.read(MAX_INTAKE_BYTES + 1)
+    if len(data) > MAX_INTAKE_BYTES:
+        raise WorkflowError(413, "FILE_TOO_LARGE", "The uploaded file is larger than 15 MB.")
+    detail = await context.instance_service.submit_intake(
+        instance_id,
+        file_name=file.filename or "upload",
+        mime_type=file.content_type or "application/octet-stream",
+        data=data,
+        user=user,
+    )
+    return _payload(detail)
+
+
+@router.post("/instances/{instance_id}/cancel")
+async def cancel_instance(
+    instance_id: str,
+    user: CurrentUser = Depends(require_permission(CANCEL_RUNS)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    return _payload(await context.instance_service.cancel(instance_id, user))
+
+
+@router.get("/instances/{instance_id}/documents/{step_id}")
+async def download_document(
+    instance_id: str,
+    step_id: str,
+    _user: CurrentUser = Depends(require_permission(READ_RUNS)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    path, file_name, media_type = await context.instance_service.document(instance_id, step_id)
+    return FileResponse(
+        path=str(path),
+        filename=file_name,
+        media_type=media_type,
+        headers={"cache-control": "private, no-store"},
+    )
+
+
+__all__ = ["router"]

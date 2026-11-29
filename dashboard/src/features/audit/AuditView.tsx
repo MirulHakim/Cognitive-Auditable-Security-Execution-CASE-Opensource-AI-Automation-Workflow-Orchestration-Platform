@@ -19,6 +19,7 @@ const ROLE_LABEL: Record<AuditEvent["actorRole"], AuditRecord["role"]> = {
   operator: "staff",
   auditor: "auditor",
   system: "staff",
+  ai: "staff",
 };
 
 interface Selection {

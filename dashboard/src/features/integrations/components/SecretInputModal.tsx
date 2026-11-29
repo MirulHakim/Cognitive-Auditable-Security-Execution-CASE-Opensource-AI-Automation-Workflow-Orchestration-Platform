@@ -7,9 +7,11 @@ interface SecretInputModalProps {
   description: string;
   inputLabel: string;
   placeholder: string;
+  /** Gmail needs the mailbox address in addition to the app password. */
+  emailField?: { label: string; placeholder: string };
   onClose: () => void;
   /** Rejects on failure so the modal can stay open and show the error. */
-  onSubmit: (secretValue: string) => Promise<void> | void;
+  onSubmit: (secretValue: string, email?: string) => Promise<void> | void;
 }
 
 export const SecretInputModal: React.FC<SecretInputModalProps> = ({
@@ -18,10 +20,12 @@ export const SecretInputModal: React.FC<SecretInputModalProps> = ({
   description,
   inputLabel,
   placeholder,
+  emailField,
   onClose,
   onSubmit,
 }) => {
   const [value, setValue] = useState("");
+  const [email, setEmail] = useState("");
   const [showSecret, setShowSecret] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -30,6 +34,7 @@ export const SecretInputModal: React.FC<SecretInputModalProps> = ({
   // trigger a cascading render.
   const handleClose = () => {
     setValue("");
+    setEmail("");
     setShowSecret(false);
     setError(null);
     setIsSubmitting(false);
@@ -44,12 +49,13 @@ export const SecretInputModal: React.FC<SecretInputModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const secret = value.trim();
-    if (!secret || isSubmitting) return;
+    const address = email.trim();
+    if (!secret || (emailField && !address) || isSubmitting) return;
 
     setIsSubmitting(true);
     setError(null);
     try {
-      await onSubmit(secret);
+      await onSubmit(secret, emailField ? address : undefined);
       handleClose();
     } catch (submitError) {
       setError(
@@ -95,6 +101,24 @@ export const SecretInputModal: React.FC<SecretInputModalProps> = ({
             >
               {error}
             </p>
+          )}
+
+          {emailField && (
+            <div>
+              <label className="block text-secondary font-medium mb-1.5">
+                {emailField.label}
+              </label>
+              <input
+                type="email"
+                required
+                value={email}
+                disabled={isSubmitting}
+                onChange={(e) => setEmail(e.target.value)}
+                autoComplete="email"
+                placeholder={emailField.placeholder}
+                className="w-full bg-background border border-subtle rounded-lg px-3 py-2 text-primary placeholder:text-faint focus:outline-none focus:border-accent-primary/50"
+              />
+            </div>
           )}
 
           <div>
@@ -144,7 +168,7 @@ export const SecretInputModal: React.FC<SecretInputModalProps> = ({
               disabled={isSubmitting}
               className="px-4 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast font-semibold transition-colors shadow-sm shadow-accent-primary/40 disabled:opacity-60"
             >
-              {isSubmitting ? "Encrypting…" : "Save Credentials"}
+              {isSubmitting ? "Verifying & Encrypting…" : "Verify & Save"}
             </button>
           </div>
         </form>

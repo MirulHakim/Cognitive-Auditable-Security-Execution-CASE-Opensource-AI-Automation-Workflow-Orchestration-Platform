@@ -1,12 +1,25 @@
-/* Shapes returned by the CASE workflow API (template-module/server). */
+/* Shapes returned by the unified CASE FastAPI backend. */
 
 export type StepType =
   | "review"
   | "validation"
+  /** Display-only pseudo-step for the two fixed engine gates; never a template step. */
   | "approval"
   | "intake"
   | "document"
-  | "notification";
+  | "notification"
+  | "trigger_webhook"
+  | "trigger_cron"
+  | "trigger_email"
+  | "trigger_telegram"
+  | "llm_agent"
+  | "agent_react"
+  | "logic_condition"
+  | "http_request"
+  | "document_reader"
+  | "db_query"
+  | "gmail"
+  | "telegram";
 
 /** File kinds an intake step may require. */
 export type FileType = "pdf" | "jpg" | "jpeg" | "png";
@@ -118,11 +131,20 @@ export interface PresenceSnapshot {
 /** "Personal Integrations" vault. Status only — the server never sends the secret. */
 export type VaultProvider = "telegram" | "gmail";
 
-export type VaultStatus = Record<VaultProvider, boolean>;
+/** Safe provider metadata: a connection flag, a verified label, a timestamp. */
+export interface VaultConnection {
+  connected: boolean;
+  /** @bot_username or a masked address; never the credential. */
+  label: string | null;
+  updatedAt: string | null;
+}
+
+export type VaultStatus = Record<VaultProvider, VaultConnection>;
 
 export interface VaultConnectResult {
   provider: VaultProvider;
   connected: true;
+  label: string | null;
   updatedAt: string;
 }
 
@@ -162,6 +184,8 @@ export interface WorkflowStep {
   acceptedFileTypes?: FileType[];
   /** intake only — what the AI should read from the upload. */
   instruction?: string;
+  /** Per-node settings. The graph editor also keeps its outgoing wires here. */
+  config?: Record<string, unknown>;
   /** Canvas arrangement from the step editor; execution order stays array order. */
   position?: { x: number; y: number };
 }
@@ -190,9 +214,19 @@ export interface Template {
   reviewComments: string | null;
   reviewedAt: string | null;
   reviews?: Review[];
+  /** Canonical SHA-256 of the executable steps (canvas position excluded). */
+  templateHash?: string | null;
+  /** D6: the approved version this draft was based on, when it is a new version. */
+  basedOnVersion?: number | null;
 }
 
-export type InstanceStatus = "RUNNING" | "PAUSED" | "COMPLETED" | "REJECTED" | "CANCELLED";
+export type InstanceStatus =
+  | "RUNNING"
+  | "PAUSED"
+  | "COMPLETED"
+  | "REJECTED"
+  | "CANCELLED"
+  | "FAILED";
 export type StepRunStatus = "COMPLETED" | "APPROVED" | "REJECTED" | "SIMULATED" | "FAILED";
 
 export interface WorkflowInstance {
@@ -259,7 +293,7 @@ export interface AuditEvent {
   sequence: number;
   recordedAt: string;
   actorId: string;
-  actorRole: "admin" | "operator" | "auditor" | "system";
+  actorRole: "admin" | "operator" | "auditor" | "system" | "ai";
   action: string;
   targetType: string;
   targetId: string;

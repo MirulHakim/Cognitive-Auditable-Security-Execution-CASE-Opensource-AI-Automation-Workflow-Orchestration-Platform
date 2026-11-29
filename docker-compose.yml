@@ -1,16 +1,18 @@
-# CASE — local development services
+# CASE — local development stack
 #
-#   docker compose up -d      start Postgres in the background
-#   docker compose down       stop it (data is kept in the volume)
-#   docker compose down -v    stop it AND delete all data (fresh start)
+#   docker compose up -d --build    start Postgres, FastAPI and the dashboard
+#   docker compose down             stop everything (data is kept in the volume)
+#   docker compose down -v          stop everything AND delete all data
 #
-# Connection URLs (development passwords, see backend/db/init/01_roles.sql):
-#   app:        postgresql://case_app:case_app_dev@127.0.0.1:5432/case_dev
-#   migrations: postgresql://case_owner:case_owner_dev@127.0.0.1:5432/case_dev
-#   superuser:  postgresql://postgres:postgres@127.0.0.1:5432/postgres   (tests only)
+# One backend (FastAPI) and one PostgreSQL database. The browser talks to the
+# dashboard on :5174, which proxies /api to the backend on :8000.
 #
-# Use 127.0.0.1, not "localhost": the port below is published on IPv4 only, and
-# on Windows "localhost" tries IPv6 (::1) first, where psycopg's async connect hangs.
+# Host-side equivalents (for running the apps outside Docker):
+#   app:        postgresql://case_app:case_app_dev@127.0.0.1:5433/case_workflow_db
+#   migrations: postgresql://case_owner:case_owner_dev@127.0.0.1:5433/case_workflow_db
+#
+# Use 127.0.0.1, not "localhost": the published port is IPv4 only, and on
+# Windows "localhost" tries IPv6 (::1) first, where psycopg's async connect hangs.
 
 services:
   postgres:
@@ -19,7 +21,7 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: template_module
+      POSTGRES_DB: case_workflow_db
     ports:
       - "127.0.0.1:5433:5432"
     volumes:
@@ -30,6 +32,44 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  backend:
+    build: ./backend
+    container_name: case-backend
+    env_file:
+      # Optional so `docker compose up postgres` works on a fresh clone.
+      - path: ./backend/.env
+        required: false
+    environment:
+      # Inside the Compose network Postgres is reachable by its service name.
+      DATABASE_URL: postgresql://case_app:case_app_dev@postgres:5432/case_workflow_db
+      CASE_MIGRATION_URL: postgresql://case_owner:case_owner_dev@postgres:5432/case_workflow_db
+      HOST: 0.0.0.0
+      PORT: "8000"
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # The container runs migrations and checkpoint setup first, so allow a
+      # generous start period before /health is expected to answer.
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5).status == 200 else 1)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+
+  dashboard:
+    build: ./dashboard
+    container_name: case-dashboard
+    environment:
+      VITE_API_PROXY: http://backend:8000
+    ports:
+      - "127.0.0.1:5174:5174"
+    depends_on:
+      backend:
+        condition: service_healthy
 
 volumes:
   case-pgdata:

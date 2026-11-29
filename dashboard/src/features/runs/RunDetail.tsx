@@ -8,6 +8,15 @@ import {
   FiAlertTriangle,
   FiRefreshCw,
   FiUploadCloud,
+  FiGlobe,
+  FiMail,
+  FiSend,
+  FiCpu,
+  FiTerminal,
+  FiGitBranch,
+  FiShare2,
+  FiFolder,
+  FiDatabase,
 } from "react-icons/fi";
 import {
   cancelInstance,
@@ -52,9 +61,21 @@ const STEP_ICON: Record<StepType, React.ComponentType<{ className?: string }>> =
   intake: FiUploadCloud,
   document: FiFileText,
   notification: FiAlertTriangle,
+  trigger_webhook: FiGlobe,
+  trigger_cron: FiClock,
+  trigger_email: FiMail,
+  trigger_telegram: FiSend,
+  llm_agent: FiCpu,
+  agent_react: FiTerminal,
+  logic_condition: FiGitBranch,
+  http_request: FiShare2,
+  document_reader: FiFolder,
+  db_query: FiDatabase,
+  gmail: FiMail,
+  telegram: FiSend,
 };
 
-const TERMINAL = ["COMPLETED", "REJECTED", "CANCELLED"];
+const TERMINAL = ["COMPLETED", "REJECTED", "CANCELLED", "FAILED"];
 
 export const RunDetail: React.FC<RunDetailProps> = ({
   instanceId,

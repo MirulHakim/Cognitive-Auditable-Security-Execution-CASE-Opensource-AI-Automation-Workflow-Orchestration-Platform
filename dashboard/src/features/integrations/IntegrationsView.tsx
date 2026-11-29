@@ -11,7 +11,10 @@ import {
 } from "../../api/client";
 import type { VaultProvider, VaultStatus } from "../../api/types";
 
-const EMPTY_STATUS: VaultStatus = { telegram: false, gmail: false };
+const EMPTY_STATUS: VaultStatus = {
+  telegram: { connected: false, label: null, updatedAt: null },
+  gmail: { connected: false, label: null, updatedAt: null },
+};
 
 /**
  * Personal integrations are write-only from the browser's point of view:
@@ -56,13 +59,21 @@ export const IntegrationsView: React.FC = () => {
     setReloadKey((key) => key + 1);
   };
 
-  const handleConnect = async (provider: VaultProvider, secret: string) => {
+  const handleConnect = async (
+    provider: VaultProvider,
+    secret: string,
+    email?: string,
+  ) => {
     setActionError(null);
     try {
-      const result = await connectVaultSecret(provider, secret);
+      const result = await connectVaultSecret(provider, secret, email);
       setStatus((previous) => ({
         ...(previous ?? EMPTY_STATUS),
-        [provider]: result.connected,
+        [provider]: {
+          connected: result.connected,
+          label: result.label,
+          updatedAt: result.updatedAt,
+        },
       }));
     } catch (error) {
       // Rethrown so the modal stays open and renders the server's message.
@@ -80,7 +91,7 @@ export const IntegrationsView: React.FC = () => {
       await disconnectVaultSecret(provider);
       setStatus((previous) => ({
         ...(previous ?? EMPTY_STATUS),
-        [provider]: false,
+        [provider]: { connected: false, label: null, updatedAt: null },
       }));
       setDisconnectType(null);
     } catch (error) {
@@ -121,10 +132,11 @@ export const IntegrationsView: React.FC = () => {
           <p className="text-muted mt-0.5">
             Unlike global workflow templates which are shared across all team
             members, Telegram bot tokens and mailbox credentials are strictly
-            confidential to your profile. Each value is encrypted with
-            AES-256-GCM before it reaches PostgreSQL and is write-only: not
-            even you can read it back from this page. Workflows use your private
-            credentials only at execution time.
+            confidential to your profile. Each value is verified live with the
+            provider first, then encrypted with AES-256-GCM before it reaches
+            PostgreSQL and is write-only: not even you can read it back from
+            this page. Workflows use your private credentials only at execution
+            time.
           </p>
         </div>
       </div>
@@ -181,7 +193,8 @@ export const IntegrationsView: React.FC = () => {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <TelegramIntegrationCard
-            connected={status?.telegram ?? false}
+            connected={status?.telegram.connected ?? false}
+            label={status?.telegram.label ?? null}
             onSaveToken={(token) => handleConnect("telegram", token)}
             onDisconnect={() => {
               setActionError(null);
@@ -190,8 +203,11 @@ export const IntegrationsView: React.FC = () => {
           />
 
           <GmailIntegrationCard
-            connected={status?.gmail ?? false}
-            onSaveCredentials={(credential) => handleConnect("gmail", credential)}
+            connected={status?.gmail.connected ?? false}
+            label={status?.gmail.label ?? null}
+            onSaveCredentials={(credential, email) =>
+              handleConnect("gmail", credential, email)
+            }
             onDisconnect={() => {
               setActionError(null);
               setDisconnectType("gmail");

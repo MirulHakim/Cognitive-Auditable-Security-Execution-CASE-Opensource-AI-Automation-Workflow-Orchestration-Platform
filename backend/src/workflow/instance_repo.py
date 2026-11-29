@@ -1,0 +1,230 @@
+"""CASE — workflow instance and step-run persistence (async)."""
+
+from __future__ import annotations
+
+import json
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator
+
+from psycopg import AsyncConnection
+from psycopg.rows import dict_row
+
+from ..storage.database import Database
+from .schemas import iso_utc
+
+INSTANCE_SELECT = """
+SELECT instance_id, template_id, template_name, template_version, steps, status,
+       source, current_step, cursor_index, input, approved_template_hash,
+       executed_template_hash, final_status, failure_code, created_by, created_at,
+       updated_at, closed_at
+  FROM workflow_instances
+"""
+
+STEP_RUN_SELECT = """
+SELECT run_id, instance_id, step_id, step_type, gate, status, performed_by, result,
+       started_at, finished_at
+  FROM step_runs
+"""
+
+
+def _json(value: Any) -> Any:
+    if isinstance(value, str):
+        return json.loads(value)
+    return value
+
+
+def instance_to_json(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "instanceId": str(row["instance_id"]),
+        "templateId": str(row["template_id"]),
+        "templateName": row["template_name"],
+        "templateVersion": int(row["template_version"]),
+        "steps": list(_json(row["steps"]) or []),
+        "status": row["status"],
+        "source": row.get("source") or "WEB_APP",
+        "currentStep": row["current_step"],
+        "cursorIndex": int(row["cursor_index"]),
+        "input": _json(row["input"]) or {},
+        "approvedTemplateHash": row.get("approved_template_hash"),
+        "executedTemplateHash": row.get("executed_template_hash"),
+        "finalStatus": row.get("final_status"),
+        "failureCode": row.get("failure_code"),
+        "createdBy": row.get("created_by"),
+        "createdAt": iso_utc(row["created_at"]),
+        "updatedAt": iso_utc(row["updated_at"]),
+        "closedAt": iso_utc(row.get("closed_at")),
+    }
+
+
+def step_run_to_json(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "runId": str(row["run_id"]),
+        "instanceId": str(row["instance_id"]),
+        "stepId": row["step_id"],
+        "stepType": row["step_type"],
+        "status": row["status"],
+        "performedBy": row.get("performed_by"),
+        "result": _json(row["result"]) or {},
+        "startedAt": iso_utc(row["started_at"]),
+        "finishedAt": iso_utc(row["finished_at"]),
+    }
+
+
+class InstanceRepo:
+    def __init__(self, database: Database) -> None:
+        self._db = database
+
+    @asynccontextmanager
+    async def _session(self, session: AsyncConnection | None) -> AsyncIterator[AsyncConnection]:
+        if session is not None:
+            yield session
+            return
+        async with self._db.connection() as conn:
+            yield conn
+
+    async def _one(self, conn: AsyncConnection, sql: str, params: Any = None) -> dict[str, Any] | None:
+        async with conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(sql, params)
+            return await cur.fetchone()
+
+    async def _all(self, conn: AsyncConnection, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        async with conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(sql, params)
+            return await cur.fetchall()
+
+    async def create(
+        self,
+        *,
+        template_id: str,
+        template_name: str,
+        template_version: int,
+        steps: list[dict[str, Any]],
+        input_data: dict[str, str],
+        created_by: str | None,
+        approved_template_hash: str,
+        executed_template_hash: str,
+        source: str = "WEB_APP",
+        session: AsyncConnection | None = None,
+    ) -> dict[str, Any]:
+        async with self._session(session) as conn:
+            row = await self._one(
+                conn,
+                "INSERT INTO workflow_instances "
+                "  (template_id, template_name, template_version, steps, status, source, "
+                "   current_step, cursor_index, input, approved_template_hash, "
+                "   executed_template_hash, created_by) "
+                "VALUES (%s, %s, %s, %s::jsonb, 'RUNNING', %s, NULL, 0, %s::jsonb, %s, %s, %s) "
+                "RETURNING instance_id",
+                (
+                    template_id,
+                    template_name,
+                    template_version,
+                    json.dumps(steps),
+                    source,
+                    json.dumps(input_data),
+                    approved_template_hash,
+                    executed_template_hash,
+                    created_by,
+                ),
+            )
+            assert row is not None
+            created = await self._one(
+                conn, f"{INSTANCE_SELECT} WHERE instance_id = %s", (row["instance_id"],)
+            )
+        assert created is not None
+        return instance_to_json(created)
+
+    async def get(
+        self, instance_id: str, *, session: AsyncConnection | None = None, for_update: bool = False
+    ) -> dict[str, Any] | None:
+        async with self._session(session) as conn:
+            suffix = " FOR UPDATE" if for_update else ""
+            row = await self._one(conn, f"{INSTANCE_SELECT} WHERE instance_id = %s{suffix}", (instance_id,))
+        return instance_to_json(row) if row else None
+
+    async def list(self, filters: dict[str, str]) -> list[dict[str, Any]]:
+        where: list[str] = []
+        params: list[Any] = []
+        if filters.get("status"):
+            where.append("status = %s")
+            params.append(filters["status"])
+        if filters.get("template_id"):
+            where.append("template_id = %s")
+            params.append(filters["template_id"])
+        clause = f"WHERE {' AND '.join(where)}" if where else ""
+        async with self._db.connection() as conn:
+            rows = await self._all(conn, f"{INSTANCE_SELECT} {clause} ORDER BY created_at DESC", params)
+        return [instance_to_json(row) for row in rows]
+
+    async def update(
+        self,
+        instance_id: str,
+        *,
+        status: str,
+        current_step: str | None,
+        cursor: int,
+        final_status: str | None = None,
+        failure_code: str | None = None,
+        closed: bool = False,
+        session: AsyncConnection | None = None,
+    ) -> None:
+        async with self._session(session) as conn:
+            await conn.execute(
+                "UPDATE workflow_instances SET status = %s, current_step = %s, cursor_index = %s, "
+                "       final_status = %s, failure_code = %s, "
+                "       closed_at = CASE WHEN %s THEN now() ELSE closed_at END, "
+                "       updated_at = now() WHERE instance_id = %s",
+                (
+                    status,
+                    current_step,
+                    cursor,
+                    final_status,
+                    failure_code,
+                    closed,
+                    instance_id,
+                ),
+            )
+
+    async def record_step_run(
+        self,
+        *,
+        instance_id: str,
+        step_id: str,
+        step_type: str,
+        status: str,
+        performed_by: str | None,
+        result: dict[str, Any],
+        gate: int | None = None,
+        session: AsyncConnection | None = None,
+    ) -> None:
+        async with self._session(session) as conn:
+            await conn.execute(
+                "INSERT INTO step_runs "
+                "  (instance_id, step_id, step_type, gate, status, performed_by, result) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb) "
+                "ON CONFLICT (instance_id, step_id) DO UPDATE "
+                "   SET status = EXCLUDED.status, performed_by = EXCLUDED.performed_by, "
+                "       result = EXCLUDED.result, gate = EXCLUDED.gate, finished_at = now()",
+                (instance_id, step_id, step_type, gate, status, performed_by, json.dumps(result)),
+            )
+
+    async def step_runs(self, instance_id: str) -> list[dict[str, Any]]:
+        async with self._db.connection() as conn:
+            rows = await self._all(
+                conn,
+                f"{STEP_RUN_SELECT} WHERE instance_id = %s ORDER BY started_at ASC, run_id ASC",
+                (instance_id,),
+            )
+        return [step_run_to_json(row) for row in rows]
+
+    async def step_run(self, instance_id: str, step_id: str) -> dict[str, Any] | None:
+        async with self._db.connection() as conn:
+            row = await self._one(
+                conn,
+                f"{STEP_RUN_SELECT} WHERE instance_id = %s AND step_id = %s",
+                (instance_id, step_id),
+            )
+        return step_run_to_json(row) if row else None
+
+
+__all__ = ["InstanceRepo", "instance_to_json", "step_run_to_json", "INSTANCE_SELECT", "STEP_RUN_SELECT"]

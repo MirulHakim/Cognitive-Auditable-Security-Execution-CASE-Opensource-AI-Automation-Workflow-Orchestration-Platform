@@ -13,6 +13,10 @@ Each file runs in its own transaction and is recorded in `schema_migrations`,
 so running the command again only applies new files. A file that fails is
 rolled back completely and the files after it are not applied.
 
+A session advisory lock serialises concurrent runs (a dev and the Compose
+backend can start at the same moment); the loser waits, then sees the winner's
+rows in `schema_migrations` and applies nothing.
+
 Never edit a migration that has already been applied; add a new numbered
 file instead (e.g. 004_...sql).
 """
@@ -27,10 +31,15 @@ import psycopg
 
 MIGRATION_URL_ENV = "CASE_MIGRATION_URL"
 MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"  # backend/migrations
+# Arbitrary but stable key protecting the whole apply loop.
+MIGRATION_LOCK_KEY = 1128354629  # 0x43415345 == "CASE"
 
 
 def apply_migrations(conninfo: str, directory: Path = MIGRATIONS_DIR) -> list[str]:
     """Apply the .sql files not applied yet; return their names."""
+    if not directory.is_dir():
+        raise SystemExit(f"Migrations directory not found: {directory}")
+
     applied_now: list[str] = []
     # autocommit=True so each `with conn.transaction()` below is a real BEGIN/COMMIT.
     with psycopg.connect(conninfo, autocommit=True) as conn:
@@ -39,15 +48,21 @@ def apply_migrations(conninfo: str, directory: Path = MIGRATIONS_DIR) -> list[st
                 filename   text PRIMARY KEY,
                 applied_at timestamptz NOT NULL DEFAULT now()
             )""")
-        done = {row[0] for row in conn.execute("SELECT filename FROM schema_migrations")}
-        for path in sorted(directory.glob("*.sql")):
-            if path.name in done:
-                continue
-            with conn.transaction():
-                # No parameters: psycopg sends the file as-is, several statements allowed.
-                conn.execute(path.read_text(encoding="utf-8"))
-                conn.execute("INSERT INTO schema_migrations (filename) VALUES (%s)", (path.name,))
-            applied_now.append(path.name)
+        # Serialise concurrent migrators, then read the applied set *under* the
+        # lock so a second run cannot apply the same file twice.
+        conn.execute("SELECT pg_advisory_lock(%s)", (MIGRATION_LOCK_KEY,))
+        try:
+            done = {row[0] for row in conn.execute("SELECT filename FROM schema_migrations")}
+            for path in sorted(directory.glob("*.sql")):
+                if path.name in done:
+                    continue
+                with conn.transaction():
+                    # No parameters: psycopg sends the file as-is, several statements allowed.
+                    conn.execute(path.read_text(encoding="utf-8"))
+                    conn.execute("INSERT INTO schema_migrations (filename) VALUES (%s)", (path.name,))
+                applied_now.append(path.name)
+        finally:
+            conn.execute("SELECT pg_advisory_unlock(%s)", (MIGRATION_LOCK_KEY,))
     return applied_now
 
 
