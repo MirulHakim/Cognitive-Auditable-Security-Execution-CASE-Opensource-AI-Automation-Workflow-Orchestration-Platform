@@ -103,11 +103,11 @@ export const IntegrationsView: React.FC = () => {
   };
 
   return (
-    <div className="p-6 space-y-6 max-w-7xl mx-auto text-primary">
+    <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto w-full text-primary">
       {/* View Header */}
       <div>
-        <div className="flex items-center gap-2">
-          <h1 className="text-xl font-bold text-primary tracking-tight">
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-lg font-bold text-primary tracking-tight sm:text-xl">
             Personal Integrations &amp; Secrets
           </h1>
           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-medium bg-accent-primary/10 text-accent-primary border border-accent-primary/20">

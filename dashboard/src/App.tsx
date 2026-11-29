@@ -9,12 +9,15 @@ import WorkflowEditor from "./features/workflows/WorkflowEditor";
 import RunsView from "./features/runs/RunsView";
 import EmployeeView from "./features/employees/EmployeeView";
 import IntegrationsView from "./features/integrations/IntegrationsView";
+import WhitelistView from "./features/whitelist/WhitelistView";
 import SettingsView from "./features/settings/SettingsView";
 import AuditView from "./features/audit/AuditView";
+import SetupWizard, { SetupWaiting } from "./features/setup/SetupWizard";
 import type { NotificationItem } from "./components/Notification";
 import { useSession } from "./context/SessionContext";
 import { useHeartbeat } from "./hooks/usePresence";
-import { listInstances, listTemplates } from "./api/client";
+import { getSetupStatus, listInstances, listTemplates } from "./api/client";
+import type { SetupStatus } from "./api/types";
 import { initials, uiRole } from "./lib/format";
 
 const TAB_PERMISSION: Partial<Record<NavItem, string>> = {
@@ -37,6 +40,58 @@ export default function App() {
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(false);
   const [isMobileNavOpen, setIsMobileNavOpen] = useState<boolean>(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  // Workspace onboarding gate: true=wizard for admins, waiting screen for the
+  // rest. `setupFailed` keeps an unreachable setup API from trapping the app.
+  const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null);
+  const [setupFailed, setSetupFailed] = useState<boolean>(false);
+  const memberId = member?.id ?? null;
+
+  useEffect(() => {
+    if (!memberId) {
+      setSetupStatus(null);
+      setSetupFailed(false);
+      return;
+    }
+    let cancelled = false;
+    setSetupStatus(null);
+    setSetupFailed(false);
+    getSetupStatus()
+      .then((status) => {
+        if (!cancelled) setSetupStatus(status);
+      })
+      .catch(() => {
+        if (!cancelled) setSetupFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [memberId]);
+
+  // The wizard lives at /setup so a reload returns there before setup is done.
+  useEffect(() => {
+    if (!member || !setupStatus) return;
+    const path = window.location.pathname;
+    if (!setupStatus.setupCompleted && member.role === "admin" && path !== "/setup") {
+      window.history.replaceState({}, "", "/setup");
+    } else if (setupStatus.setupCompleted && path === "/setup") {
+      window.history.replaceState({}, "", "/");
+    }
+  }, [member, setupStatus]);
+
+  // Mobile drawer: Escape closes it, and a view change always dismisses it so
+  // the drawer never stays over the page the user just selected.
+  useEffect(() => {
+    if (!isMobileNavOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setIsMobileNavOpen(false);
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [isMobileNavOpen]);
+
+  useEffect(() => {
+    setIsMobileNavOpen(false);
+  }, [currentTab, editingWorkflowId]);
 
   // Switching to an identity without `users:manage` must not leave the Members
   // screen open behind dead controls.
@@ -90,6 +145,38 @@ export default function App() {
 
   if (!member) return <Login />;
 
+  if (setupStatus === null && !setupFailed) {
+    return (
+      <div className="h-screen w-screen bg-background flex items-center justify-center text-sm text-muted">
+        Preparing workspace…
+      </div>
+    );
+  }
+
+  if (setupStatus && !setupStatus.setupCompleted) {
+    if (member.role === "admin") {
+      return (
+        <SetupWizard
+          status={setupStatus}
+          onCompleted={(next) => {
+            window.history.replaceState({}, "", "/");
+            setCurrentTab("dashboard");
+            setSetupStatus(next);
+          }}
+        />
+      );
+    }
+    return (
+      <SetupWaiting
+        onSignOut={() => {
+          signOut();
+          setSetupStatus(null);
+          setSetupFailed(false);
+        }}
+      />
+    );
+  }
+
   const currentUser = {
     name: member.displayName,
     email: member.email,
@@ -108,7 +195,7 @@ export default function App() {
   // Fullscreen workflow canvas (no duplicate header).
   if (editingWorkflowId !== null) {
     return (
-      <div className="w-screen h-screen overflow-hidden bg-background">
+      <div className="w-full h-dvh overflow-hidden bg-background">
         <WorkflowEditor
           workflowId={editingWorkflowId}
           onBack={() => setEditingWorkflowId(null)}
@@ -149,6 +236,8 @@ export default function App() {
         return <EmployeeView />;
       case "integrations":
         return <IntegrationsView />;
+      case "whitelist":
+        return <WhitelistView />;
       case "settings":
         return <SettingsView currentUser={currentUser} onLogout={handleLogout} />;
       case "audit":
@@ -159,7 +248,7 @@ export default function App() {
   };
 
   return (
-    <div className="h-screen w-screen bg-background text-primary flex flex-col overflow-hidden">
+    <div className="h-dvh w-full bg-background text-primary flex flex-col overflow-hidden">
       <div className="shrink-0">
         <Header
           currentUser={currentUser}
@@ -198,7 +287,7 @@ export default function App() {
           can={can}
         />
 
-        <main className="flex-1 overflow-y-auto bg-background h-full">
+        <main className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden bg-background h-full">
           {renderCurrentView()}
         </main>
       </div>

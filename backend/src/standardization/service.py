@@ -14,7 +14,7 @@ No AI in this module. Everything here is deterministic Python.
 from __future__ import annotations
 
 import re
-from typing import Any, Literal, Optional, Union
+from typing import TYPE_CHECKING, Any, Literal, Optional, Union
 
 from pydantic import ValidationError
 
@@ -23,6 +23,9 @@ from .adapters.base import FieldMapping, ResourceInfo, StandardizationError, bui
 from src.audit.port import AuditLogger, NullAuditLogger
 from .schemas import SCHEMA_VERSION, ResourceType, StandardMessage, StandardRecord, StandardRecordSet
 from .utils import sha256_hex
+
+if TYPE_CHECKING:  # avoids importing the security package at module load
+    from ..security.whitelist import IngressGate
 
 # Adapter label recorded in audit details (§8). EMAIL_SERVICE reuses the Gmail
 # parser, so it shares the Gmail adapter's label.
@@ -119,13 +122,37 @@ async def standardize_message(
     user_name: Optional[str] = None,
     metadata: Optional[dict] = None,
     audit: Optional[AuditLogger] = None,
+    ingress: Optional["IngressGate"] = None,
+    operator_id: Optional[str] = None,
+    sender_identifier: Optional[str] = None,
 ) -> StandardMessage:
     """Convert a raw inbound payload into a StandardMessage.
 
     `verified` is the ingress whitelist/DKIM/SPF result for GMAIL/TELEGRAM.
     `user_email`/`user_name` come from the validated JWT for WEB_FORM.
+
+    When `ingress` is supplied for GMAIL/TELEGRAM, the layered whitelist runs
+    first: a blocked sender raises IngressBlocked (after its audit event) and no
+    StandardMessage — and therefore no workflow run — is ever produced. An
+    allowed sender is marked verified. `operator_id` and `sender_identifier` are
+    required in that mode.
     """
     log = audit or NullAuditLogger()
+
+    if ingress is not None and channel in ("GMAIL", "TELEGRAM"):
+        if not operator_id or not sender_identifier:
+            raise ValueError(
+                "operator_id and sender_identifier are required when ingress is provided"
+            )
+        await ingress.authorize(
+            workspace_id=workspace_id,
+            operator_id=operator_id,
+            channel=channel,
+            sender_identifier=sender_identifier,
+            execution_id=execution_id,
+        )
+        # authorize() raises IngressBlocked on a reject; reaching here is an allow.
+        verified = True
 
     try:
         if channel == "GMAIL":

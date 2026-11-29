@@ -10,6 +10,11 @@
 #   .\start-dev.ps1
 #   $env:API_PORT=8010; $env:WEB_PORT=5184; .\start-dev.ps1   # ports taken
 #
+# On a fresh clone (no backend/.env) this creates backend/.env from the
+# example, generates AUTH_JWT_SECRET and VAULT_MASTER_KEY, keeps the :5174
+# OAuth defaults, and asks only for GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET.
+# The root admin and workspace settings are configured in the browser.
+#
 # Ctrl+C stops the backend and the dashboard together. PostgreSQL keeps
 # running and keeps its data; stop it with: docker compose down
 #
@@ -34,13 +39,25 @@ function Fail([string]$Message) {
     exit 1
 }
 
+# backend/.env is UTF-8. Windows PowerShell 5.1's Get-Content/Select-String
+# default to the ANSI code page, so any non-ASCII comment would be corrupted
+# the moment it is written back. Always read and write the file as UTF-8.
+$EnvEncoding = New-Object System.Text.UTF8Encoding($false)
+
+function Read-EnvLines([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return @() }
+    return [System.IO.File]::ReadAllLines($Path, $EnvEncoding)
+}
+
 # Read KEY=value from backend/.env without exporting the whole file.
 function Get-EnvValue([string]$Path, [string]$Key) {
-    if (-not (Test-Path $Path)) { return "" }
-    $match = Select-String -Path $Path -Pattern "^$([regex]::Escape($Key))=" -List |
-        Select-Object -First 1
-    if (-not $match) { return "" }
-    return ($match.Line -replace "^[^=]*=", "").Trim().Trim('"').Trim("'")
+    $prefix = "$Key="
+    foreach ($line in (Read-EnvLines $Path)) {
+        if ($line.StartsWith($prefix, [System.StringComparison]::Ordinal)) {
+            return $line.Substring($prefix.Length).Trim().Trim('"').Trim("'")
+        }
+    }
+    return ""
 }
 
 # --- 0. tooling -------------------------------------------------------------
@@ -55,13 +72,63 @@ if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
     Fail "npm is not installed. Install Node.js 22.12+ and reopen the terminal."
 }
 
+# Write (or replace) KEY=value in backend/.env without disturbing the rest.
+function Set-EnvValue([string]$Path, [string]$Key, [string]$Value) {
+    $prefix = "$Key="
+    $lines = @(Read-EnvLines $Path)
+    $found = $false
+    $out = @()
+    foreach ($line in $lines) {
+        if ($line.StartsWith($prefix, [System.StringComparison]::Ordinal)) {
+            $out += "$Key=$Value"
+            $found = $true
+        } else {
+            $out += $line
+        }
+    }
+    if (-not $found) { $out += "$Key=$Value" }
+    # UTF-8 without a BOM: dotenv reads the generated file on every start.
+    [System.IO.File]::WriteAllLines($Path, [string[]]$out, $EnvEncoding)
+}
+
+function New-RandomBytes([int]$Count) {
+    $buffer = New-Object byte[] $Count
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($buffer) } finally { $rng.Dispose() }
+    return $buffer
+}
+
+function New-RandomHex([int]$Count) {
+    return (-join ((New-RandomBytes $Count) | ForEach-Object { $_.ToString("x2") }))
+}
+
+function New-RandomBase64Url([int]$Count) {
+    return [Convert]::ToBase64String((New-RandomBytes $Count)).Replace("+", "-").Replace("/", "_").TrimEnd("=")
+}
+
 # --- 1. backend/.env --------------------------------------------------------
 if (-not (Test-Path $EnvFile)) {
-    Fail @"
-backend/.env is missing.
-    Copy-Item backend\.env.example backend\.env
-  then set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, AUTH_JWT_SECRET and VAULT_MASTER_KEY.
-"@
+    Copy-Item (Join-Path $Backend ".env.example") $EnvFile
+    Say "First run: created backend\.env with generated secrets."
+    Set-EnvValue $EnvFile "AUTH_JWT_SECRET" (New-RandomBase64Url 48)
+    Set-EnvValue $EnvFile "VAULT_MASTER_KEY" (New-RandomHex 32)
+    Set-EnvValue $EnvFile "AUTH_PUBLIC_URL" "http://localhost:5174"
+    Set-EnvValue $EnvFile "AUTH_GOOGLE_REDIRECT_URI" "http://localhost:5174/api/auth/google/callback"
+
+    Write-Host ""
+    Write-Host "Google OAuth is the only thing needed before sign-in." -ForegroundColor Cyan
+    Write-Host "Google Cloud Console -> APIs & Services -> Credentials -> Web client."
+    Write-Host "Authorized redirect URI: http://localhost:5174/api/auth/google/callback"
+    $clientId = Read-Host "GOOGLE_CLIENT_ID (Enter to skip)"
+    if (-not [string]::IsNullOrWhiteSpace($clientId)) {
+        Set-EnvValue $EnvFile "GOOGLE_CLIENT_ID" $clientId.Trim()
+    }
+    $secureSecret = Read-Host "GOOGLE_CLIENT_SECRET (Enter to skip)" -AsSecureString
+    $clientSecret = [System.Net.NetworkCredential]::new("", $secureSecret).Password
+    if (-not [string]::IsNullOrWhiteSpace($clientSecret)) {
+        Set-EnvValue $EnvFile "GOOGLE_CLIENT_SECRET" $clientSecret.Trim()
+    }
+    Write-Host ""
 }
 
 $unsetKeys = @()

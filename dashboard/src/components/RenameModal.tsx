@@ -46,8 +46,8 @@ export const RenameModal: React.FC<RenameModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-      <div className="bg-surface border border-subtle rounded-2xl w-full max-w-md shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-        <div className="p-4 border-b border-subtle flex items-center justify-between">
+      <div className="bg-surface border border-subtle rounded-2xl w-[calc(100vw-2rem)] max-w-md max-h-[90dvh] flex flex-col shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+        <div className="p-4 border-b border-subtle flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2">
             <div className="w-7 h-7 rounded-lg bg-accent-primary/10 border border-accent-primary/20 text-accent-primary flex items-center justify-center">
               <FiEdit3 className="w-3.5 h-3.5" />
@@ -58,7 +58,7 @@ export const RenameModal: React.FC<RenameModalProps> = ({
             type="button"
             onClick={onCancel}
             aria-label="Close rename dialog"
-            className="text-muted hover:text-primary p-1 rounded-lg hover:bg-surface-hover transition-colors"
+            className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-muted hover:text-primary hover:bg-surface-hover transition-colors"
           >
             <FiX className="w-4 h-4" />
           </button>
@@ -66,7 +66,7 @@ export const RenameModal: React.FC<RenameModalProps> = ({
 
         <form
           onSubmit={handleSubmit}
-          className="p-5 flex flex-col gap-4 text-xs"
+          className="p-5 flex flex-col gap-4 text-xs overflow-y-auto"
         >
           <div>
             <label className="block text-secondary font-medium mb-1.5">
@@ -84,18 +84,18 @@ export const RenameModal: React.FC<RenameModalProps> = ({
             />
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-1">
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-1">
             <button
               type="button"
               onClick={onCancel}
-              className="px-3.5 py-1.5 rounded-lg border border-strong text-secondary hover:bg-surface-hover transition-colors font-medium"
+              className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center px-3.5 py-2 rounded-lg border border-strong text-secondary hover:bg-surface-hover transition-colors font-medium"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={!canSubmit}
-              className="px-3.5 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-primary-hover disabled:opacity-40 disabled:cursor-not-allowed text-accent-contrast font-semibold transition-colors shadow-sm shadow-accent-primary/40"
+              className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center px-3.5 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover disabled:opacity-40 disabled:cursor-not-allowed text-accent-contrast font-semibold transition-colors shadow-sm shadow-accent-primary/40"
             >
               Save Name
             </button>

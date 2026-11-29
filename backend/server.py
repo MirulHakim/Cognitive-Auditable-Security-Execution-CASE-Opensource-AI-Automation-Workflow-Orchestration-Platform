@@ -49,10 +49,11 @@ from src.audit.routes import (
 )
 from src.audit.service import AuditService
 from src.secure_api import router as resources_router
-from src.security import attach_security
+from src.security import attach_security, setup_router
 from src.security.config import get_settings
 from src.security.deps import SecurityError
 from src.security.routes import router as security_router
+from src.security.whitelist_routes import router as whitelist_router
 from src.security.tokens import TokenError, verify_session
 from src.workflow import attach_workflow, build_workflow_context
 from src.workflow.errors import WorkflowError
@@ -75,6 +76,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         assert isinstance(audit, AuditService)
 
         security = attach_security(app, database, audit) if database is not None else None
+        if security is not None:
+            # Project the persisted workspace row into the in-memory runtime the
+            # AI client and mailer read. A missing table (pre-migration) must
+            # not stop the app: the setup wizard can still be reached.
+            try:
+                await security.workspace.load_runtime()
+            except Exception:
+                logger.warning("workspace settings unavailable at startup", exc_info=True)
 
         async with AsyncExitStack() as stack:
             checkpointer = None
@@ -216,6 +225,8 @@ register_audit_errors(app)
 
 app.include_router(audit_router)
 app.include_router(security_router)
+app.include_router(whitelist_router)
+app.include_router(setup_router)
 app.include_router(workflow_router)
 app.include_router(ai_router)
 app.include_router(resources_router)

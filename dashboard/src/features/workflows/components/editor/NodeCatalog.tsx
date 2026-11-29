@@ -73,14 +73,14 @@ export const NodeCatalog: React.FC<NodeCatalogProps> = ({
       />
 
       {/* Modal Dialog Window */}
-      <div className="relative w-full max-w-2xl bg-surface border border-subtle rounded-2xl shadow-2xl flex flex-col max-h-[85vh] overflow-hidden z-10 animate-in fade-in zoom-in-95 duration-150">
+      <div className="relative w-[calc(100vw-2rem)] max-w-2xl bg-surface border border-subtle rounded-2xl shadow-2xl flex flex-col max-h-[90dvh] overflow-hidden z-10 animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
-        <div className="p-4 border-b border-subtle flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
+        <div className="p-4 border-b border-subtle flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2.5">
             <div className="p-2 rounded-lg bg-accent-primary/10 border border-accent-primary/20 text-accent-primary">
               <FiZap className="w-4 h-4" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h2 className="text-sm font-semibold text-primary tracking-wide">
                 Node Library
               </h2>
@@ -94,7 +94,8 @@ export const NodeCatalog: React.FC<NodeCatalogProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-muted hover:text-primary hover:bg-surface-hover transition-colors"
+            aria-label="Close node library"
+            className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-muted hover:text-primary hover:bg-surface-hover transition-colors"
           >
             <FiX className="w-4 h-4" />
           </button>
@@ -168,7 +169,7 @@ export const NodeCatalog: React.FC<NodeCatalogProps> = ({
                       onSelectNode(node);
                       onClose();
                     }}
-                    className="p-3 rounded-xl border border-subtle/80 bg-surface-sunken/50 hover:bg-surface-hover/80 hover:border-strong transition-colors duration-200 text-left flex items-start gap-3 group cursor-grab active:cursor-grabbing"
+                    className="min-h-[72px] p-3 rounded-xl border border-subtle/80 bg-surface-sunken/50 hover:bg-surface-hover/80 hover:border-strong transition-colors duration-200 text-left flex items-start gap-3 group cursor-grab active:cursor-grabbing"
                   >
                     <div
                       className={`p-2 rounded-lg border ${node.color} shrink-0`}

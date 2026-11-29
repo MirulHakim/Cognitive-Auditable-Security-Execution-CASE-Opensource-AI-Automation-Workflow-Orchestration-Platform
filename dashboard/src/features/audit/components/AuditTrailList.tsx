@@ -20,6 +20,7 @@ import type {
   Member,
 } from "../../../api/types";
 import { formatDateTime, humanizeAction, shortHash } from "../../../lib/format";
+import { Select } from "../../../components/Select";
 
 interface AuditTrailListProps {
   onSelectRecord: (
@@ -107,7 +108,7 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
   });
 
   return (
-    <div className="p-6 max-w-7xl mx-auto text-primary space-y-6">
+    <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full text-primary space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
         <div className="max-w-2xl">
           <h1 className="text-xl font-bold text-primary tracking-wide">Audit Trail</h1>
@@ -128,7 +129,7 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
             anchor.click();
             URL.revokeObjectURL(url);
           }}
-          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-strong bg-surface hover:bg-surface-hover text-xs font-medium text-secondary transition-colors shrink-0"
+          className="inline-flex min-h-11 w-full items-center justify-center gap-2 px-3 py-2 rounded-lg border border-strong bg-surface hover:bg-surface-hover text-xs font-medium text-secondary transition-colors sm:w-auto shrink-0"
         >
           <FiLock className="w-3.5 h-3.5" />
           <span>Export report (JSON)</span>
@@ -150,7 +151,7 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
               : "bg-danger/10 border-danger/30"
         }`}
       >
-        <div className="flex items-start gap-3">
+        <div className="flex min-w-0 items-start gap-3">
           {verification === null ? (
             <FiLock className="w-5 h-5 text-muted mt-0.5 shrink-0" />
           ) : verification.verified ? (
@@ -158,7 +159,7 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
           ) : (
             <FiAlertTriangle className="w-5 h-5 text-danger mt-0.5 shrink-0" />
           )}
-          <div>
+          <div className="min-w-0">
             <h3
               className={`text-sm font-semibold ${
                 verification === null
@@ -187,15 +188,15 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
           type="button"
           onClick={() => void verify()}
           disabled={verifying}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-strong bg-surface hover:bg-surface-hover text-xs font-medium text-secondary transition-colors disabled:opacity-60 shrink-0"
+          className="inline-flex min-h-11 w-full items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-strong bg-surface hover:bg-surface-hover text-xs font-medium text-secondary transition-colors disabled:opacity-60 sm:w-auto shrink-0"
         >
           <FiRefreshCw className={`w-3.5 h-3.5 ${verifying ? "animate-spin" : ""}`} />
           {verifying ? "Verifying…" : "Verify integrity"}
         </button>
       </div>
 
-      <div className="flex flex-col md:flex-row items-center gap-3">
-        <div className="relative flex-1 w-full min-w-[200px]">
+      <div className="flex flex-col md:flex-row items-stretch md:items-center gap-3">
+        <div className="relative flex-1 w-full min-w-0">
           <FiSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-faint w-4 h-4" />
           <input
             type="text"
@@ -205,20 +206,22 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
             className="w-full bg-surface border border-subtle rounded-lg pl-9 pr-3 py-2 text-xs text-primary placeholder:text-faint focus:outline-none focus:border-accent-primary/50"
           />
         </div>
-        <select
+        <Select
           value={outcome}
-          onChange={(event) => setOutcome(event.target.value as "" | AuditOutcome)}
-          className="bg-surface border border-subtle text-xs text-primary rounded-lg px-3 py-2 focus:outline-none focus:border-accent-primary/50"
-        >
-          <option value="">All outcomes</option>
-          <option value="SUCCESS">Success</option>
-          <option value="FAILURE">Failure</option>
-          <option value="PENDING">Pending</option>
-        </select>
+          onChange={(next) => setOutcome(next as "" | AuditOutcome)}
+          ariaLabel="Filter by outcome"
+          className="w-full md:w-44"
+          options={[
+            { value: "", label: "All outcomes" },
+            { value: "SUCCESS", label: "Success" },
+            { value: "FAILURE", label: "Failure" },
+            { value: "PENDING", label: "Pending" },
+          ]}
+        />
         <button
           type="button"
           onClick={load}
-          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-strong bg-surface hover:bg-surface-hover text-xs text-secondary"
+          className="inline-flex min-h-11 w-full md:w-auto items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-strong bg-surface hover:bg-surface-hover text-xs text-secondary"
         >
           <FiRefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
           Refresh
@@ -230,7 +233,11 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
       </div>
 
       <div className="bg-surface border border-subtle rounded-xl overflow-hidden shadow-sm">
-        <table className="w-full text-left border-collapse">
+        <p className="px-4 pt-2 text-[10px] text-faint md:hidden">
+          Swipe sideways to see every column.
+        </p>
+        <div className="overflow-x-auto overscroll-x-contain">
+        <table className="w-full min-w-[760px] text-left border-collapse">
           <thead>
             <tr className="border-b border-subtle text-[11px] text-muted bg-surface-sunken/30 uppercase tracking-wider">
               <th className="py-3 px-4 font-medium w-full">Event</th>
@@ -305,6 +312,7 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
             )}
           </tbody>
         </table>
+        </div>
       </div>
     </div>
   );

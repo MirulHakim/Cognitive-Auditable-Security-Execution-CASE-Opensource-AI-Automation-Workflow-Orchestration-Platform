@@ -98,7 +98,7 @@ export const TelegramIntegrationCard: React.FC<
           <FiExternalLink className="w-3 h-3" />
         </a>
 
-        <div className="flex items-center gap-2">
+        <div className="flex w-full items-center gap-2 sm:w-auto">
           {isConnected ? (
             <button
               type="button"

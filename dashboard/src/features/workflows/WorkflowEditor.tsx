@@ -730,6 +730,42 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     centerCanvas();
   }, [centerCanvas]);
 
+  // First paint with a loaded graph: frame the nodes instead of centering on
+  // empty space, which on a phone would leave every card off the right edge.
+  // Runs once, so it never fights the user's own panning afterwards.
+  const hasInitialFit = useRef(false);
+  useEffect(() => {
+    if (hasInitialFit.current || nodes.length === 0) return;
+    const el = canvasRef.current;
+    if (!el) return;
+    hasInitialFit.current = true;
+
+    const cardWidth = 280;
+    const cardHeight = 160;
+    const minX = Math.min(...nodes.map((n) => n.position.x));
+    const minY = Math.min(...nodes.map((n) => n.position.y));
+    const maxX = Math.max(...nodes.map((n) => n.position.x + cardWidth));
+    const maxY = Math.max(...nodes.map((n) => n.position.y + cardHeight));
+    const pad = 24;
+    const fitScale = Math.min(
+      1,
+      Math.max(
+        0.6,
+        Math.min(
+          (el.clientWidth - pad * 2) / Math.max(maxX - minX, 1),
+          (el.clientHeight - pad * 2) / Math.max(maxY - minY, 1),
+        ),
+      ),
+    );
+    const spanX = (maxX - minX) * fitScale;
+    const spanY = (maxY - minY) * fitScale;
+    setScale(fitScale);
+    setPosition({
+      x: Math.max(pad, (el.clientWidth - spanX) / 2) - minX * fitScale,
+      y: Math.max(pad, (el.clientHeight - spanY) / 2) - minY * fitScale,
+    });
+  }, [nodes]);
+
   useEffect(() => {
     const handleFullscreenChange = () => {
       setIsFullscreen(Boolean(document.fullscreenElement));
@@ -1075,12 +1111,13 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
       className="h-full w-full flex flex-col bg-background select-none overflow-hidden relative"
     >
       {/* Subheader */}
-      <div className="h-14 bg-surface border-b border-subtle px-4 flex items-center justify-between z-20 shrink-0">
-        <div className="flex items-center gap-3">
+      <div className="min-h-14 bg-surface border-b border-subtle px-2.5 py-2 sm:px-4 flex flex-wrap items-center justify-between gap-2 z-20 shrink-0">
+        <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
           <button
             type="button"
             onClick={onBack}
-            className="p-2 rounded-lg text-muted hover:text-primary hover:bg-surface-hover transition-colors"
+            aria-label="Back to workflows"
+            className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-muted hover:text-primary hover:bg-surface-hover transition-colors"
           >
             <FiArrowLeft className="w-4 h-4" />
           </button>
@@ -1104,7 +1141,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
                       setIsRenaming(false);
                     }
                   }}
-                  className="text-xs font-semibold text-primary bg-surface-hover border border-accent-primary/50 rounded px-1.5 py-0.5 focus:outline-none w-[200px] max-w-[45vw]"
+                  className="text-sm sm:text-xs font-semibold text-primary bg-surface-hover border border-accent-primary/50 rounded px-1.5 py-1 focus:outline-none w-[200px] max-w-[45vw]"
                 />
               ) : (
                 <button
@@ -1144,11 +1181,12 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
             onClick={() => setIsCatalogOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-strong bg-surface-hover/60 hover:bg-surface-hover text-xs font-medium text-secondary transition-colors"
+            aria-label="Add node"
+            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg border border-strong bg-surface-hover/60 hover:bg-surface-hover text-xs font-medium text-secondary transition-colors"
           >
             <FiPlus className="w-3.5 h-3.5 text-accent-primary" />
             <span className="hidden sm:inline">Add Node</span>
@@ -1157,7 +1195,8 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
             type="button"
             onClick={() => void save()}
             disabled={busy || loading}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover disabled:opacity-60 disabled:cursor-not-allowed text-accent-contrast font-semibold text-xs transition-colors shadow-sm shadow-accent-primary/40"
+            aria-label={saveLabel}
+            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover disabled:opacity-60 disabled:cursor-not-allowed text-accent-contrast font-semibold text-xs transition-colors shadow-sm shadow-accent-primary/40"
           >
             {busy ? (
               <FiCheckCircle className="w-3.5 h-3.5" />
@@ -1304,7 +1343,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           {/* Empty State */}
           {nodes.length === 0 && (
             <div className="absolute top-0 left-0 -translate-x-1/2 -translate-y-1/2 pointer-events-auto">
-              <div className="border border-dashed border-subtle rounded-2xl p-8 bg-surface/80 backdrop-blur-sm text-center w-80 shadow-2xl">
+              <div className="border border-dashed border-subtle rounded-2xl p-6 sm:p-8 bg-surface/80 backdrop-blur-sm text-center w-[min(20rem,calc(100vw-2rem))] shadow-2xl">
                 <div className="h-10 w-10 rounded-xl bg-accent-primary/10 border border-accent-primary/20 text-accent-primary flex items-center justify-center mx-auto mb-3">
                   <FiZap className="w-5 h-5" />
                 </div>
@@ -1506,18 +1545,20 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
         </div>
 
         {/* Viewport Zoom Controls */}
-        <div className="absolute bottom-5 right-5 flex items-center gap-1 bg-surface/90 backdrop-blur border border-subtle rounded-lg p-1 shadow-lg z-20">
+        <div className="absolute bottom-3 right-2 sm:bottom-5 sm:right-5 flex max-w-[calc(100vw-1rem)] items-center gap-0.5 sm:gap-1 bg-surface/90 backdrop-blur border border-subtle rounded-lg p-1 shadow-lg z-20">
           <button
             type="button"
             onClick={() => setScale((s) => Math.min(s + 0.1, 2.0))}
-            className="p-2 text-muted hover:text-primary hover:bg-surface-hover rounded transition-colors"
+            aria-label="Zoom in"
+            className="inline-flex min-h-10 min-w-10 items-center justify-center rounded text-muted hover:text-primary hover:bg-surface-hover transition-colors"
           >
             <FiZoomIn className="w-4 h-4" />
           </button>
           <button
             type="button"
             onClick={() => setScale((s) => Math.max(s - 0.1, 0.4))}
-            className="p-2 text-muted hover:text-primary hover:bg-surface-hover rounded transition-colors"
+            aria-label="Zoom out"
+            className="inline-flex min-h-10 min-w-10 items-center justify-center rounded text-muted hover:text-primary hover:bg-surface-hover transition-colors"
           >
             <FiZoomOut className="w-4 h-4" />
           </button>
@@ -1528,7 +1569,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           <button
             type="button"
             onClick={centerCanvas}
-            className="px-2.5 py-1.5 text-[11px] text-muted hover:text-primary hover:bg-surface-hover rounded transition-colors"
+            className="min-h-10 px-2 sm:px-2.5 py-1.5 text-[11px] text-muted hover:text-primary hover:bg-surface-hover rounded transition-colors"
           >
             Reset
           </button>
@@ -1536,7 +1577,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           <button
             type="button"
             onClick={handleToggleFullscreen}
-            className="p-2 text-muted hover:text-primary hover:bg-surface-hover rounded transition-colors"
+            className="inline-flex min-h-10 min-w-10 items-center justify-center text-muted hover:text-primary hover:bg-surface-hover rounded transition-colors"
             title={isFullscreen ? "Exit Fullscreen" : "Fullscreen Canvas"}
           >
             {isFullscreen ? (

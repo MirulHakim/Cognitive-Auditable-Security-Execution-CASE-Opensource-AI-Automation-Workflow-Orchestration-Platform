@@ -88,7 +88,7 @@ export const GmailIntegrationCard: React.FC<GmailIntegrationCardProps> = ({
           Read-only metadata scopes
         </span>
 
-        <div className="flex items-center gap-2">
+        <div className="flex w-full items-center gap-2 sm:w-auto">
           {isConnected ? (
             <button
               type="button"

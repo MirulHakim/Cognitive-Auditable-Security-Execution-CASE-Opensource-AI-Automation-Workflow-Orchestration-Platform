@@ -11,6 +11,11 @@
 #   ./start-dev.sh
 #   API_PORT=8010 WEB_PORT=5184 ./start-dev.sh    # if the defaults are taken
 #
+# On a fresh clone (no backend/.env) this creates backend/.env from the
+# example, generates AUTH_JWT_SECRET and VAULT_MASTER_KEY, keeps the :5174
+# OAuth defaults, and asks only for GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET.
+# The root admin and workspace settings are configured in the browser.
+#
 # Ctrl+C stops the backend and the dashboard together. PostgreSQL keeps
 # running and keeps its data; stop it with `docker compose down`.
 
@@ -36,6 +41,40 @@ env_value() {
         | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//"
 }
 
+# Replace (or append) KEY=value while preserving every other line.
+set_env_value() {
+    local key="$1" value="$2" tmp
+    tmp="$(mktemp)"
+    awk -v key="$key" -v value="$value" '
+        BEGIN { done = 0 }
+        index($0, key "=") == 1 { print key "=" value; done = 1; next }
+        { print }
+        END { if (!done) print key "=" value }
+    ' "$ENV_FILE" > "$tmp"
+    mv "$tmp" "$ENV_FILE"
+}
+
+random_hex() {
+    if command -v openssl >/dev/null 2>&1; then
+        # Windows OpenSSL emits CRLF; strip both so .env values stay clean.
+        openssl rand -hex "$1" | tr -d '\r\n'
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import secrets,sys; print(secrets.token_hex(int(sys.argv[1])))' "$1"
+    else
+        od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'
+    fi
+}
+
+random_base64url() {
+    if command -v openssl >/dev/null 2>&1; then
+        openssl rand -base64 "$1" | tr -d '\r\n' | tr '+/' '-_' | tr -d '='
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import secrets,sys; print(secrets.token_urlsafe(int(sys.argv[1])))' "$1"
+    else
+        random_hex "$1"
+    fi
+}
+
 # --- 0. tooling -------------------------------------------------------------
 command -v docker >/dev/null 2>&1 \
     || die "Docker is not installed. Install Docker Desktop (or the Docker engine), then run this again."
@@ -46,9 +85,30 @@ command -v npm >/dev/null 2>&1 \
 
 # --- 1. backend/.env --------------------------------------------------------
 if [ ! -f "$ENV_FILE" ]; then
-    die "backend/.env is missing.
-    cp backend/.env.example backend/.env
-  then set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, AUTH_JWT_SECRET and VAULT_MASTER_KEY."
+    cp "$BACKEND/.env.example" "$ENV_FILE"
+    cyan "First run: created backend/.env with generated secrets."
+    set_env_value AUTH_JWT_SECRET "$(random_base64url 48)"
+    set_env_value VAULT_MASTER_KEY "$(random_hex 32)"
+    set_env_value AUTH_PUBLIC_URL "http://localhost:5174"
+    set_env_value AUTH_GOOGLE_REDIRECT_URI "http://localhost:5174/api/auth/google/callback"
+
+    printf '\nGoogle OAuth is the only thing needed before sign-in.\n'
+    printf 'Google Cloud Console -> APIs & Services -> Credentials -> Web client.\n'
+    printf 'Authorized redirect URI: http://localhost:5174/api/auth/google/callback\n'
+    if [ -t 0 ]; then
+        read -r -p "GOOGLE_CLIENT_ID (Enter to skip): " google_client_id || true
+        if [ -n "${google_client_id:-}" ]; then
+            set_env_value GOOGLE_CLIENT_ID "$google_client_id"
+        fi
+        read -r -s -p "GOOGLE_CLIENT_SECRET (Enter to skip): " google_client_secret || true
+        printf '\n'
+        if [ -n "${google_client_secret:-}" ]; then
+            set_env_value GOOGLE_CLIENT_SECRET "$google_client_secret"
+        fi
+    else
+        warn "No interactive terminal: skipping the Google OAuth prompt. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in backend/.env before signing in."
+    fi
+    printf '\n'
 fi
 
 UNSET_KEYS=""

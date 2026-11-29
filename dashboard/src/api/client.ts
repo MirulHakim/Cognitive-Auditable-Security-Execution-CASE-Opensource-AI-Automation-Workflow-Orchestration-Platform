@@ -6,12 +6,16 @@ import type {
   AuditVerification,
   HardRevokeResult,
   HeartbeatResult,
+  IngressTestResult,
   InstanceDetail,
   InviteMemberResult,
   Me,
   Member,
   PresenceSnapshot,
   ProfileResult,
+  OllamaTestResult,
+  SetupCompleteInput,
+  SetupStatus,
   Template,
   ThemePreference,
   ThemePreferenceResult,
@@ -19,6 +23,10 @@ import type {
   VaultDisconnectResult,
   VaultProvider,
   VaultStatus,
+  WhitelistEntry,
+  WhitelistEntryInput,
+  WhitelistListResult,
+  WorkspaceSettingsInput,
   WithdrawInvitationResult,
   WorkflowInstance,
 } from "./types";
@@ -288,7 +296,87 @@ export function disconnectVaultSecret(
   );
 }
 
+/* ---------------- layered ingress whitelist ---------------- */
+
+/** Workspace rules plus only the caller's own personal rules. */
+export function listWhitelist(): Promise<WhitelistListResult> {
+  return request<WhitelistListResult>("/api/whitelist");
+}
+
+/** WORKSPACE scope is admin-only; the server rejects it with 403 otherwise. */
+export async function createWhitelistEntry(
+  body: WhitelistEntryInput,
+): Promise<WhitelistEntry> {
+  const payload = await request<{ entry: WhitelistEntry }>("/api/whitelist", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  return payload.entry;
+}
+
+export function deleteWhitelistEntry(
+  id: string,
+): Promise<{ deleted: true; id: string }> {
+  return request<{ deleted: true; id: string }>(
+    `/api/whitelist/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+}
+
+/** Dry-run the layered evaluator against the caller's workspace + personal rules. */
+export function testWhitelistIngress(
+  channel: "GMAIL" | "TELEGRAM",
+  senderIdentifier: string,
+): Promise<IngressTestResult> {
+  return request<IngressTestResult>("/api/whitelist/test", {
+    method: "POST",
+    body: JSON.stringify({ channel, senderIdentifier }),
+  });
+}
+
 /* ---------------- presence ---------------- */
+
+/* ---------------- workspace setup ---------------- */
+
+/** Safe setup snapshot: completion flag, labels, and "has secret" booleans. */
+export function getSetupStatus(): Promise<SetupStatus> {
+  return request<SetupStatus>("/api/setup/status");
+}
+
+/** Admin only: probe `{ollamaBaseUrl}/api/tags`; the token stays server-side. */
+export function testOllama(
+  ollamaBaseUrl: string,
+  ollamaApiKey?: string,
+): Promise<OllamaTestResult> {
+  return request<OllamaTestResult>("/api/setup/test-ollama", {
+    method: "POST",
+    body: JSON.stringify({
+      ollamaBaseUrl,
+      ...(ollamaApiKey ? { ollamaApiKey } : {}),
+    }),
+  });
+}
+
+/**
+ * Admin only: finishes the wizard. The server verifies SMTP before sealing it,
+ * so a rejected mailbox returns an error and nothing is written.
+ */
+export function completeSetup(body: SetupCompleteInput): Promise<SetupStatus> {
+  return request<SetupStatus>("/api/setup/complete", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+/** Admin only: update workspace identity, Ollama or SMTP after setup. */
+export function updateWorkspaceSettings(
+  body: WorkspaceSettingsInput,
+): Promise<SetupStatus> {
+  return request<SetupStatus>("/api/setup/settings", {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+}
 
 /** Every non-revoked member with an `online` flag derived from last activity. */
 export function getPresence(): Promise<PresenceSnapshot> {
