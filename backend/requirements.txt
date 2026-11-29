@@ -11,13 +11,23 @@ psycopg[binary,pool]>=3.1   # async PostgreSQL driver + connection pool (src/sto
 # --- AI & LangChain / LangGraph Engine ---
 langchain>=0.1.15
 langchain-core>=0.1.40
-langchain-ollama>=0.1.0
 langgraph>=0.0.30
+langgraph-checkpoint-postgres>=3.0.0   # durable AsyncPostgresSaver for the workflow engine
+ollama>=0.4.0           # local LLM client used by src/ai_intent
 
-# --- Document Generators ---
+# --- Document Generators & Intake ---
 reportlab>=4.1.0        # PDF Generation
 openpyxl>=3.1.2         # Excel (.xlsx) Generation
 python-docx>=1.1.0      # Word (.docx) Generation
+pypdf>=4.0.0            # PDF text extraction for intake/document_reader
+Pillow>=10.0.0          # image intake
+pytesseract>=0.3.10     # OCR for scanned intake files (needs the Tesseract binary)
+python-multipart>=0.0.9 # FastAPI UploadFile parsing
+
+# --- Security, Sessions & Email ---
+cryptography>=42.0.0    # AES-256-GCM vault (src/security/vault.py)
+PyJWT>=2.8.0            # signed session cookies (src/security/tokens.py)
+aiosmtplib>=3.0.0       # invitation email delivery
 
 # --- System & Utilities ---
 pyyaml>=6.0.1
@@ -28,3 +38,4 @@ tzdata>=2024.1          # IANA time zones for zoneinfo (Windows has none built i
 # --- Testing ---
 pytest>=8.0.0
 pytest-cov>=5.0.0       # coverage reports (dev only)
+anyio>=4.0.0            # pytest anyio backend for async tests

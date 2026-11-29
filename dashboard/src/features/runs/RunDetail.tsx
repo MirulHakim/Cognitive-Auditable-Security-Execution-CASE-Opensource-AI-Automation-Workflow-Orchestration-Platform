@@ -75,7 +75,7 @@ const STEP_ICON: Record<StepType, React.ComponentType<{ className?: string }>> =
   telegram: FiSend,
 };
 
-const TERMINAL = ["COMPLETED", "REJECTED", "CANCELLED"];
+const TERMINAL = ["COMPLETED", "REJECTED", "CANCELLED", "FAILED"];
 
 export const RunDetail: React.FC<RunDetailProps> = ({
   instanceId,

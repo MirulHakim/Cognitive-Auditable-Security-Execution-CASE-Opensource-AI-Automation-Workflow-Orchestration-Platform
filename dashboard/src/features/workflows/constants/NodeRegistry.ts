@@ -9,7 +9,6 @@ import {
   FiGitBranch,
   FiShare2,
   FiFolder,
-  FiUserCheck,
   FiFileText,
   FiCheckSquare,
   FiUploadCloud,
@@ -200,20 +199,6 @@ export const NODE_REGISTRY: NodeDefinition[] = [
       expression: "payload.status === 'approved'",
       branches: ["True", "False"],
     } satisfies Partial<LogicConfig>,
-  },
-  {
-    type: "approval-human",
-    category: "logic",
-    title: "Approval",
-    description:
-      "Pauses the run until someone approves or rejects it.",
-    icon: FiUserCheck,
-    color: "text-warning bg-warning/10 border-warning/20",
-    badge: "REVIEW",
-    order: 70,
-    defaultConfig: {
-      description: "Review the AI output and approve or reject.",
-    },
   },
   {
     type: "document-generator",

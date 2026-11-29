@@ -1,5 +1,11 @@
-import React, { useState } from "react";
-import { FiArrowRight, FiLock, FiMail, FiShield } from "react-icons/fi";
+import React, { useEffect, useState } from "react";
+import {
+  FiAlertCircle,
+  FiArrowRight,
+  FiLock,
+  FiMail,
+  FiShield,
+} from "react-icons/fi";
 import { FcGoogle } from "react-icons/fc";
 import {
   DEMO_IDENTITIES,
@@ -14,20 +20,64 @@ const SHOW_DEV_IDENTITIES = import.meta.env.VITE_DEV_IDENTITIES === "true";
 
 const AUTH_FAILURE_COPY: Record<string, string> = {
   INVITATION_REQUIRED:
-    "That Google account has not been invited to this workspace. Ask an administrator for an invitation.",
-  ACCESS_REVOKED: "This account's workspace access has been revoked.",
-  OAUTH_STATE_INVALID: "The sign-in attempt expired or was tampered with. Please try again.",
-  OAUTH_CODE_MISSING: "Google did not return an authorization code. Please try again.",
-  GOOGLE_EXCHANGE_FAILED: "Google sign-in could not be verified. Please try again.",
+    "Access denied: This Google account has not been invited to this workspace. Please ask an administrator to send you an invitation.",
+  ACCESS_REVOKED:
+    "Your access to this workspace has been revoked. Contact an administrator if you believe this is a mistake.",
+  OPERATOR_NOT_FOUND:
+    "Your member record no longer exists in this workspace. Ask an administrator for a new invitation.",
+  OAUTH_STATE_INVALID:
+    "Your sign-in attempt could not be verified and may have expired. Please try again.",
+  OAUTH_STATE_EXPIRED: "Your sign-in attempt expired. Please try again.",
+  OAUTH_STATE_MISSING: "Your sign-in attempt could not be verified. Please try again.",
+  OAUTH_STATE_MISMATCH:
+    "The sign-in response did not match this browser session. Please try again.",
+  OAUTH_CODE_MISSING:
+    "Google did not return an authorization code. Please try again.",
+  GOOGLE_CODE_MISSING:
+    "Google did not return an authorization code. Please try again.",
+  GOOGLE_SIGN_IN_CANCELLED: "Google sign-in was cancelled. Try again when you are ready.",
+  SIGN_IN_CANCELLED: "Google sign-in was cancelled. Try again when you are ready.",
+  GOOGLE_DOMAIN_NOT_ALLOWED:
+    "Access denied: This Google account is outside the domain allowed for this workspace. Sign in with your organisation account or ask an administrator.",
+  GOOGLE_EMAIL_UNVERIFIED:
+    "Google has not verified this email address, so it cannot be used to sign in.",
+  GOOGLE_NONCE_MISMATCH:
+    "The sign-in response could not be verified. Please try again.",
+  GOOGLE_EXCHANGE_FAILED:
+    "Google sign-in could not be verified. Please try again in a moment.",
+  GOOGLE_TOKEN_INVALID:
+    "Google returned a sign-in token that could not be verified. Please try again.",
+  GOOGLE_NO_ID_TOKEN:
+    "Google did not return the identity token CASE needs. Please try again.",
+  ACCOUNT_LINK_CONFLICT:
+    "This Google account is already linked to a different member. Contact an administrator.",
   IDENTITY_CONFLICT:
     "This Google account is already linked to a different member. Contact an administrator.",
 };
 
-function initialAuthError(): string | null {
+const DEFAULT_AUTH_FAILURE = "Sign-in could not be completed. Please try again.";
+
+/**
+ * The backend redirects to /login?error=<CODE> (older links used
+ * auth=failed&reason=<CODE>). Unknown codes still get a human message.
+ */
+function readAuthError(): string | null {
   const params = new URLSearchParams(window.location.search);
-  if (params.get("auth") !== "failed") return null;
-  const reason = params.get("reason") ?? "";
-  return AUTH_FAILURE_COPY[reason] ?? "Sign-in could not be completed. Please try again.";
+  const code =
+    params.get("error") ??
+    (params.get("auth") === "failed" ? params.get("reason") : null);
+  if (!code) return null;
+  return AUTH_FAILURE_COPY[code] ?? DEFAULT_AUTH_FAILURE;
+}
+
+/** Keep the error out of the URL bar and out of a refresh. */
+function clearAuthErrorFromUrl(): void {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("error") && !url.searchParams.has("auth")) return;
+  url.searchParams.delete("error");
+  url.searchParams.delete("auth");
+  url.searchParams.delete("reason");
+  window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
 }
 
 /**
@@ -41,7 +91,11 @@ export const Login: React.FC = () => {
   const { signIn, error: sessionError } = useSession();
   const [email, setEmail] = useState(() => getIdentity() ?? "");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(initialAuthError);
+  const [error, setError] = useState<string | null>(readAuthError);
+
+  useEffect(() => {
+    clearAuthErrorFromUrl();
+  }, []);
 
   const submit = async (identifier: string) => {
     if (busy) return;
@@ -75,6 +129,16 @@ export const Login: React.FC = () => {
           </p>
         </div>
 
+        {(error ?? sessionError) && (
+          <div
+            role="alert"
+            className="mb-4 flex items-start gap-2.5 rounded-lg border border-danger/30 bg-danger/10 px-3.5 py-3 text-xs leading-relaxed text-danger"
+          >
+            <FiAlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{error ?? sessionError}</span>
+          </div>
+        )}
+
         <button
           type="button"
           onClick={() => {
@@ -90,12 +154,6 @@ export const Login: React.FC = () => {
         <p className="mt-3 text-center text-[11px] text-faint leading-relaxed">
           Invitation-only: sign in with the Google account an administrator invited.
         </p>
-
-        {(error ?? sessionError) && (
-          <p className="mt-4 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
-            {error ?? sessionError}
-          </p>
-        )}
 
         {SHOW_DEV_IDENTITIES && (
           <>

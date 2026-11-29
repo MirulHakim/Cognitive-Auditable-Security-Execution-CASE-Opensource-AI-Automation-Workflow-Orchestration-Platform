@@ -24,6 +24,7 @@ export const STATUS_STYLE: Record<InstanceStatus, string> = {
   COMPLETED: "bg-success/10 text-success border-success/20",
   REJECTED: "bg-danger/10 text-danger border-danger/20",
   CANCELLED: "bg-surface-hover text-muted border-strong",
+  FAILED: "bg-danger/10 text-danger border-danger/20",
 };
 
 export const StatusBadge: React.FC<{ status: InstanceStatus }> = ({ status }) => (

@@ -27,3 +27,7 @@ htmlcov/
 __pycache__/
 .venv/
 venv/
+
+# Local database dumps and generated documents
+backend/db/backups/
+backend/src/document_generators/**/case-*

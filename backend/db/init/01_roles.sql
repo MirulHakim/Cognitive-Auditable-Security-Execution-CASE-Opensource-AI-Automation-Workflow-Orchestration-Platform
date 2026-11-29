@@ -14,3 +14,10 @@ CREATE ROLE case_app   LOGIN PASSWORD 'case_app_dev';     -- the app connects as
 
 -- "case" is an SQL keyword, hence case_dev. Tests create their own case_test.
 CREATE DATABASE case_dev OWNER case_owner;
+
+-- The Compose service creates POSTGRES_DB=case_workflow_db as `postgres` before
+-- this file runs. Hand it to case_owner so migrations (run as owner) can create
+-- tables in the public schema; the app still connects as case_app.
+ALTER DATABASE case_workflow_db OWNER TO case_owner;
+ALTER SCHEMA public OWNER TO case_owner;
+GRANT CONNECT ON DATABASE case_workflow_db TO case_app;

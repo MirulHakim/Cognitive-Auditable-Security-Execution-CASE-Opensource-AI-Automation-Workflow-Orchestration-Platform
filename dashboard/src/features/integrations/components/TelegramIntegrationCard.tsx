@@ -11,36 +11,21 @@ import SecretInputModal from "./SecretInputModal";
 interface TelegramIntegrationCardProps {
   /** Server-reported connection state; the token itself never reaches the UI. */
   connected: boolean;
+  /** Verified bot label (@username) returned by the live getMe check. */
+  label?: string | null;
   onSaveToken: (token: string) => Promise<void>;
   onDisconnect: () => void;
 }
 
-// UI-REGION: Telegram integration card — connect/test/disconnect states for
-// the user's personal bot token.
+// UI-REGION: Telegram integration card — connect/disconnect states for the
+// user's personal bot token. The token is verified with Telegram before it is
+// encrypted, so there is no separate "test" step here.
 export const TelegramIntegrationCard: React.FC<
   TelegramIntegrationCardProps
-> = ({ connected, onSaveToken, onDisconnect }) => {
+> = ({ connected, label, onSaveToken, onDisconnect }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [isTesting, setIsTesting] = useState(false);
-  const [testResult, setTestResult] = useState<string | null>(null);
 
   const isConnected = connected;
-
-  // TODO[BACKEND]: The1.2s handshake below is mocked — dispatch
-  // POST /api/integrations/telegram/test so the backend calls the Bot API
-  // `getMe` with the STORED (decrypted server-side) token and returns the
-  // real bot username/status.
-  const handleTestConnection = () => {
-    setIsTesting(true);
-    setTestResult(null);
-    setTimeout(() => {
-      setIsTesting(false);
-      setTestResult(
-        "Handshake successful! Bot @AxiomFlowTriggerBot is responding.",
-      );
-      setTimeout(() => setTestResult(null), 4000);
-    }, 1200);
-  };
 
   return (
     <div className="bg-surface border border-subtle rounded-xl p-5 shadow-sm flex flex-col justify-between">
@@ -76,25 +61,26 @@ export const TelegramIntegrationCard: React.FC<
         {/* Status block */}
         <div className="mt-4 p-3 bg-background border border-subtle/80 rounded-lg text-xs space-y-1">
           {isConnected ? (
-            <div className="flex items-center justify-between">
-              <span className="text-muted font-mono">
-                Personal Bot Token:
-              </span>
-              <span className="font-mono text-success font-medium">
-                Encrypted in your vault
-              </span>
-            </div>
+            <>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-muted font-mono">
+                  Personal Bot Token:
+                </span>
+                <span className="font-mono text-success font-medium">
+                  Encrypted in your vault
+                </span>
+              </div>
+              {label && (
+                <p className="text-[11px] text-success flex items-center gap-1.5 pt-1 border-t border-subtle">
+                  <FiCheckCircle className="w-3.5 h-3.5 shrink-0" />
+                  Verified with Telegram: {label}
+                </p>
+              )}
+            </>
           ) : (
             <p className="text-faint text-[11px]">
               No Telegram bot token linked to your employee profile yet. Obtain
               one from @BotFather.
-            </p>
-          )}
-
-          {testResult && (
-            <p className="text-[11px] text-success flex items-center gap-1.5 pt-1 border-t border-subtle">
-              <FiCheckCircle className="w-3.5 h-3.5" />
-              {testResult}
             </p>
           )}
         </div>
@@ -114,24 +100,14 @@ export const TelegramIntegrationCard: React.FC<
 
         <div className="flex items-center gap-2">
           {isConnected ? (
-            <>
-              <button
-                type="button"
-                onClick={handleTestConnection}
-                disabled={isTesting}
-                className="px-3 py-1.5 rounded-lg border border-strong hover:bg-surface-hover text-secondary transition-colors font-medium disabled:opacity-50"
-              >
-                {isTesting ? "Testing..." : "Test Connection"}
-              </button>
-              <button
-                type="button"
-                onClick={onDisconnect}
-                className="p-1.5 rounded-lg border border-danger/20 bg-danger/10 text-danger hover:bg-danger-fill-hover/20 transition-colors"
-                title="Disconnect Telegram Bot"
-              >
-                <FiTrash2 className="w-4 h-4" />
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={onDisconnect}
+              className="p-1.5 rounded-lg border border-danger/20 bg-danger/10 text-danger hover:bg-danger-fill-hover/20 transition-colors"
+              title="Disconnect Telegram Bot"
+            >
+              <FiTrash2 className="w-4 h-4" />
+            </button>
           ) : (
             <button
               type="button"
@@ -148,7 +124,7 @@ export const TelegramIntegrationCard: React.FC<
       <SecretInputModal
         isOpen={isModalOpen}
         title="Link Personal Telegram Bot"
-        description="Paste your Telegram HTTP API bot token generated from @BotFather. This enables your workflows to send alerts and parse incoming bot commands on your behalf."
+        description="Paste your Telegram HTTP API bot token generated from @BotFather. CASE calls getMe to verify the bot before encrypting the token, so only a working token is saved."
         inputLabel="Bot API Token"
         placeholder="123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ"
         onClose={() => setIsModalOpen(false)}
