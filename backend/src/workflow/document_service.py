@@ -1,0 +1,518 @@
+"""CASE — orchestration for the managed document library.
+
+The service owns authorization, storage and DB records; the heavy binary work
+stays in :mod:`document_engine`. Workflow generation deliberately does **not**
+write audit rows here: `InstanceService` is the single writer for run events and
+already records DOCUMENT_GENERATED / EXECUTION_FAILED. The document routes use
+their own audit helper for library actions.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from functools import partial
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import anyio
+
+from ..ai_intent.llm import LlmClient, LlmUnavailable
+from ..audit.port import AuditLogger, NullAuditLogger
+from ..security.models import CurrentUser, Role
+from .config import get_workflow_settings
+from .document_engine import (
+    EXTENSION_BY_FORMAT,
+    MIME_BY_FORMAT,
+    DocumentError,
+    compile_custom_document,
+    compile_document,
+    custom_schema,
+    extract_template_schema,
+    managed_root,
+    remove_stored_file,
+    render_filename,
+    resolve_stored_path,
+    safe_filename_stem,
+    store_file,
+    synthesize_custom_payload,
+    synthesize_payload,
+)
+from .document_repo import DocumentRepo, generated_to_json, template_to_json
+
+logger = logging.getLogger(__name__)
+
+MIME_BY_EXTENSION = {
+    "docx": MIME_BY_FORMAT["DOCX"],
+    "xlsx": MIME_BY_FORMAT["XLSX"],
+    "pdf": MIME_BY_FORMAT["PDF"],
+    "json": MIME_BY_FORMAT["JSON"],
+}
+
+
+def _json(value: Any, default: Any) -> Any:
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return default
+    return value if value is not None else default
+
+
+class DocumentService:
+    def __init__(
+        self,
+        repo: DocumentRepo,
+        llm: LlmClient,
+        audit: AuditLogger | None = None,
+    ) -> None:
+        self._repo = repo
+        self._llm = llm
+        self._audit = audit or NullAuditLogger()
+        self.settings = get_workflow_settings()
+
+    # ------------------------------------------------------------------
+    # Access
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _can_manage_workspace(user: CurrentUser) -> bool:
+        return user.role is Role.ADMIN
+
+    @staticmethod
+    def _template_allowed(row: dict[str, Any], user: CurrentUser) -> bool:
+        if str(row.get("workspace_id")) != str(user.workspace_id):
+            return False
+        if row.get("scope") == "WORKSPACE":
+            return True
+        return str(row.get("operator_id") or "") == str(user.user_id)
+
+    @staticmethod
+    def _generated_allowed(row: dict[str, Any], user: CurrentUser) -> bool:
+        if str(row.get("workspace_id")) != str(user.workspace_id):
+            return False
+        if row.get("scope") == "WORKSPACE":
+            return True
+        return str(row.get("operator_id") or "") == str(user.user_id)
+
+    async def _accessible_template(self, template_id: str, user: CurrentUser) -> dict[str, Any]:
+        row = await self._repo.template_row(template_id)
+        if row is None or not self._template_allowed(row, user):
+            raise DocumentError("DOCUMENT_TEMPLATE_NOT_FOUND", "That template was not found.", 404)
+        return row
+
+    # ------------------------------------------------------------------
+    # Library
+    # ------------------------------------------------------------------
+
+    async def list(self, user: CurrentUser) -> dict[str, Any]:
+        templates = await self._repo.list_templates(
+            workspace_id=str(user.workspace_id), operator_id=str(user.user_id)
+        )
+        generated = await self._repo.list_generated(
+            workspace_id=str(user.workspace_id), operator_id=str(user.user_id)
+        )
+        workspace_templates = [item for item in templates if item["scope"] == "WORKSPACE"]
+        personal_templates = [item for item in templates if item["scope"] == "PERSONAL"]
+        workspace_generated = [item for item in generated if item["scope"] == "WORKSPACE"]
+        personal_generated = [item for item in generated if item["scope"] == "PERSONAL"]
+        return {
+            "workspaceTemplates": workspace_templates,
+            "personalTemplates": personal_templates,
+            "workspaceGenerated": workspace_generated,
+            "personalGenerated": personal_generated,
+            "canManageWorkspace": self._can_manage_workspace(user),
+        }
+
+    async def upload_template(
+        self,
+        user: CurrentUser,
+        *,
+        filename: str,
+        data: bytes,
+        scope: str,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> dict[str, Any]:
+        chosen_scope = (scope or "PERSONAL").strip().upper()
+        if chosen_scope not in {"WORKSPACE", "PERSONAL"}:
+            raise DocumentError("DOCUMENT_SCOPE_INVALID", "Choose Personal or Workspace.", 422)
+        if chosen_scope == "WORKSPACE" and not self._can_manage_workspace(user):
+            raise DocumentError(
+                "DOCUMENT_SCOPE_FORBIDDEN",
+                "Only an admin can share a template with the workspace.",
+                403,
+            )
+        if len(data) > self.settings.max_upload_bytes:
+            raise DocumentError("DOCUMENT_TOO_LARGE", "Templates must be 15 MB or smaller.", 413)
+        fmt = _format_for_filename(filename)
+        schema = await anyio.to_thread.run_sync(
+            partial(extract_template_schema, fmt, data, filename)
+        )
+        blueprint = schema.pop("layout_blueprint_html", None)
+        stored_name = safe_filename_stem(Path(filename).stem or "template")
+        destination = store_file(
+            kind="templates",
+            workspace_id=str(user.workspace_id),
+            fmt=fmt,
+            data=data,
+        )
+        try:
+            record = await self._repo.create_template(
+                workspace_id=str(user.workspace_id),
+                scope=chosen_scope,
+                operator_id=str(user.user_id) if chosen_scope == "PERSONAL" else None,
+                name=(name or stored_name).strip()[:200] or stored_name,
+                description=(description or "").strip()[:2000] or None,
+                fmt=fmt,
+                storage_path=destination,
+                original_filename=Path(filename or f"template.{EXTENSION_BY_FORMAT[fmt]}").name[:255],
+                size_bytes=len(data),
+                schema=schema,
+                layout_blueprint_html=blueprint,
+                created_by=str(user.user_id),
+            )
+        except Exception:
+            remove_stored_file(destination)
+            raise
+        return {**record, "storagePath": destination}
+
+    async def delete_template(self, template_id: str, user: CurrentUser) -> dict[str, Any]:
+        row = await self._accessible_template(template_id, user)
+        if row.get("scope") == "WORKSPACE" and not self._can_manage_workspace(user):
+            raise DocumentError(
+                "DOCUMENT_SCOPE_FORBIDDEN",
+                "Only an admin can delete a workspace template.",
+                403,
+            )
+        if row.get("scope") == "PERSONAL" and str(row.get("operator_id")) != str(user.user_id):
+            raise DocumentError("DOCUMENT_TEMPLATE_NOT_FOUND", "That template was not found.", 404)
+        deleted = await self._repo.delete_template(template_id)
+        if deleted is None:
+            raise DocumentError("DOCUMENT_TEMPLATE_NOT_FOUND", "That template was not found.", 404)
+        remove_stored_file(str(row.get("storage_path") or ""))
+        return deleted
+
+    def template_download(self, template_id: str, user: CurrentUser, row: dict[str, Any]) -> tuple[Path, str, str]:
+        if not self._template_allowed(row, user):
+            raise DocumentError("DOCUMENT_TEMPLATE_NOT_FOUND", "That template was not found.", 404)
+        path = resolve_stored_path(str(row.get("storage_path") or ""))
+        return path, str(row.get("original_filename") or path.name), MIME_BY_EXTENSION.get(
+            str(row.get("format") or "").lower(), "application/octet-stream"
+        )
+
+    async def get_template_row(self, template_id: str, user: CurrentUser) -> dict[str, Any]:
+        return await self._accessible_template(template_id, user)
+
+    def generated_download(self, row: dict[str, Any], user: CurrentUser) -> tuple[Path, str, str]:
+        if not self._generated_allowed(row, user):
+            raise DocumentError("DOCUMENT_NOT_FOUND", "That document was not found.", 404)
+        path = resolve_stored_path(str(row.get("storage_path") or ""))
+        mime = str(row.get("mime_type") or "application/octet-stream")
+        name = str(row.get("name") or path.name)
+        extension = EXTENSION_BY_FORMAT.get(str(row.get("format") or "").upper(), path.suffix.lstrip("."))
+        if not name.lower().endswith(f".{extension}"):
+            name = f"{name}.{extension}"
+        return path, name, mime
+
+    async def get_generated_row(self, document_id: str, user: CurrentUser) -> dict[str, Any]:
+        row = await self._repo.generated_row(document_id)
+        if row is None or not self._generated_allowed(row, user):
+            raise DocumentError("DOCUMENT_NOT_FOUND", "That document was not found.", 404)
+        return row
+
+    # ------------------------------------------------------------------
+    # Generation
+    # ------------------------------------------------------------------
+
+    def _context(self, state: dict[str, Any]) -> dict[str, Any]:
+        prior: list[dict[str, Any]] = []
+        for event in state.get("events") or []:
+            result = dict(event.get("result") or {})
+            item: dict[str, Any] = {
+                "stepId": event.get("stepId"),
+                "stepType": event.get("stepType"),
+                "status": event.get("status"),
+            }
+            if isinstance(result.get("text"), str):
+                item["text"] = result["text"][:8000]
+            if isinstance(result.get("aiSummary"), str):
+                item["text"] = result["aiSummary"][:8000]
+            if isinstance(result.get("rows"), list):
+                item["rows"] = result["rows"][:50]
+            if isinstance(result.get("count"), int):
+                item["count"] = result["count"]
+            if item.get("text") or item.get("rows"):
+                prior.append(item)
+        return {"case": dict(state.get("input") or {}), "prior_steps": prior}
+
+    async def _generate(
+        self,
+        *,
+        user_id: str,
+        workspace_id: str,
+        scope: str,
+        template_row: dict[str, Any],
+        payload: dict[str, Any],
+        name: str,
+        workflow_instance_id: str | None,
+    ) -> dict[str, Any]:
+        fmt = str(template_row.get("format") or "").upper()
+        schema = _json(template_row.get("placeholders_json"), {})
+        if isinstance(schema, list):
+            schema = {"placeholders": schema, "loops": []}
+        schema["format"] = fmt
+        if template_row.get("layout_blueprint_html"):
+            schema["layout_blueprint_html"] = template_row["layout_blueprint_html"]
+        data = resolve_stored_path(str(template_row.get("storage_path") or "")).read_bytes()
+
+        folder = managed_root()
+        temporary = folder / f".compile-{uuid4().hex}.{EXTENSION_BY_FORMAT.get(fmt, 'bin')}"
+        try:
+            compiled = await anyio.to_thread.run_sync(
+                partial(
+                    compile_document,
+                    fmt=fmt,
+                    template_data=data,
+                    schema=schema,
+                    payload=payload,
+                    target=temporary,
+                )
+            )
+            content = temporary.read_bytes()
+        finally:
+            temporary.unlink(missing_ok=True)
+
+        storage_path = store_file(
+            kind="generated",
+            workspace_id=workspace_id,
+            fmt=fmt,
+            data=content,
+        )
+        try:
+            record = await self._repo.create_generated(
+                workspace_id=workspace_id,
+                scope=scope,
+                operator_id=user_id,
+                template_id=str(template_row["template_id"]),
+                workflow_instance_id=workflow_instance_id,
+                name=name[:200],
+                fmt=fmt,
+                mime_type=MIME_BY_FORMAT[fmt],
+                storage_path=storage_path,
+                size_bytes=compiled.size,
+            )
+        except Exception:
+            remove_stored_file(storage_path)
+            raise
+        path = resolve_stored_path(storage_path)
+        return {
+            **record,
+            "documentId": record["id"],
+            "file": str(path),
+            "fileName": name,
+            "mimeType": MIME_BY_FORMAT[fmt],
+            "bytes": compiled.size,
+            "documentHash": compiled.document_hash,
+            "placeholderCount": len(schema.get("placeholders") or []),
+            "storagePath": storage_path,
+        }
+
+    async def test_generate(
+        self,
+        user: CurrentUser,
+        *,
+        template_id: str,
+        values: dict[str, Any],
+        name: str | None = None,
+    ) -> dict[str, Any]:
+        row = await self._accessible_template(template_id, user)
+        fmt = str(row.get("format") or "").upper()
+        schema = _json(row.get("placeholders_json"), {})
+        if isinstance(schema, list):
+            schema = {"placeholders": schema, "loops": []}
+        if not isinstance(values, dict):
+            raise DocumentError("DOCUMENT_PAYLOAD_INVALID", "Provide values as a JSON object.")
+        output_name = (
+            safe_filename_stem(name, fallback=f"{row.get('name') or 'test'}-preview")
+            + f".{EXTENSION_BY_FORMAT[fmt]}"
+        )
+        return await self._generate(
+            user_id=str(user.user_id),
+            workspace_id=str(user.workspace_id),
+            scope="PERSONAL",
+            template_row=row,
+            payload=values,
+            name=output_name,
+            workflow_instance_id=None,
+        )
+
+    async def generate_for_workflow(
+        self,
+        *,
+        template_id: str,
+        state: dict[str, Any],
+        output_scope: str,
+        filename_pattern: str,
+        instructions: str | None,
+    ) -> dict[str, Any]:
+        user_id = str(state.get("operatorId") or "")
+        if not user_id:
+            raise DocumentError("DOCUMENT_OPERATOR_MISSING", "This step has no operator.", 422)
+        workspace_id = str(self.settings.workspace_id)
+        row = await self._repo.template_row(template_id)
+        if row is None or str(row.get("workspace_id")) != workspace_id:
+            raise DocumentError("DOCUMENT_TEMPLATE_NOT_FOUND", "That template was not found.", 404)
+        if row.get("scope") == "PERSONAL" and str(row.get("operator_id") or "") != user_id:
+            raise DocumentError("DOCUMENT_TEMPLATE_NOT_FOUND", "That template was not found.", 404)
+
+        scope = (output_scope or "PERSONAL").strip().upper()
+        if scope not in {"PERSONAL", "WORKSPACE"}:
+            raise DocumentError("DOCUMENT_SCOPE_INVALID", "Choose Personal or Workspace.", 422)
+        role = str(state.get("operatorRole") or "").upper()
+        if scope == "WORKSPACE" and role != "ADMIN":
+            raise DocumentError(
+                "DOCUMENT_SCOPE_FORBIDDEN",
+                "Only an admin can create workspace documents.",
+                403,
+            )
+
+        fmt = str(row.get("format") or "").upper()
+        schema = _json(row.get("placeholders_json"), {})
+        if isinstance(schema, list):
+            schema = {"placeholders": schema, "loops": []}
+        schema["format"] = fmt
+        if row.get("layout_blueprint_html"):
+            schema["layout_blueprint_html"] = row["layout_blueprint_html"]
+
+        context = self._context(state)
+        payload, used_ai, model = await synthesize_payload(
+            self._llm, schema, context, instructions
+        )
+        name = render_filename(
+            filename_pattern or f"{row.get('name') or 'document'}",
+            fmt=fmt,
+            payload=payload,
+            case_input=dict(state.get("input") or {}),
+        )
+        if not name or name == f".{EXTENSION_BY_FORMAT[fmt]}":
+            name = render_filename(
+                str(row.get("name") or "document"),
+                fmt=fmt,
+                payload=payload,
+                case_input=dict(state.get("input") or {}),
+            )
+        document = await self._generate(
+            user_id=user_id,
+            workspace_id=workspace_id,
+            scope=scope,
+            template_row=row,
+            payload=payload,
+            name=name,
+            workflow_instance_id=str(state.get("instanceId") or "") or None,
+        )
+        document.update({"usedAi": used_ai, "model": model, "templateId": template_id})
+        return document
+
+    async def generate_custom_for_workflow(
+        self,
+        *,
+        state: dict[str, Any],
+        output_format: str,
+        output_scope: str,
+        filename_pattern: str,
+        instructions: str | None,
+    ) -> dict[str, Any]:
+        user_id = str(state.get("operatorId") or "")
+        if not user_id:
+            raise DocumentError("DOCUMENT_OPERATOR_MISSING", "This step has no operator.", 422)
+        scope = (output_scope or "PERSONAL").strip().upper()
+        if scope not in {"PERSONAL", "WORKSPACE"}:
+            raise DocumentError("DOCUMENT_SCOPE_INVALID", "Choose Personal or Workspace.", 422)
+        role = str(state.get("operatorRole") or "").upper()
+        if scope == "WORKSPACE" and role != "ADMIN":
+            raise DocumentError(
+                "DOCUMENT_SCOPE_FORBIDDEN",
+                "Only an admin can create workspace documents.",
+                403,
+            )
+        fmt = (output_format or "DOCX").upper()
+        if fmt not in MIME_BY_FORMAT or fmt == "HTML":
+            raise DocumentError("UNSUPPORTED_DOCUMENT_FORMAT", "Choose DOCX, XLSX, PDF or JSON.")
+        context = self._context(state)
+        payload, used_ai, model = await synthesize_custom_payload(
+            self._llm, fmt, context, instructions
+        )
+        name = render_filename(
+            filename_pattern or "document",
+            fmt=fmt,
+            payload=payload,
+            case_input=dict(state.get("input") or {}),
+        )
+        workspace_id = str(self.settings.workspace_id)
+        folder = managed_root()
+        temporary = folder / f".compile-{uuid4().hex}.{EXTENSION_BY_FORMAT[fmt]}"
+        try:
+            compiled = await anyio.to_thread.run_sync(
+                partial(
+                    compile_custom_document,
+                    fmt=fmt,
+                    payload=payload,
+                    target=temporary,
+                )
+            )
+            content = temporary.read_bytes()
+        finally:
+            temporary.unlink(missing_ok=True)
+        storage_path = store_file(
+            kind="generated",
+            workspace_id=workspace_id,
+            fmt=fmt,
+            data=content,
+        )
+        try:
+            record = await self._repo.create_generated(
+                workspace_id=workspace_id,
+                scope=scope,
+                operator_id=user_id,
+                template_id=None,
+                workflow_instance_id=str(state.get("instanceId") or "") or None,
+                name=name[:200],
+                fmt=fmt,
+                mime_type=MIME_BY_FORMAT[fmt],
+                storage_path=storage_path,
+                size_bytes=compiled.size,
+            )
+        except Exception:
+            remove_stored_file(storage_path)
+            raise
+        path = resolve_stored_path(storage_path)
+        return {
+            **record,
+            "documentId": record["id"],
+            "file": str(path),
+            "fileName": name,
+            "mimeType": MIME_BY_FORMAT[fmt],
+            "bytes": compiled.size,
+            "documentHash": compiled.document_hash,
+            "placeholderCount": len(custom_schema(fmt).get("placeholders") or []),
+            "storagePath": storage_path,
+            "usedAi": used_ai,
+            "model": model,
+            "templateId": None,
+        }
+
+
+def _format_for_filename(filename: str) -> str:
+    extension = Path(filename or "").suffix.lower().lstrip(".")
+    fmt = {"docx": "DOCX", "xlsx": "XLSX", "pdf": "PDF", "json": "JSON"}.get(extension)
+    if fmt is None:
+        raise DocumentError(
+            "DOCUMENT_TYPE_NOT_ALLOWED",
+            "Upload a DOCX, XLSX, PDF or JSON template.",
+        )
+    return fmt
+
+
+__all__ = ["DocumentService", "MIME_BY_EXTENSION"]

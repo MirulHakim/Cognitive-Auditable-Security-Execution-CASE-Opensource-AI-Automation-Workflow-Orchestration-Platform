@@ -16,10 +16,13 @@ langgraph-checkpoint-postgres>=3.0.0   # durable AsyncPostgresSaver for the work
 ollama>=0.4.0           # local LLM client used by src/ai_intent
 
 # --- Document Generators & Intake ---
-reportlab>=4.1.0        # PDF Generation
+reportlab>=4.1.0        # PDF fallback when WeasyPrint's native libraries are absent
 openpyxl>=3.1.2         # Excel (.xlsx) Generation
 python-docx>=1.1.0      # Word (.docx) Generation
-pypdf>=4.0.0            # PDF text extraction for intake/document_reader
+docxtpl>=0.18.0         # Jinja placeholders/table loops in uploaded DOCX templates
+weasyprint>=62.0        # HTML5 + CSS PDF rendering for uploaded PDF templates
+PyMuPDF>=1.24.0         # deterministic PDF block/text extraction
+pypdf>=4.0.0            # PDF text fallback for intake/document_reader
 Pillow>=10.0.0          # image intake
 pytesseract>=0.3.10     # OCR for scanned intake files (needs the Tesseract binary)
 python-multipart>=0.0.9 # FastAPI UploadFile parsing

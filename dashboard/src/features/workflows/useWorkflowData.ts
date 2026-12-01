@@ -136,7 +136,7 @@ export function useWorkflowData() {
             name: `${template.name} (Copy)`,
             steps: template.steps.map((step) => ({ ...step })),
           }),
-        `Copied ${template.name} — the copy starts as a pending draft.`,
+        `Copied ${template.name} — the copy is approved and ready to activate.`,
       ),
     [run],
   );

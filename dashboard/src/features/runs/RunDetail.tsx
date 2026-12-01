@@ -338,6 +338,57 @@ export const RunDetail: React.FC<RunDetailProps> = ({
             )}
           </div>
 
+          {pendingApproval.deliveries && pendingApproval.deliveries.length > 0 && (
+            <div className="mt-3 space-y-2">
+              {pendingApproval.deliveries.map((delivery, index) => (
+                <div
+                  key={`${delivery.channel}-${index}`}
+                  className="rounded-lg border border-warning/30 bg-surface p-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] uppercase tracking-wider text-faint">
+                      Will be sent
+                    </span>
+                    <span className="rounded-full border border-subtle px-2 py-0.5 text-[10px] text-muted">
+                      {delivery.channel} · {delivery.mode === "ai" ? "AI-chosen" : "chosen by you"}
+                    </span>
+                  </div>
+                  {delivery.resolved ? (
+                    <>
+                      <p className="mt-1.5 break-all text-xs font-medium text-primary">
+                        {delivery.recipient}
+                      </p>
+                      {delivery.subject && (
+                        <p className="mt-0.5 text-[11px] text-muted">
+                          Subject: {delivery.subject}
+                        </p>
+                      )}
+                      {delivery.bodyPreview && (
+                        <pre className="mt-1.5 max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-subtle bg-surface-sunken/40 p-2 font-mono text-[10px] text-secondary">
+                          {delivery.bodyPreview}
+                        </pre>
+                      )}
+                      {delivery.attachments && delivery.attachments.length > 0 && (
+                        <p className="mt-1.5 text-[11px] text-muted">
+                          Uploaded attachments: {delivery.attachments.join(", ")}
+                        </p>
+                      )}
+                      {delivery.workflowDeliverables && delivery.workflowDeliverables.length > 0 && (
+                        <p className="mt-1.5 text-[11px] font-medium text-success">
+                          Generated document: {delivery.workflowDeliverables.join(", ")}
+                        </p>
+                      )}
+                    </>
+                  ) : (
+                    <p className="mt-1.5 text-[11px] text-danger">
+                      {delivery.error ?? "The destination could not be resolved."}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
           {canRespond ? (
             <>
               <textarea

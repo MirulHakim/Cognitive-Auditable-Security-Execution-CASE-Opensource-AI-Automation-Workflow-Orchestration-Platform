@@ -40,6 +40,7 @@ from .services import (
     public_operator,
 )
 from .store import public_invitation
+from .tutorials import TUTORIAL_SECTIONS, is_known_section, normalise_section
 from .vault import VAULT_PROVIDERS, VaultError
 from .verification import CredentialVerificationError
 
@@ -149,6 +150,11 @@ class ProfileBody(BaseModel):
 class ThemeBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     theme: Literal["light", "dark", "system"]
+
+
+class TutorialCompleteBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    section: str = Field(min_length=1, max_length=64)
 
 
 # ---------------------------------------------------------------------------
@@ -264,6 +270,41 @@ async def auth_me(
     if operator is None:
         raise SecurityError(401, "OPERATOR_NOT_FOUND", "Your account no longer exists")
     response = JSONResponse(context.auth.me_payload(operator, str(context.settings.workspace_id)))
+    _no_store(response)
+    return response
+
+
+# ---------------------------------------------------------------------------
+# First-timer guided tutorials
+# ---------------------------------------------------------------------------
+
+
+@router.post("/auth/tutorials/complete")
+async def complete_tutorial(
+    body: TutorialCompleteBody,
+    user: CurrentUser = Depends(get_current_user),
+    context: SecurityContext = Depends(get_security_context),
+):
+    """Mark one section's walkthrough as seen for the signed-in account.
+
+    Idempotent by design: the dashboard calls this the moment a member presses
+    Skip or Done (and when a browser retries after a dropped response), so the
+    store appends the key at most once. The section is always taken from the
+    verified session, never from the body, so one account cannot write progress
+    onto another.
+    """
+    section = normalise_section(body.section)
+    if not is_known_section(section):
+        raise SecurityError(
+            400,
+            "UNKNOWN_TUTORIAL_SECTION",
+            "That walkthrough does not exist.",
+            {"sections": sorted(TUTORIAL_SECTIONS)},
+        )
+    completed = await context.store.complete_tutorial(user.user_id, section)
+    if completed is None:
+        raise SecurityError(401, "OPERATOR_NOT_FOUND", "Your account no longer exists")
+    response = JSONResponse({"completedTutorials": completed})
     _no_store(response)
     return response
 

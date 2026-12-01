@@ -338,6 +338,18 @@ def _rule_matches(row: dict[str, Any], value: str, domain: str | None) -> bool:
     return domain is not None and row["identifier_value"] == domain
 
 
+def entry_matches_sender(row: dict[str, Any], channel: str, sender_identifier: str) -> bool:
+    """True when an inbound sender matches one stored rule.
+
+    The single matcher shared by `evaluate_ingress` and per-trigger sender scope
+    (`SPECIFIC_WHITELISTED`), so both use one normalisation and one comparison.
+    """
+    value, domain = normalize_sender(channel, sender_identifier)
+    if not value:
+        return False
+    return _rule_matches(row, value, domain)
+
+
 async def evaluate_ingress(
     *,
     store: WhitelistStore,
@@ -355,14 +367,14 @@ async def evaluate_ingress(
     if channel not in CHANNELS:
         return IngressDecision(False, None, None, "BLOCKED_INVALID_CHANNEL")
 
-    value, domain = normalize_sender(channel, sender_identifier)
+    value, _ = normalize_sender(channel, sender_identifier)
     if not value:
         return IngressDecision(False, None, None, "BLOCKED_INVALID_SENDER")
 
     rules = await store.matching_rules(workspace_id, operator_id, channel)
 
     for row in rules:
-        if row.get("scope") != "WORKSPACE" or not _rule_matches(row, value, domain):
+        if row.get("scope") != "WORKSPACE" or not entry_matches_sender(row, channel, sender_identifier):
             continue
         suffix = "EXACT" if row["match_type"] == "EXACT" else "DOMAIN"
         return IngressDecision(True, "WORKSPACE", str(row["id"]), f"ALLOWED_WORKSPACE_{suffix}")
@@ -371,7 +383,7 @@ async def evaluate_ingress(
         # Defence in depth: the query already excludes other operators.
         if row.get("scope") != "PERSONAL" or str(row.get("operator_id")) != str(operator_id):
             continue
-        if not _rule_matches(row, value, domain):
+        if not entry_matches_sender(row, channel, sender_identifier):
             continue
         suffix = "EXACT" if row["match_type"] == "EXACT" else "DOMAIN"
         return IngressDecision(True, "PERSONAL", str(row["id"]), f"ALLOWED_PERSONAL_{suffix}")
@@ -668,6 +680,7 @@ class IngressGate:
         channel: str,
         sender_identifier: str,
         execution_id: str | None = None,
+        request_ref: str | None = None,
     ) -> IngressDecision:
         decision = await evaluate_ingress(
             store=self.store,
@@ -685,6 +698,8 @@ class IngressGate:
             "identifier_hash": identifier_hash(channel, sender_identifier),
             "matched_scope": None,
         }
+        if request_ref:
+            details["request_ref"] = request_ref
         try:
             await _write_audit(
                 self.audit,
@@ -716,6 +731,7 @@ __all__ = [
     "WhitelistService",
     "IngressGate",
     "evaluate_ingress",
+    "entry_matches_sender",
     "normalize_identifier",
     "normalize_sender",
     "identifier_hash",

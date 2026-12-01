@@ -41,6 +41,11 @@ interface DocumentNodeProps {
 
 interface DocumentConfig {
   templateFormat?: "PDF" | "Word";
+  templateId?: string;
+  templateName?: string;
+  outputFormat?: "DOCX" | "XLSX" | "PDF" | "JSON";
+  outputScope?: "PERSONAL" | "WORKSPACE";
+  filenamePattern?: string;
   title?: string;
 }
 
@@ -77,8 +82,16 @@ export const DocumentNode: React.FC<DocumentNodeProps> = ({
 
   const config = (node.config ?? {}) as Partial<DocumentConfig>;
   const IconComponent = definition.icon;
-  const templateFormat = config.templateFormat || "PDF";
-  const documentTitle = config.title || "AI Generated Report";
+  const templateFormat = config.outputFormat || config.templateFormat || "DOCX";
+  const documentTitle =
+    config.templateName || config.title || "AI Generated Report";
+  const status = config.templateId
+    ? config.templateId === "CUSTOM_FORMAT"
+      ? "Custom structured output"
+      : config.outputScope === "WORKSPACE"
+        ? "Workspace template"
+        : "Personal template"
+    : "Ready to generate";
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (
@@ -201,7 +214,7 @@ export const DocumentNode: React.FC<DocumentNodeProps> = ({
             <FiFileText className="w-3 h-3" />
             {templateFormat}
           </span>
-          <span className="text-[10px] text-faint truncate flex-1">Ready to generate</span>
+          <span className="text-[10px] text-faint truncate flex-1">{status}</span>
         </div>
       </div>
 

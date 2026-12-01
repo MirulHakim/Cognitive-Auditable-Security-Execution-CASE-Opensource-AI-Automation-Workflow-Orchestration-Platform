@@ -1,5 +1,10 @@
 import React from "react";
-import { FiCheckCircle, FiAlertTriangle, FiInfo, FiX } from "react-icons/fi";
+import { FiCheckCircle, FiAlertTriangle, FiInfo, FiX, FiChevronRight } from "react-icons/fi";
+
+/** Where a notification takes the operator when it is opened. */
+export type NotificationTarget =
+  | { kind: "run"; instanceId: string }
+  | { kind: "template"; templateId: string };
 
 export interface NotificationItem {
   id: string;
@@ -8,37 +13,50 @@ export interface NotificationItem {
   time: string;
   type: "success" | "warning" | "info";
   read: boolean;
+  /** The screen this notification belongs to; absent items are read-only. */
+  target?: NotificationTarget;
 }
 
 interface NotificationDropdownProps {
   notifications: NotificationItem[];
   onClose: () => void;
   onClearAll: () => void;
+  /** Opens the notification's target and dismisses the dropdown. */
+  onOpen: (notification: NotificationItem) => void;
+  /** Goes to the full notifications view. */
+  onViewAll: () => void;
 }
 
+export const NotificationIcon: React.FC<{ type: NotificationItem["type"] }> = ({
+  type,
+}) => {
+  switch (type) {
+    case "success":
+      return (
+        <FiCheckCircle className="w-4 h-4 text-success mt-0.5 shrink-0" />
+      );
+    case "warning":
+      return (
+        <FiAlertTriangle className="w-4 h-4 text-warning mt-0.5 shrink-0" />
+      );
+    case "info":
+    default:
+      return (
+        <FiInfo className="w-4 h-4 text-accent-primary mt-0.5 shrink-0" />
+      );
+  }
+};
+
 // UI-REGION: Notification dropdown — read/unread list rendered from the
-// items passed in by Header. Presentational only.
+// items passed in by Header. Presentational: opening an item and the
+// "View all logs" jump are lifted to App via onOpen/onViewAll.
 export const Notification: React.FC<NotificationDropdownProps> = ({
   notifications,
   onClose,
   onClearAll,
+  onOpen,
+  onViewAll,
 }) => {
-  const getIcon = (type: NotificationItem["type"]) => {
-    switch (type) {
-      case "success":
-        return (
-          <FiCheckCircle className="w-4 h-4 text-success mt-0.5 shrink-0" />
-        );
-      case "warning":
-        return (
-          <FiAlertTriangle className="w-4 h-4 text-warning mt-0.5 shrink-0" />
-        );
-      case "info":
-      default:
-        return <FiInfo className="w-4 h-4 text-accent-primary mt-0.5 shrink-0" />;
-    }
-  };
-
   return (
     <div className="fixed left-3 right-3 top-20 w-auto bg-surface border border-subtle rounded-xl shadow-2xl z-50 overflow-hidden sm:absolute sm:left-auto sm:right-0 sm:top-12 sm:w-96">
       {/* Header */}
@@ -62,6 +80,7 @@ export const Notification: React.FC<NotificationDropdownProps> = ({
           )}
           <button
             onClick={onClose}
+            aria-label="Close notifications"
             className="text-muted hover:text-secondary transition-colors p-1"
           >
             <FiX className="w-4 h-4" />
@@ -77,11 +96,13 @@ export const Notification: React.FC<NotificationDropdownProps> = ({
           </div>
         ) : (
           notifications.map((n) => (
-            <div
+            <button
               key={n.id}
-              className="p-3.5 hover:bg-surface-sunken/50 transition-colors flex gap-3 text-left cursor-pointer"
+              type="button"
+              onClick={() => onOpen(n)}
+              className="w-full min-h-11 p-3.5 hover:bg-surface-sunken/50 transition-colors flex gap-3 text-left cursor-pointer"
             >
-              {getIcon(n.type)}
+              <NotificationIcon type={n.type} />
               <div className="flex-1">
                 <p className="text-xs font-medium text-secondary leading-snug">
                   {n.title}
@@ -93,7 +114,8 @@ export const Notification: React.FC<NotificationDropdownProps> = ({
                   {n.time}
                 </span>
               </div>
-            </div>
+              <FiChevronRight className="w-3.5 h-3.5 text-faint mt-0.5 shrink-0" />
+            </button>
           ))
         )}
       </div>
@@ -101,8 +123,8 @@ export const Notification: React.FC<NotificationDropdownProps> = ({
       {/* Footer */}
       <div className="p-2 border-t border-subtle bg-surface-sunken/20 text-center">
         <button
-          onClick={onClose}
-          className="text-xs text-accent-primary hover:text-accent-primary font-medium py-1"
+          onClick={onViewAll}
+          className="inline-flex min-h-11 w-full items-center justify-center text-xs text-accent-primary hover:text-accent-primary font-medium py-1"
         >
           View all logs
         </button>

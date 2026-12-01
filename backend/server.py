@@ -56,8 +56,15 @@ from src.security.routes import router as security_router
 from src.security.whitelist_routes import router as whitelist_router
 from src.security.tokens import TokenError, verify_session
 from src.workflow import attach_workflow, build_workflow_context
+from src.workflow.document_routes import router as document_router
 from src.workflow.errors import WorkflowError
 from src.workflow.routes import router as workflow_router
+from src.ingress import (
+    build_ingress_runtime,
+    get_ingress_settings,
+    start_ingress_workers,
+    stop_ingress_workers,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +127,33 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
             app.state.security = security
             app.state.workflow = workflow
-            yield
+
+            # Inbound Gmail/Telegram listeners share this lifespan: they stop
+            # when the app stops and never open their own pool or credential path.
+            ingress_tasks: list[asyncio.Task] = []
+            if security is not None and workflow is not None and database is not None:
+                try:
+                    runtime = build_ingress_runtime(
+                        database=database,
+                        vault=security.vault,
+                        audit=audit,
+                        templates=lambda operator: workflow.template_service.list(
+                            {"is_active": "true"}
+                        ),
+                        start_workflow=lambda **kwargs: workflow.instance_service.start(
+                            **kwargs
+                        ),
+                        workspace_id=str(settings.workspace_id),
+                        settings=get_ingress_settings(),
+                    )
+                    ingress_tasks = start_ingress_workers(runtime)
+                    app.state.ingress_tasks = ingress_tasks
+                except Exception:
+                    logger.warning("ingress listeners unavailable", exc_info=True)
+            try:
+                yield
+            finally:
+                await stop_ingress_workers(ingress_tasks)
 
 
 app = FastAPI(
@@ -228,6 +261,7 @@ app.include_router(security_router)
 app.include_router(whitelist_router)
 app.include_router(setup_router)
 app.include_router(workflow_router)
+app.include_router(document_router)
 app.include_router(ai_router)
 app.include_router(resources_router)
 

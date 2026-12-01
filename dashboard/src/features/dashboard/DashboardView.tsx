@@ -5,6 +5,8 @@ import EmployeeList, { type Employee } from "../employees/components/EmployeeLis
 import { useWorkflowData } from "../workflows/useWorkflowData";
 import { usePresence } from "../../hooks/usePresence";
 import { initials, uiRole } from "../../lib/format";
+import { useSectionTour } from "../../components/tour/useTour";
+import { DASHBOARD_TOUR, TOUR_SECTIONS } from "../../components/tour/tourSteps";
 import {
   FiPlayCircle,
   FiCheckCircle,
@@ -29,6 +31,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const data = useWorkflowData();
   const { templates, instances, members, rows } = data;
   const presence = usePresence();
+  useSectionTour(TOUR_SECTIONS.dashboard, DASHBOARD_TOUR);
 
   const metrics = useMemo(() => {
     const startOfToday = new Date();
@@ -107,10 +110,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div
+        data-tour="dashboard-metrics"
+        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
+      >
         <MetricCard label="Active workflows" value={metrics.activeWorkflows} icon={FiZap} />
         <MetricCard label="Runs started today" value={metrics.runsToday} icon={FiPlayCircle} />
         <MetricCard
+          tourId="dashboard-approvals"
           label="Awaiting approval"
           value={metrics.paused}
           change={metrics.paused > 0 ? "Needs a decision" : undefined}

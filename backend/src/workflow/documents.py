@@ -28,6 +28,7 @@ MIME_BY_FORMAT = {
     "PDF": "application/pdf",
     "DOCX": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "XLSX": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "JSON": "application/json",
     "HTML": "text/html; charset=utf-8",
 }
 BUILDER_DIRS = {
@@ -189,11 +190,18 @@ async def generate_document(
 
 
 def resolve_document(recorded: str | None) -> Path | None:
-    """Only files inside a builder folder can ever be downloaded."""
+    """Only files inside a document folder can ever be downloaded.
+
+    Legacy builder outputs and the managed template engine both live under the
+    configured documents root; neither path is ever accepted from the browser.
+    """
     if not recorded:
         return None
     path = Path(recorded).resolve()
-    roots = [folder.resolve() for folder in BUILDER_DIRS.values()]
+    managed_generated = (
+        get_workflow_settings().documents_root / "managed" / "generated"
+    ).resolve()
+    roots = [folder.resolve() for folder in BUILDER_DIRS.values()] + [managed_generated]
     if not any(root == path.parent or root in path.parents for root in roots):
         return None
     return path if path.is_file() else None
