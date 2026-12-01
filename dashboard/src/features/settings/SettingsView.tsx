@@ -17,6 +17,8 @@ import { useSession } from "../../context/SessionContext";
 import { errorMessage, updateProfile } from "../../api/client";
 import { initials } from "../../lib/format";
 import WorkspaceSettingsCard from "./WorkspaceSettingsCard";
+import { useSectionTour } from "../../components/tour/useTour";
+import { SETTINGS_TOUR, TOUR_SECTIONS } from "../../components/tour/tourSteps";
 
 interface SettingsViewProps {
   currentUser?: {
@@ -35,6 +37,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   },
   onLogout,
 }) => {
+  useSectionTour(TOUR_SECTIONS.settings, SETTINGS_TOUR);
   const { profile, refresh, refreshProfile } = useSession();
 
   // Profile drafts: null until edited, so a profile that arrives after mount
@@ -269,8 +272,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </form>
           </div>
 
-          {/* Workspace & System Settings — admin only, backed by /api/setup */}
-          {currentUser.role === "admin" && <WorkspaceSettingsCard />}
+          {/* Workspace & System Settings — admin only, backed by /api/setup.
+              The wrapper stays mounted so the walkthrough can tell an empty
+              (non-admin) target from a rendered one and skip its step. */}
+          <div data-tour="settings-workspace">
+            {currentUser.role === "admin" && <WorkspaceSettingsCard />}
+          </div>
 
         </div>
 
@@ -313,7 +320,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           {/* // UI-REGION: Appearance — light/dark/system theme switcher. */}
-          <div className="bg-surface border border-subtle rounded-xl p-5 shadow-sm">
+          <div
+            data-tour="settings-appearance"
+            className="bg-surface border border-subtle rounded-xl p-5 shadow-sm"
+          >
             <div className="flex items-center gap-2.5 pb-4 border-b border-subtle">
               <div className="w-8 h-8 rounded-lg bg-accent-primary/10 border border-accent-primary/20 text-accent-primary flex items-center justify-center">
                 <FiAperture className="w-4 h-4" />

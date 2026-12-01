@@ -4,6 +4,10 @@ import type {
   AuditPage,
   AuditOutcome,
   AuditVerification,
+  DocumentScope,
+  DocumentTemplate,
+  DocumentsResponse,
+  GeneratedDocument,
   HardRevokeResult,
   HeartbeatResult,
   IngressTestResult,
@@ -28,6 +32,7 @@ import type {
   WhitelistListResult,
   WorkspaceSettingsInput,
   WithdrawInvitationResult,
+  WorkflowAttachment,
   WorkflowInstance,
 } from "./types";
 
@@ -171,6 +176,19 @@ async function request<T>(
 
 export function getMe(): Promise<Me> {
   return request<Me>("/api/operators/me");
+}
+
+/**
+ * Remember that this account finished or skipped a section's walkthrough.
+ * Idempotent server-side, so a retry after a dropped response is safe.
+ */
+export function completeTutorial(
+  section: string,
+): Promise<{ completedTutorials: string[] }> {
+  return request<{ completedTutorials: string[] }>("/api/auth/tutorials/complete", {
+    method: "POST",
+    body: JSON.stringify({ section }),
+  });
 }
 
 /**
@@ -592,6 +610,154 @@ export async function uploadIntake(
     );
   }
   return payload as InstanceDetail;
+}
+
+/**
+ * Stores one document that a terminal Gmail/Telegram node will send. The file
+ * is written server-side and the node config only keeps its id and metadata.
+ */
+/* ---------------- documents library ---------------- */
+
+export function listDocuments(): Promise<DocumentsResponse> {
+  return request<DocumentsResponse>("/api/documents");
+}
+
+/** Uploads a DOCX/XLSX/PDF/JSON template and returns its detected schema. */
+export async function uploadDocumentTemplate(input: {
+  file: File;
+  scope: DocumentScope;
+  name?: string;
+  description?: string;
+}): Promise<DocumentTemplate> {
+  const identity = getIdentity();
+  const body = new FormData();
+  body.append("file", input.file);
+  body.append("scope", input.scope);
+  if (input.name?.trim()) body.append("name", input.name.trim());
+  if (input.description?.trim()) body.append("description", input.description.trim());
+
+  const send = () =>
+    fetch(`${BASE}/api/documents/templates`, {
+      method: "POST",
+      headers: identity ? { "x-operator-id": identity } : {},
+      body,
+      credentials: "include",
+    });
+
+  let response = await send();
+  if (response.status === 401 && (await refreshSession())) {
+    response = await send();
+  }
+  const text = await response.text();
+  const payload = text ? JSON.parse(text) : null;
+  if (!response.ok) {
+    const error = payload?.error;
+    throw new ApiError(
+      response.status,
+      error?.code ?? "UNKNOWN",
+      error?.message ?? `The template could not be uploaded (${response.status}).`,
+      error?.details ?? {},
+    );
+  }
+  return (payload as { template: DocumentTemplate }).template;
+}
+
+export async function deleteDocumentTemplate(templateId: string): Promise<void> {
+  await request<{ deleted: true }>(
+    `/api/documents/templates/${encodeURIComponent(templateId)}`,
+    { method: "DELETE" },
+  );
+}
+
+/** Fetches a private file and saves it under the name the server chose. */
+export async function downloadDocument(
+  kind: "templates" | "generated",
+  documentId: string,
+  fallbackName: string,
+): Promise<void> {
+  const identity = getIdentity();
+  const send = () =>
+    fetch(`${BASE}/api/documents/${kind}/${encodeURIComponent(documentId)}/download`, {
+      headers: identity ? { "x-operator-id": identity } : {},
+      credentials: "include",
+    });
+  let response = await send();
+  if (response.status === 401 && (await refreshSession())) {
+    response = await send();
+  }
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    const error = payload?.error;
+    throw new ApiError(
+      response.status,
+      error?.code ?? "UNKNOWN",
+      error?.message ?? `Could not download the document (${response.status}).`,
+      error?.details ?? {},
+    );
+  }
+  const disposition = response.headers.get("content-disposition") ?? "";
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
+  const quoted = /filename="?([^";]+)"?/i.exec(disposition)?.[1];
+  const filename = utf8 ? decodeURIComponent(utf8) : quoted || fallbackName;
+  const url = URL.createObjectURL(await response.blob());
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.rel = "noopener";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+/** Test-fills a template with sample values without creating a workflow run. */
+export async function testGenerateDocument(
+  templateId: string,
+  values: Record<string, unknown>,
+  name?: string,
+): Promise<GeneratedDocument> {
+  const payload = await request<{ document: GeneratedDocument }>(
+    "/api/documents/test-generate",
+    {
+      method: "POST",
+      body: JSON.stringify({ templateId, values, name }),
+    },
+  );
+  return payload.document;
+}
+
+export async function uploadWorkflowAttachment(
+  file: File,
+): Promise<WorkflowAttachment> {
+  const identity = getIdentity();
+  const body = new FormData();
+  body.append("file", file);
+
+  const send = () =>
+    fetch(`${BASE}/api/attachments`, {
+      method: "POST",
+      headers: identity ? { "x-operator-id": identity } : {},
+      body,
+      credentials: "include",
+    });
+
+  let response = await send();
+  if (response.status === 401 && (await refreshSession())) {
+    response = await send();
+  }
+  const text = await response.text();
+  const payload = text ? JSON.parse(text) : null;
+
+  if (!response.ok) {
+    const error = payload?.error;
+    throw new ApiError(
+      response.status,
+      error?.code ?? "UNKNOWN",
+      error?.message ?? `The document could not be uploaded (${response.status}).`,
+      error?.details ?? {},
+    );
+  }
+  return (payload as { attachment: WorkflowAttachment }).attachment;
 }
 
 /**

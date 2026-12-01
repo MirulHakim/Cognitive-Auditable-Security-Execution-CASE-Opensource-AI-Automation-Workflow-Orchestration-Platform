@@ -18,7 +18,10 @@ from psycopg.types.json import Jsonb
 
 from ..storage.database import Database
 
-OPERATOR_COLUMNS = "operator_id, display_name, role, email, contact_number, created_at, revoked_at"
+OPERATOR_COLUMNS = (
+    "operator_id, display_name, role, email, contact_number, created_at, revoked_at, "
+    "completed_tutorials"
+)
 INVITATION_COLUMNS = (
     "invitation_id, email, role, invited_by, workspace_id, token_hash, created_at, "
     "expires_at, consumed_at, accepted_operator_id, revoked_at"
@@ -71,6 +74,11 @@ def public_operator(row: dict[str, Any]) -> dict[str, Any]:
         "email": row["email"],
         "role": row["role"],
         "revokedAt": row["revoked_at"].isoformat() if row.get("revoked_at") else None,
+        # Section keys whose first-time walkthrough this account has already
+        # finished or skipped. Used by the dashboard to stop re-opening it.
+        "completedTutorials": [
+            key for key in (row.get("completed_tutorials") or []) if isinstance(key, str)
+        ],
     }
 
 
@@ -158,6 +166,29 @@ class SecurityStore:
             )
         assert row is not None
         return dict(row)
+
+    async def complete_tutorial(self, operator_id: str, section: str) -> list[str] | None:
+        """Append `section` once and return the account's full completed list.
+
+        The append happens in a single UPDATE, so concurrent requests from two
+        tabs cannot lose each other's key, and `?` skips a duplicate instead of
+        reordering the array. Returns None when the account no longer exists.
+        """
+        async with self._db.connection() as conn:
+            row = await _fetchone(
+                conn,
+                "UPDATE operators "
+                "   SET completed_tutorials = CASE "
+                "         WHEN completed_tutorials ? %s THEN completed_tutorials "
+                "         ELSE completed_tutorials || to_jsonb(%s::text) "
+                "       END "
+                " WHERE operator_id = %s "
+                "RETURNING completed_tutorials",
+                (section, section, operator_id),
+            )
+        if row is None:
+            return None
+        return [key for key in (row.get("completed_tutorials") or []) if isinstance(key, str)]
 
     async def set_role(self, operator_id: str, role: str) -> dict[str, Any] | None:
         async with self._db.connection() as conn:

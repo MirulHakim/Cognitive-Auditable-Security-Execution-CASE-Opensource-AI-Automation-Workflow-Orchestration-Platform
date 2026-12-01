@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from "react";
 import Notification, { type NotificationItem } from "./Notification.tsx";
 import { FiBell, FiSearch, FiChevronRight, FiPlay, FiMenu } from "react-icons/fi";
 import UserProfileMenu, { type UserProfile } from "./UserProfileMenu";
+import PageGuideButton from "./tour/PageGuideButton";
 
 interface HeaderProps {
   workflowName?: string;
@@ -18,6 +19,10 @@ interface HeaderProps {
   /** Real, server-derived notifications (pending approvals / reviews). */
   notifications?: NotificationItem[];
   onClearNotifications?: () => void;
+  /** Opens a notification's target screen. */
+  onOpenNotification?: (notification: NotificationItem) => void;
+  /** Opens the full notifications view. */
+  onViewAllNotifications?: () => void;
 }
 
 // UI-REGION: Top header — global search, notification bell, and profile
@@ -35,6 +40,8 @@ export const Header: React.FC<HeaderProps> = ({
   onMenuClick,
   notifications = [],
   onClearNotifications,
+  onOpenNotification,
+  onViewAllNotifications,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -153,6 +160,9 @@ export const Header: React.FC<HeaderProps> = ({
           </>
         )}
 
+        {/* Page guide: replays the current section's walkthrough on demand */}
+        <PageGuideButton />
+
         {/* Notifications */}
         <div className="relative" ref={dropdownRef}>
           <button
@@ -174,6 +184,14 @@ export const Header: React.FC<HeaderProps> = ({
               notifications={notifications}
               onClose={() => setIsOpen(false)}
               onClearAll={() => onClearNotifications?.()}
+              onOpen={(notification) => {
+                setIsOpen(false);
+                onOpenNotification?.(notification);
+              }}
+              onViewAll={() => {
+                setIsOpen(false);
+                onViewAllNotifications?.();
+              }}
             />
           )}
         </div>

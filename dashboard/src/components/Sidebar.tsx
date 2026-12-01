@@ -7,6 +7,7 @@ import {
   FiGrid,
   FiShield,
   FiUsers,
+  FiFileText,
   FiPlayCircle,
   FiChevronLeft,
   FiChevronRight,
@@ -14,7 +15,9 @@ import {
 
 export type NavItem =
   | "dashboard"
+  | "notifications"
   | "workflows"
+  | "documents"
   | "runs"
   | "employees"
   | "audit"
@@ -55,6 +58,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }[] = [
     { id: "dashboard", label: "Dashboard", icon: FiHome },
     { id: "workflows", label: "Workflows", icon: FiGitBranch },
+    { id: "documents", label: "Documents", icon: FiFileText },
     { id: "runs", label: "Runs", icon: FiPlayCircle },
     { id: "employees", label: "Employees", icon: FiUsers, permission: "users:manage" },
     { id: "audit", label: "Audit Trail", icon: FiActivity },

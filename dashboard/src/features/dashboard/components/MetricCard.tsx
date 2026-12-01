@@ -6,6 +6,8 @@ interface MetricCardProps {
   value: string | number;
   change?: string;
   icon: IconType;
+  /** Marks the tile as a walkthrough target (`data-tour`). */
+  tourId?: string;
 }
 
 // UI-REGION: KPI metric tile — label, value, delta, and icon.
@@ -15,9 +17,13 @@ export const MetricCard: React.FC<MetricCardProps> = ({
   value,
   change,
   icon: Icon,
+  tourId,
 }) => {
   return (
-    <div className="bg-surface border border-subtle rounded-xl p-5 flex items-center justify-between">
+    <div
+      data-tour={tourId}
+      className="bg-surface border border-subtle rounded-xl p-5 flex items-center justify-between"
+    >
       <div>
         <p className="text-xs text-muted font-medium uppercase tracking-wider">
           {label}

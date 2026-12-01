@@ -7,6 +7,8 @@ import ConfirmModal from "../../components/ConfirmModal";
 import { useWorkflowData } from "./useWorkflowData";
 import { useSession } from "../../context/SessionContext";
 import { errorMessage, generateTemplate } from "../../api/client";
+import { useSectionTour } from "../../components/tour/useTour";
+import { TOUR_SECTIONS, WORKFLOWS_TOUR } from "../../components/tour/tourSteps";
 
 interface WorkflowsViewProps {
   onOpenBuilder?: (workflowId?: string) => void;
@@ -22,6 +24,7 @@ interface WorkflowsViewProps {
 export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) => {
   const data = useWorkflowData();
   const { can } = useSession();
+  useSectionTour(TOUR_SECTIONS.workflows, WORKFLOWS_TOUR);
   const canCreate = can("template:create");
   const canGenerate = can("template:generate");
   // Auditors can read the list but must not be offered mutation controls.
@@ -165,20 +168,24 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) =
         </div>
       )}
 
-      <WorkflowStatsBar
-        totalCount={data.rows.length}
-        activeCount={activeCount}
-        inactiveCount={inactiveCount}
-        activeFilter={statusFilter}
-        onFilterChange={setStatusFilter}
-      />
+      <div data-tour="workflows-overview">
+        <WorkflowStatsBar
+          totalCount={data.rows.length}
+          activeCount={activeCount}
+          inactiveCount={inactiveCount}
+          activeFilter={statusFilter}
+          onFilterChange={setStatusFilter}
+        />
+      </div>
 
-      <WorkflowSearchBar
-        searchQuery={searchQuery}
-        onSearchChange={setSearchQuery}
-        selectedCategory={selectedCategory}
-        onSelectCategory={setSelectedCategory}
-      />
+      <div data-tour="workflows-search">
+        <WorkflowSearchBar
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          selectedCategory={selectedCategory}
+          onSelectCategory={setSelectedCategory}
+        />
+      </div>
 
       {data.loading && data.rows.length === 0 ? (
         <div className="w-full bg-surface border border-subtle rounded-xl p-12 text-center text-xs text-muted">
