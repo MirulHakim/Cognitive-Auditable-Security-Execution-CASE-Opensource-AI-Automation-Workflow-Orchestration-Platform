@@ -14,7 +14,7 @@ No AI in this module. Everything here is deterministic Python.
 from __future__ import annotations
 
 import re
-from typing import Any, Literal, Optional, Union
+from typing import TYPE_CHECKING, Any, Literal, Optional, Union
 
 from pydantic import ValidationError
 
@@ -23,6 +23,9 @@ from .adapters.base import FieldMapping, ResourceInfo, StandardizationError, bui
 from src.audit.port import AuditLogger, NullAuditLogger
 from .schemas import SCHEMA_VERSION, ResourceType, StandardMessage, StandardRecord, StandardRecordSet
 from .utils import sha256_hex
+
+if TYPE_CHECKING:  # avoids importing the security package at module load
+    from ..security.whitelist import IngressGate
 
 # Adapter label recorded in audit details (§8). EMAIL_SERVICE reuses the Gmail
 # parser, so it shares the Gmail adapter's label.
@@ -94,11 +97,13 @@ def _error_fields(cause: Optional[BaseException]) -> list[str]:
 
 async def _audit_failure(audit: AuditLogger, *, workspace_id: str, execution_id: Optional[str],
                          target: str, stage: Literal["message", "resource"], exc: StandardizationError,
-                         cause: Optional[BaseException]) -> None:
+                         cause: Optional[BaseException], request_ref: Optional[str] = None) -> None:
     source = exc.source if exc.source in _AUDIT_SOURCES else "SYSTEM"
     details: dict[str, Any] = {"stage": stage, "source": source, "code": exc.code, "error_fields": _error_fields(cause)}
     if source != exc.source and exc.source:
         details["channel"] = exc.source[:64]
+    if request_ref:
+        details["request_ref"] = request_ref
     await audit.log_event(
         workspace_id=workspace_id, actor=_ACTOR, role=_ROLE,
         action="STANDARDIZATION_FAILED",
@@ -119,13 +124,39 @@ async def standardize_message(
     user_name: Optional[str] = None,
     metadata: Optional[dict] = None,
     audit: Optional[AuditLogger] = None,
+    ingress: Optional["IngressGate"] = None,
+    operator_id: Optional[str] = None,
+    sender_identifier: Optional[str] = None,
+    request_ref: Optional[str] = None,
 ) -> StandardMessage:
     """Convert a raw inbound payload into a StandardMessage.
 
     `verified` is the ingress whitelist/DKIM/SPF result for GMAIL/TELEGRAM.
     `user_email`/`user_name` come from the validated JWT for WEB_FORM.
+
+    When `ingress` is supplied for GMAIL/TELEGRAM, the layered whitelist runs
+    first: a blocked sender raises IngressBlocked (after its audit event) and no
+    StandardMessage — and therefore no workflow run — is ever produced. An
+    allowed sender is marked verified. `operator_id` and `sender_identifier` are
+    required in that mode.
     """
     log = audit or NullAuditLogger()
+
+    if ingress is not None and channel in ("GMAIL", "TELEGRAM"):
+        if not operator_id or not sender_identifier:
+            raise ValueError(
+                "operator_id and sender_identifier are required when ingress is provided"
+            )
+        await ingress.authorize(
+            workspace_id=workspace_id,
+            operator_id=operator_id,
+            channel=channel,
+            sender_identifier=sender_identifier,
+            execution_id=execution_id,
+            request_ref=request_ref,
+        )
+        # authorize() raises IngressBlocked on a reject; reaching here is an allow.
+        verified = True
 
     try:
         if channel == "GMAIL":
@@ -144,27 +175,30 @@ async def standardize_message(
     except StandardizationError as exc:
         await _audit_failure(log, workspace_id=workspace_id, execution_id=execution_id,
                              target=_message_target(execution_id, workspace_id), stage="message", exc=exc,
-                             cause=exc.__cause__)
+                             cause=exc.__cause__, request_ref=request_ref)
         raise
     except ValidationError as exc:
         wrapped = StandardizationError(f"{channel} message failed validation: {exc.errors()[0]['msg']}", source=channel)
         await _audit_failure(log, workspace_id=workspace_id, execution_id=execution_id,
                              target=_message_target(execution_id, workspace_id), stage="message", exc=wrapped,
-                             cause=exc)
+                             cause=exc, request_ref=request_ref)
         raise wrapped from exc
 
+    details = {
+        "adapter": _ADAPTER_NAME[channel],
+        "schema": f"StandardMessage {SCHEMA_VERSION}",
+        "input_hash": msg.raw_hash,
+        "output_hash": _message_content_hash(msg),
+        "body_truncated": msg.body_truncated,
+        "attachment_count": len(msg.attachments),
+    }
+    if request_ref:
+        details["request_ref"] = request_ref
     await log.log_event(
         workspace_id=workspace_id, actor=_ACTOR, role=_ROLE,
         action="MESSAGE_STANDARDIZED",
         target=_message_target(execution_id, workspace_id), source=channel, outcome="SUCCESS",
-        details={
-            "adapter": _ADAPTER_NAME[channel],
-            "schema": f"StandardMessage {SCHEMA_VERSION}",
-            "input_hash": msg.raw_hash,
-            "output_hash": _message_content_hash(msg),
-            "body_truncated": msg.body_truncated,
-            "attachment_count": len(msg.attachments),
-        },
+        details=details,
         execution_id=execution_id or None,
     )
     return msg

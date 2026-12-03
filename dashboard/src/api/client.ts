@@ -4,14 +4,22 @@ import type {
   AuditPage,
   AuditOutcome,
   AuditVerification,
+  DocumentScope,
+  DocumentTemplate,
+  DocumentsResponse,
+  GeneratedDocument,
   HardRevokeResult,
   HeartbeatResult,
+  IngressTestResult,
   InstanceDetail,
   InviteMemberResult,
   Me,
   Member,
   PresenceSnapshot,
   ProfileResult,
+  OllamaTestResult,
+  SetupCompleteInput,
+  SetupStatus,
   Template,
   ThemePreference,
   ThemePreferenceResult,
@@ -19,7 +27,12 @@ import type {
   VaultDisconnectResult,
   VaultProvider,
   VaultStatus,
+  WhitelistEntry,
+  WhitelistEntryInput,
+  WhitelistListResult,
+  WorkspaceSettingsInput,
   WithdrawInvitationResult,
+  WorkflowAttachment,
   WorkflowInstance,
 } from "./types";
 
@@ -166,6 +179,19 @@ export function getMe(): Promise<Me> {
 }
 
 /**
+ * Remember that this account finished or skipped a section's walkthrough.
+ * Idempotent server-side, so a retry after a dropped response is safe.
+ */
+export function completeTutorial(
+  section: string,
+): Promise<{ completedTutorials: string[] }> {
+  return request<{ completedTutorials: string[] }>("/api/auth/tutorials/complete", {
+    method: "POST",
+    body: JSON.stringify({ section }),
+  });
+}
+
+/**
  * The gateway's merged directory: legacy members plus pending invitations.
  * Pending rows are admin-only and carry `status: "pending"`.
  */
@@ -288,7 +314,87 @@ export function disconnectVaultSecret(
   );
 }
 
+/* ---------------- layered ingress whitelist ---------------- */
+
+/** Workspace rules plus only the caller's own personal rules. */
+export function listWhitelist(): Promise<WhitelistListResult> {
+  return request<WhitelistListResult>("/api/whitelist");
+}
+
+/** WORKSPACE scope is admin-only; the server rejects it with 403 otherwise. */
+export async function createWhitelistEntry(
+  body: WhitelistEntryInput,
+): Promise<WhitelistEntry> {
+  const payload = await request<{ entry: WhitelistEntry }>("/api/whitelist", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  return payload.entry;
+}
+
+export function deleteWhitelistEntry(
+  id: string,
+): Promise<{ deleted: true; id: string }> {
+  return request<{ deleted: true; id: string }>(
+    `/api/whitelist/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+}
+
+/** Dry-run the layered evaluator against the caller's workspace + personal rules. */
+export function testWhitelistIngress(
+  channel: "GMAIL" | "TELEGRAM",
+  senderIdentifier: string,
+): Promise<IngressTestResult> {
+  return request<IngressTestResult>("/api/whitelist/test", {
+    method: "POST",
+    body: JSON.stringify({ channel, senderIdentifier }),
+  });
+}
+
 /* ---------------- presence ---------------- */
+
+/* ---------------- workspace setup ---------------- */
+
+/** Safe setup snapshot: completion flag, labels, and "has secret" booleans. */
+export function getSetupStatus(): Promise<SetupStatus> {
+  return request<SetupStatus>("/api/setup/status");
+}
+
+/** Admin only: probe `{ollamaBaseUrl}/api/tags`; the token stays server-side. */
+export function testOllama(
+  ollamaBaseUrl: string,
+  ollamaApiKey?: string,
+): Promise<OllamaTestResult> {
+  return request<OllamaTestResult>("/api/setup/test-ollama", {
+    method: "POST",
+    body: JSON.stringify({
+      ollamaBaseUrl,
+      ...(ollamaApiKey ? { ollamaApiKey } : {}),
+    }),
+  });
+}
+
+/**
+ * Admin only: finishes the wizard. The server verifies SMTP before sealing it,
+ * so a rejected mailbox returns an error and nothing is written.
+ */
+export function completeSetup(body: SetupCompleteInput): Promise<SetupStatus> {
+  return request<SetupStatus>("/api/setup/complete", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+/** Admin only: update workspace identity, Ollama or SMTP after setup. */
+export function updateWorkspaceSettings(
+  body: WorkspaceSettingsInput,
+): Promise<SetupStatus> {
+  return request<SetupStatus>("/api/setup/settings", {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+}
 
 /** Every non-revoked member with an `online` flag derived from last activity. */
 export function getPresence(): Promise<PresenceSnapshot> {
@@ -504,6 +610,154 @@ export async function uploadIntake(
     );
   }
   return payload as InstanceDetail;
+}
+
+/**
+ * Stores one document that a terminal Gmail/Telegram node will send. The file
+ * is written server-side and the node config only keeps its id and metadata.
+ */
+/* ---------------- documents library ---------------- */
+
+export function listDocuments(): Promise<DocumentsResponse> {
+  return request<DocumentsResponse>("/api/documents");
+}
+
+/** Uploads a DOCX/XLSX/PDF/JSON template and returns its detected schema. */
+export async function uploadDocumentTemplate(input: {
+  file: File;
+  scope: DocumentScope;
+  name?: string;
+  description?: string;
+}): Promise<DocumentTemplate> {
+  const identity = getIdentity();
+  const body = new FormData();
+  body.append("file", input.file);
+  body.append("scope", input.scope);
+  if (input.name?.trim()) body.append("name", input.name.trim());
+  if (input.description?.trim()) body.append("description", input.description.trim());
+
+  const send = () =>
+    fetch(`${BASE}/api/documents/templates`, {
+      method: "POST",
+      headers: identity ? { "x-operator-id": identity } : {},
+      body,
+      credentials: "include",
+    });
+
+  let response = await send();
+  if (response.status === 401 && (await refreshSession())) {
+    response = await send();
+  }
+  const text = await response.text();
+  const payload = text ? JSON.parse(text) : null;
+  if (!response.ok) {
+    const error = payload?.error;
+    throw new ApiError(
+      response.status,
+      error?.code ?? "UNKNOWN",
+      error?.message ?? `The template could not be uploaded (${response.status}).`,
+      error?.details ?? {},
+    );
+  }
+  return (payload as { template: DocumentTemplate }).template;
+}
+
+export async function deleteDocumentTemplate(templateId: string): Promise<void> {
+  await request<{ deleted: true }>(
+    `/api/documents/templates/${encodeURIComponent(templateId)}`,
+    { method: "DELETE" },
+  );
+}
+
+/** Fetches a private file and saves it under the name the server chose. */
+export async function downloadDocument(
+  kind: "templates" | "generated",
+  documentId: string,
+  fallbackName: string,
+): Promise<void> {
+  const identity = getIdentity();
+  const send = () =>
+    fetch(`${BASE}/api/documents/${kind}/${encodeURIComponent(documentId)}/download`, {
+      headers: identity ? { "x-operator-id": identity } : {},
+      credentials: "include",
+    });
+  let response = await send();
+  if (response.status === 401 && (await refreshSession())) {
+    response = await send();
+  }
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    const error = payload?.error;
+    throw new ApiError(
+      response.status,
+      error?.code ?? "UNKNOWN",
+      error?.message ?? `Could not download the document (${response.status}).`,
+      error?.details ?? {},
+    );
+  }
+  const disposition = response.headers.get("content-disposition") ?? "";
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
+  const quoted = /filename="?([^";]+)"?/i.exec(disposition)?.[1];
+  const filename = utf8 ? decodeURIComponent(utf8) : quoted || fallbackName;
+  const url = URL.createObjectURL(await response.blob());
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.rel = "noopener";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+/** Test-fills a template with sample values without creating a workflow run. */
+export async function testGenerateDocument(
+  templateId: string,
+  values: Record<string, unknown>,
+  name?: string,
+): Promise<GeneratedDocument> {
+  const payload = await request<{ document: GeneratedDocument }>(
+    "/api/documents/test-generate",
+    {
+      method: "POST",
+      body: JSON.stringify({ templateId, values, name }),
+    },
+  );
+  return payload.document;
+}
+
+export async function uploadWorkflowAttachment(
+  file: File,
+): Promise<WorkflowAttachment> {
+  const identity = getIdentity();
+  const body = new FormData();
+  body.append("file", file);
+
+  const send = () =>
+    fetch(`${BASE}/api/attachments`, {
+      method: "POST",
+      headers: identity ? { "x-operator-id": identity } : {},
+      body,
+      credentials: "include",
+    });
+
+  let response = await send();
+  if (response.status === 401 && (await refreshSession())) {
+    response = await send();
+  }
+  const text = await response.text();
+  const payload = text ? JSON.parse(text) : null;
+
+  if (!response.ok) {
+    const error = payload?.error;
+    throw new ApiError(
+      response.status,
+      error?.code ?? "UNKNOWN",
+      error?.message ?? `The document could not be uploaded (${response.status}).`,
+      error?.details ?? {},
+    );
+  }
+  return (payload as { attachment: WorkflowAttachment }).attachment;
 }
 
 /**

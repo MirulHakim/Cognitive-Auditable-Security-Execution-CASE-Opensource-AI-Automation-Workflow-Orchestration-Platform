@@ -87,7 +87,7 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({
 
   return (
     <div className="w-full bg-surface border border-subtle rounded-xl overflow-hidden shadow-sm">
-      <div className="p-4 border-b border-subtle flex items-center justify-between">
+      <div className="p-4 border-b border-subtle flex flex-wrap items-center justify-between gap-2">
         {onNavigateToEmployees ? (
           <button
             type="button"
@@ -105,7 +105,7 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({
             <h3 className="text-sm font-semibold tracking-wide">Team Members &amp; Roles</h3>
           </div>
         )}
-        <span className="text-xs text-muted">
+        <span className="shrink-0 text-xs text-muted">
           {employees.length} members
           {employees.some((employee) => employee.pending)
             ? ` · ${employees.filter((employee) => employee.pending).length} pending`
@@ -113,8 +113,11 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({
         </span>
       </div>
 
-      <div className="overflow-x-auto">
-        <table className="w-full text-left border-collapse">
+      <div className="overflow-x-auto overscroll-x-contain">
+        <p className="px-4 pt-2 text-[10px] text-faint md:hidden">
+          Swipe sideways to see every column.
+        </p>
+        <table className="w-full min-w-[720px] text-left border-collapse">
           <thead>
             <tr className="border-b border-subtle text-[11px] uppercase tracking-wider text-muted bg-surface-sunken/30">
               <th className="py-3 px-4 font-medium">Member ID</th>
@@ -147,11 +150,11 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({
                       <div className="w-7 h-7 rounded-full bg-surface-hover border border-strong flex items-center justify-center text-[10px] font-semibold text-secondary">
                         {emp.avatarInitials}
                       </div>
-                      <div>
-                        <div className="font-medium text-secondary group-hover:text-primary">
+                      <div className="min-w-0">
+                        <div className="truncate font-medium text-secondary group-hover:text-primary">
                           {emp.name}
                         </div>
-                        <div className="text-[11px] text-faint">{emp.email}</div>
+                        <div className="max-w-[220px] truncate text-[11px] text-faint">{emp.email}</div>
                       </div>
                     </div>
                   </td>

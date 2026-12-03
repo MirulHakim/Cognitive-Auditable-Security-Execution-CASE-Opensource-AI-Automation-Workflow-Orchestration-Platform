@@ -12,6 +12,7 @@ import logging
 from typing import Any
 
 from .config import AiSettings, get_ai_settings
+from ..security.workspace import get_runtime
 
 logger = logging.getLogger(__name__)
 
@@ -24,19 +25,40 @@ class LlmUnavailable(Exception):
 
 class LlmClient:
     def __init__(self, settings: AiSettings | None = None) -> None:
+        # An explicitly passed settings object is an override (tests, tools);
+        # the shared client created by get_llm_client() follows Workspace
+        # Settings, so a change in the setup wizard applies without a restart.
+        self._explicit = settings is not None
         self.settings = settings or get_ai_settings()
+
+    def _target(self) -> tuple[str, str, str | None]:
+        if self._explicit:
+            return self.settings.base_url, self.settings.model, None
+        runtime = get_runtime()
+        return (
+            (runtime.ollama_base_url or self.settings.base_url).rstrip("/"),
+            runtime.ollama_model or self.settings.model,
+            runtime.ollama_api_key,
+        )
 
     @property
     def model_name(self) -> str:
-        return self.settings.model
+        return self._target()[1]
+
+    @staticmethod
+    def _auth_headers(token: str | None) -> dict[str, str]:
+        return {"authorization": f"Bearer {token}"} if token else {}
 
     async def health(self) -> dict[str, Any]:
         """Cheap reachability probe for the editor; never raises."""
         try:
             import httpx
 
+            base_url, _model, token = self._target()
             async with httpx.AsyncClient(timeout=3.0) as client:
-                response = await client.get(f"{self.settings.base_url}/api/tags")
+                response = await client.get(
+                    f"{base_url}/api/tags", headers=self._auth_headers(token)
+                )
                 response.raise_for_status()
                 payload = response.json()
             models = [item.get("name") for item in payload.get("models", []) if isinstance(item, dict)]
@@ -60,10 +82,15 @@ class LlmClient:
         options: dict[str, Any] = {
             "temperature": self.settings.temperature if temperature is None else temperature
         }
+        base_url, runtime_model, token = self._target()
         try:
-            client = AsyncClient(host=self.settings.base_url, timeout=self.settings.timeout_seconds)
+            client = AsyncClient(
+                host=base_url,
+                timeout=self.settings.timeout_seconds,
+                headers=self._auth_headers(token),
+            )
             response = await client.chat(
-                model=model or self.settings.model,
+                model=model or runtime_model,
                 messages=messages,
                 options=options,
                 format="json" if json_mode else None,

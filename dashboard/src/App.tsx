@@ -6,16 +6,28 @@ import Sidebar, { type NavItem } from "./components/Sidebar";
 import DashboardView from "./features/dashboard/DashboardView";
 import WorkflowsView from "./features/workflows/WorkflowsView";
 import WorkflowEditor from "./features/workflows/WorkflowEditor";
+import DocumentsView from "./features/documents/DocumentsView";
+import NotificationsView from "./features/notifications/NotificationsView";
 import RunsView from "./features/runs/RunsView";
 import EmployeeView from "./features/employees/EmployeeView";
 import IntegrationsView from "./features/integrations/IntegrationsView";
+import WhitelistView from "./features/whitelist/WhitelistView";
 import SettingsView from "./features/settings/SettingsView";
 import AuditView from "./features/audit/AuditView";
+import SetupWizard, { SetupWaiting } from "./features/setup/SetupWizard";
 import type { NotificationItem } from "./components/Notification";
 import { useSession } from "./context/SessionContext";
 import { useHeartbeat } from "./hooks/usePresence";
-import { listInstances, listTemplates } from "./api/client";
+import { getSetupStatus, listInstances, listTemplates } from "./api/client";
+import type { SetupStatus } from "./api/types";
 import { initials, uiRole } from "./lib/format";
+import {
+  pathForRun,
+  pathForTab,
+  pathForWorkflow,
+  routeForPath,
+  setPath,
+} from "./lib/routing";
 
 const TAB_PERMISSION: Partial<Record<NavItem, string>> = {
   employees: "users:manage",
@@ -29,20 +41,121 @@ export default function App() {
   // gateway's 2-minute window without any explicit sign-out.
   useHeartbeat(member !== null);
 
-  // Navigation state — the shell survives identity switches; the workflow
-  // canvas and the run detail are full-screen sub-views.
-  const [currentTab, setCurrentTab] = useState<NavItem>("dashboard");
-  const [editingWorkflowId, setEditingWorkflowId] = useState<string | null>(null);
-  const [runToOpen, setRunToOpen] = useState<string | null>(null);
+  // Navigation mirrors the URL: /documents, /workflows/<id>, /runs/<id>, ...
+  // The path is parsed before sign-in, but no view renders until SessionContext
+  // has a verified member, so a pasted deep link only ever shows Login.
+  const [initialRoute] = useState(() => routeForPath(window.location.pathname));
+  const [currentTab, setCurrentTab] = useState<NavItem>(initialRoute.tab);
+  const [editingWorkflowId, setEditingWorkflowId] = useState<string | null>(
+    initialRoute.workflowId,
+  );
+  const [runToOpen, setRunToOpen] = useState<string | null>(initialRoute.runId);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(false);
   const [isMobileNavOpen, setIsMobileNavOpen] = useState<boolean>(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  // Workspace onboarding gate: true=wizard for admins, waiting screen for the
+  // rest. `setupFailed` keeps an unreachable setup API from trapping the app.
+  const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null);
+  const [setupFailed, setSetupFailed] = useState<boolean>(false);
+  const memberId = member?.id ?? null;
+
+  // Every navigation updates both the React view and the path, so a refresh
+  // lands on the same screen and browser back/forward keeps working.
+  const openTab = (tab: NavItem) => {
+    setEditingWorkflowId(null);
+    setRunToOpen(null);
+    setCurrentTab(tab);
+    setPath(pathForTab(tab));
+  };
+
+  const openWorkflow = (workflowId: string) => {
+    setRunToOpen(null);
+    // Keep the underlying tab on Workflows so closing the canvas lands on the
+    // list that the URL names, whichever view opened it.
+    setCurrentTab("workflows");
+    setEditingWorkflowId(workflowId);
+    setPath(pathForWorkflow(workflowId));
+  };
+
+  const openRun = (instanceId: string) => {
+    setEditingWorkflowId(null);
+    setRunToOpen(instanceId);
+    setCurrentTab("runs");
+    setPath(pathForRun(instanceId));
+  };
+
+  const closeRun = () => {
+    setRunToOpen(null);
+    setPath(pathForTab("runs"));
+  };
+
+  useEffect(() => {
+    if (!memberId) {
+      setSetupStatus(null);
+      setSetupFailed(false);
+      return;
+    }
+    let cancelled = false;
+    setSetupStatus(null);
+    setSetupFailed(false);
+    getSetupStatus()
+      .then((status) => {
+        if (!cancelled) setSetupStatus(status);
+      })
+      .catch(() => {
+        if (!cancelled) setSetupFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [memberId]);
+
+  // The wizard lives at /setup so a reload returns there before setup is done.
+  useEffect(() => {
+    if (!member || !setupStatus) return;
+    const path = window.location.pathname;
+    if (!setupStatus.setupCompleted && member.role === "admin" && path !== "/setup") {
+      window.history.replaceState({}, "", "/setup");
+    } else if (setupStatus.setupCompleted && path === "/setup") {
+      window.history.replaceState({}, "", "/");
+    }
+  }, [member, setupStatus]);
+
+  // Mobile drawer: Escape closes it, and a view change always dismisses it so
+  // the drawer never stays over the page the user just selected.
+  useEffect(() => {
+    if (!isMobileNavOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setIsMobileNavOpen(false);
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [isMobileNavOpen]);
+
+  useEffect(() => {
+    setIsMobileNavOpen(false);
+  }, [currentTab, editingWorkflowId]);
+
+  // Browser back/forward moves between views exactly as the path says.
+  useEffect(() => {
+    const handlePopState = () => {
+      const route = routeForPath(window.location.pathname);
+      setCurrentTab(route.tab);
+      setEditingWorkflowId(route.workflowId);
+      setRunToOpen(route.runId);
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
 
   // Switching to an identity without `users:manage` must not leave the Members
   // screen open behind dead controls.
   useEffect(() => {
     const required = TAB_PERMISSION[currentTab];
-    if (required && !can(required)) setCurrentTab("dashboard");
+    if (required && !can(required)) {
+      setCurrentTab("dashboard");
+      setPath("/", true);
+    }
   }, [currentTab, can]);
 
   // Notifications are derived from real state: runs waiting for a decision and
@@ -63,6 +176,7 @@ export default function App() {
           time: new Date(instance.updatedAt).toLocaleTimeString(),
           type: "warning" as const,
           read: false,
+          target: { kind: "run" as const, instanceId: instance.instanceId },
         })),
         ...pending.map((template) => ({
           id: `template-${template.templateId}`,
@@ -71,6 +185,10 @@ export default function App() {
           time: new Date(template.updatedAt).toLocaleString(),
           type: "info" as const,
           read: false,
+          target: {
+            kind: "template" as const,
+            templateId: template.templateId,
+          },
         })),
       ];
       setNotifications(items);
@@ -90,6 +208,38 @@ export default function App() {
 
   if (!member) return <Login />;
 
+  if (setupStatus === null && !setupFailed) {
+    return (
+      <div className="h-screen w-screen bg-background flex items-center justify-center text-sm text-muted">
+        Preparing workspace…
+      </div>
+    );
+  }
+
+  if (setupStatus && !setupStatus.setupCompleted) {
+    if (member.role === "admin") {
+      return (
+        <SetupWizard
+          status={setupStatus}
+          onCompleted={(next) => {
+            setPath("/", true);
+            setCurrentTab("dashboard");
+            setSetupStatus(next);
+          }}
+        />
+      );
+    }
+    return (
+      <SetupWaiting
+        onSignOut={() => {
+          signOut();
+          setSetupStatus(null);
+          setSetupFailed(false);
+        }}
+      />
+    );
+  }
+
   const currentUser = {
     name: member.displayName,
     email: member.email,
@@ -97,26 +247,42 @@ export default function App() {
     avatarInitials: initials(member.displayName),
   };
 
+  // A notification row opens the screen it is about: the run detail for a
+  // paused approval, or the workflow list for a template awaiting review.
+  const openNotification = (item: NotificationItem) => {
+    if (item.target?.kind === "run") {
+      openRun(item.target.instanceId);
+      return;
+    }
+    openTab("workflows");
+  };
+
+  const openAllNotifications = () => openTab("notifications");
+
   const handleLogout = () => {
     signOut();
     setEditingWorkflowId(null);
     setRunToOpen(null);
     setCurrentTab("dashboard");
     setIsMobileNavOpen(false);
+    setPath("/", true);
   };
 
   // Fullscreen workflow canvas (no duplicate header).
   if (editingWorkflowId !== null) {
     return (
-      <div className="w-screen h-screen overflow-hidden bg-background">
+      <div className="w-full h-dvh overflow-hidden bg-background">
         <WorkflowEditor
           workflowId={editingWorkflowId}
-          onBack={() => setEditingWorkflowId(null)}
-          onOpenRun={(instanceId) => {
+          onBack={() => {
             setEditingWorkflowId(null);
-            setRunToOpen(instanceId);
-            setCurrentTab("runs");
+            setPath(pathForTab("workflows"), true);
           }}
+          onTemplateIdChange={(templateId) => {
+            setEditingWorkflowId(templateId);
+            setPath(pathForWorkflow(templateId), true);
+          }}
+          onOpenRun={openRun}
         />
       </div>
     );
@@ -127,28 +293,44 @@ export default function App() {
       case "dashboard":
         return (
           <DashboardView
-            onNavigateToWorkflows={() => setCurrentTab("workflows")}
-            onNavigateToEmployees={() => setCurrentTab("employees")}
-            onNavigateToRuns={() => setCurrentTab("runs")}
-            onOpenWorkflow={(id) => setEditingWorkflowId(id)}
+            onNavigateToWorkflows={() => openTab("workflows")}
+            onNavigateToEmployees={() => openTab("employees")}
+            onNavigateToRuns={() => openTab("runs")}
+            onOpenWorkflow={openWorkflow}
+          />
+        );
+      case "notifications":
+        return (
+          <NotificationsView
+            notifications={notifications}
+            onOpen={openNotification}
+            onClearAll={() => setNotifications([])}
           />
         );
       case "workflows":
-        return <WorkflowsView onOpenBuilder={(id) => setEditingWorkflowId(id || "new")} />;
+        return <WorkflowsView onOpenBuilder={(id) => openWorkflow(id || "new")} />;
+      case "documents":
+        return <DocumentsView />;
       case "runs":
         return (
           <RunsView
-            initialInstanceId={runToOpen}
-            onConsumedInitial={() => setRunToOpen(null)}
+            openInstanceId={runToOpen}
+            onOpenInstance={(instanceId) =>
+              instanceId ? openRun(instanceId) : closeRun()
+            }
             canStart={can("workflow:start")}
             canRespond={can("workflow:respond")}
             canCancel={can("workflow:cancel")}
           />
         );
       case "employees":
-        return <EmployeeView />;
+        // A deep link must not paint Members before the permission redirect
+        // below runs; the API would refuse the data anyway.
+        return can("users:manage") ? <EmployeeView /> : null;
       case "integrations":
         return <IntegrationsView />;
+      case "whitelist":
+        return <WhitelistView />;
       case "settings":
         return <SettingsView currentUser={currentUser} onLogout={handleLogout} />;
       case "audit":
@@ -159,18 +341,20 @@ export default function App() {
   };
 
   return (
-    <div className="h-screen w-screen bg-background text-primary flex flex-col overflow-hidden">
+    <div className="h-dvh w-full bg-background text-primary flex flex-col overflow-hidden">
       <div className="shrink-0">
         <Header
           currentUser={currentUser}
           notifications={notifications}
           onClearNotifications={() => setNotifications([])}
+          onOpenNotification={openNotification}
+          onViewAllNotifications={openAllNotifications}
           onMenuClick={() => {
             setIsSidebarCollapsed(false);
             setIsMobileNavOpen(true);
           }}
-          onNavigateToSettings={() => setCurrentTab("settings")}
-          onNavigateToIntegrations={() => setCurrentTab("integrations")}
+          onNavigateToSettings={() => openTab("settings")}
+          onNavigateToIntegrations={() => openTab("integrations")}
           onLogout={handleLogout}
         />
       </div>
@@ -186,11 +370,7 @@ export default function App() {
 
         <Sidebar
           currentTab={currentTab}
-          onSelectTab={(tab) => {
-            setEditingWorkflowId(null);
-            setRunToOpen(null);
-            setCurrentTab(tab);
-          }}
+          onSelectTab={openTab}
           collapsed={isSidebarCollapsed}
           onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
           mobileOpen={isMobileNavOpen}
@@ -198,7 +378,7 @@ export default function App() {
           can={can}
         />
 
-        <main className="flex-1 overflow-y-auto bg-background h-full">
+        <main className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden bg-background h-full">
           {renderCurrentView()}
         </main>
       </div>

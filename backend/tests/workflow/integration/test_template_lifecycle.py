@@ -95,20 +95,49 @@ def _chooser(stack, db, template_id: str) -> TemplateService:
     return TemplateService(db, stack.templates, _ChooseLlm(template_id), NullAuditLogger())
 
 
+async def _approved_draft(stack, db, user, approver, name: str) -> dict:
+    """An AI-drafted template a person approved: PENDING rules no longer apply."""
+    service = TemplateService(
+        db, stack.templates, _DraftLlm(), AuditService(PostgresAuditRepository(db))
+    )
+    created = (await service.generate("Draft a refund workflow.", user))["template"]
+    template_id = created["templateId"]
+    await stack.template_service.update(
+        template_id, UpdateTemplateRequest(name=name), user
+    )
+    return await stack.template_service.approve(template_id, approver, "Draft reviewed.")
+
+
+async def _pending_draft(stack, db, user, name: str) -> dict:
+    """A direct AI-draft row: still PENDING, so PENDING-only rules apply."""
+    steps = [step_to_json(step) for step in _steps()]
+    return await stack.templates.create(
+        name=name,
+        steps=steps,
+        origin="AI_DRAFTED",
+        created_by=user.user_id,
+        review_status="PENDING",
+        review_comments="AI draft awaiting operator review.",
+        template_hash=compute_template_hash(steps),
+    )
+
+
 # ---------------------------------------------------------------------------
 # 1. Manual creation
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.anyio
-async def test_a_manual_template_is_persisted_pending_inactive_and_version_1(
+async def test_a_manual_template_is_persisted_approved_inactive_and_version_1(
     stack, db, user
 ) -> None:
     template = await stack.template_service.create("Manual refund case", _steps(), user)
     template_id = template["templateId"]
 
+    # develop's migration 012 approves a manual template on save; a manual
+    # template is the author's own work, so it only still needs activating.
     assert template["origin"] == "MANUAL"
-    assert template["reviewStatus"] == "PENDING"
+    assert template["reviewStatus"] == "APPROVED"
     assert template["isActive"] is False
     assert template["version"] == 1
     assert template["basedOnVersion"] is None
@@ -133,15 +162,16 @@ async def test_a_manual_template_is_persisted_pending_inactive_and_version_1(
     assert row["template_hash"] == template["templateHash"]
 
     reviews = await _reviews(db, template_id)
-    assert [review["status"] for review in reviews] == ["PENDING"]
+    assert [review["status"] for review in reviews] == ["APPROVED"]
     assert reviews[0]["reviewed_by"] is None
+    assert reviews[0]["comments"] == "Manual template — review not required."
 
     # The returned data is exactly what was persisted, and still PENDING.
     stored = await stack.template_service.get(template_id)
     assert stored["templateHash"] == template["templateHash"]
-    assert stored["reviewStatus"] == "PENDING"
+    assert stored["reviewStatus"] == "APPROVED"
     assert stored["isActive"] is False
-    assert [review["status"] for review in stored["reviews"]] == ["PENDING"]
+    assert [review["status"] for review in stored["reviews"]] == ["APPROVED"]
 
     assert await _target_actions(db, template_id) == [A.TEMPLATE_CREATED.value]
 
@@ -191,8 +221,15 @@ async def test_manual_creation_refuses_a_business_rule_violation_and_persists_no
 
 @pytest.mark.anyio
 async def test_approving_a_pending_template_activates_it(stack, db, user, approver) -> None:
-    created = await stack.template_service.create("Approvable case", _steps(), user)
+    # develop approves a manual template on save, so only an AI draft is left
+    # PENDING and is the one a person has to approve here.
+    service = TemplateService(
+        db, stack.templates, _DraftLlm(), AuditService(PostgresAuditRepository(db))
+    )
+    created = (await service.generate("Draft a refund workflow.", user))["template"]
     template_id = created["templateId"]
+    assert created["reviewStatus"] == "PENDING"
+    assert created["isActive"] is False
 
     approved = await stack.template_service.approve(
         template_id, approver, "The steps are right."
@@ -209,6 +246,7 @@ async def test_approving_a_pending_template_activates_it(stack, db, user, approv
 
     assert await _target_actions(db, template_id) == [
         A.TEMPLATE_CREATED.value,
+        A.AI_TEMPLATE_DRAFTED.value,
         A.TEMPLATE_APPROVED.value,
     ]
 
@@ -226,7 +264,12 @@ async def test_approving_a_pending_template_activates_it(stack, db, user, approv
 async def test_a_rejected_template_stays_inactive_and_cannot_be_activated_or_run(
     stack, db, user, approver
 ) -> None:
-    created = await stack.template_service.create("Rejected case", _steps(), user)
+    # A manual template is approved on save (develop), so rejection is exercised
+    # on the one draft that still waits for a person: an AI draft.
+    service = TemplateService(
+        db, stack.templates, _DraftLlm(), AuditService(PostgresAuditRepository(db))
+    )
+    created = (await service.generate("Draft a rejected refund workflow.", user))["template"]
     template_id = created["templateId"]
 
     rejected = await stack.template_service.reject(
@@ -242,6 +285,7 @@ async def test_a_rejected_template_stays_inactive_and_cannot_be_activated_or_run
     ]
     assert await _target_actions(db, template_id) == [
         A.TEMPLATE_CREATED.value,
+        A.AI_TEMPLATE_DRAFTED.value,
         A.TEMPLATE_REJECTED.value,
     ]
 
@@ -260,7 +304,7 @@ async def test_a_rejected_template_stays_inactive_and_cannot_be_activated_or_run
     assert refuses_approve.value.status_code == 409
 
     # A rejection needs a reason, and the stored row is unchanged by that refusal.
-    other = await stack.template_service.create("Rejected without reason", _steps(), user)
+    other = await _pending_draft(stack, db, user, "Rejected without reason")
     with pytest.raises(WorkflowError) as reason:
         await stack.template_service.reject(other["templateId"], approver, "   ")
     assert reason.value.status_code == 422
@@ -442,7 +486,7 @@ async def test_deactivation_removes_a_template_from_matching_and_from_new_runs(
 ) -> None:
     created = await stack.template_service.create("Deactivatable case", _steps(), user)
     template_id = created["templateId"]
-    await stack.template_service.approve(template_id, approver, "Approved.")
+    await stack.template_service.activate(template_id, approver)
 
     deactivated = await stack.template_service.deactivate(template_id, approver)
 
@@ -450,7 +494,7 @@ async def test_deactivation_removes_a_template_from_matching_and_from_new_runs(
     assert deactivated["reviewStatus"] == "APPROVED"
     assert await _target_actions(db, template_id) == [
         A.TEMPLATE_CREATED.value,
-        A.TEMPLATE_APPROVED.value,
+        A.TEMPLATE_ACTIVATED.value,
         A.TEMPLATE_DEACTIVATED.value,
     ]
 
@@ -473,9 +517,11 @@ async def test_deactivation_removes_a_template_from_matching_and_from_new_runs(
     # Only an APPROVED template may be activated again, and it then runs.
     reactivated = await stack.template_service.activate(template_id, approver)
     assert reactivated["isActive"] is True
+    # develop approves a manual template on save, so creation itself is
+    # TEMPLATE_CREATED; activating and deactivating are the only decisions.
     assert await _target_actions(db, template_id) == [
         A.TEMPLATE_CREATED.value,
-        A.TEMPLATE_APPROVED.value,
+        A.TEMPLATE_ACTIVATED.value,
         A.TEMPLATE_DEACTIVATED.value,
         A.TEMPLATE_ACTIVATED.value,
     ]
@@ -495,8 +541,9 @@ async def test_deactivation_removes_a_template_from_matching_and_from_new_runs(
 async def test_a_new_version_increments_and_preserves_the_approved_row(
     stack, db, user, approver
 ) -> None:
-    v1 = await stack.template_service.create("Versioned case", _steps(), user)
-    v1 = await stack.template_service.approve(v1["templateId"], approver, "Approved.")
+    # A manual copy would be approved on save; an approved AI draft keeps the
+    # PENDING-on-new-version rule this test is about.
+    v1 = await _approved_draft(stack, db, user, approver, "Versioned case")
 
     v2 = await stack.template_service.create_version(v1["templateId"], user)
 
@@ -559,8 +606,7 @@ async def test_a_new_version_increments_and_preserves_the_approved_row(
 async def test_an_existing_run_keeps_the_template_version_it_started_with(
     stack, db, user, approver
 ) -> None:
-    v1 = await stack.template_service.create("Retained version", _steps(), user)
-    v1 = await stack.template_service.approve(v1["templateId"], approver, "Approved.")
+    v1 = await _approved_draft(stack, db, user, approver, "Retained version")
     started = await stack.instance_service.start(
         template_id=v1["templateId"],
         case_input={"complainant": "A"},

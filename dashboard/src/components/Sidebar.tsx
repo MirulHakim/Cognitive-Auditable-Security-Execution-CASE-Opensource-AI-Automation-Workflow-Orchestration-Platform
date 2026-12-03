@@ -5,7 +5,9 @@ import {
   FiSettings,
   FiActivity,
   FiGrid,
+  FiShield,
   FiUsers,
+  FiFileText,
   FiPlayCircle,
   FiChevronLeft,
   FiChevronRight,
@@ -13,11 +15,14 @@ import {
 
 export type NavItem =
   | "dashboard"
+  | "notifications"
   | "workflows"
+  | "documents"
   | "runs"
   | "employees"
   | "audit"
   | "integrations"
+  | "whitelist"
   | "settings";
 
 interface SidebarProps {
@@ -53,10 +58,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }[] = [
     { id: "dashboard", label: "Dashboard", icon: FiHome },
     { id: "workflows", label: "Workflows", icon: FiGitBranch },
+    { id: "documents", label: "Documents", icon: FiFileText },
     { id: "runs", label: "Runs", icon: FiPlayCircle },
     { id: "employees", label: "Employees", icon: FiUsers, permission: "users:manage" },
     { id: "audit", label: "Audit Trail", icon: FiActivity },
     { id: "integrations", label: "Integrations", icon: FiGrid },
+    { id: "whitelist", label: "Whitelist", icon: FiShield },
   ];
   const primaryNav = allNav.filter(
     (item) => !item.permission || !can || can(item.permission),
@@ -69,12 +76,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <aside
+      id="case-navigation"
+      aria-label="Primary navigation"
       className={`h-full bg-surface border-r border-subtle flex flex-col justify-between shrink-0 transition-[width,translate] duration-200 select-none overflow-hidden fixed md:static inset-y-0 left-0 z-40 ${
         mobileOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full"
       } md:translate-x-0 ${collapsed ? "w-56 md:w-16" : "w-56"}`}
     >
       {/* Top Section: Nav Links */}
-      <div className="p-3 space-y-1 overflow-hidden">
+      <nav className="p-3 space-y-1 overflow-y-auto">
         {primaryNav.map((item) => {
           const Icon = item.icon;
           const isActive = currentTab === item.id;
@@ -85,7 +94,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               onClick={() => handleSelect(item.id)}
               title={collapsed ? item.label : undefined}
-              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium border transition-colors ${
+              className={`w-full min-h-11 flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium border transition-colors ${
                 isActive
                   ? "bg-accent-primary/10 text-accent-primary border-accent-primary/20"
                   : "border-transparent text-muted hover:text-secondary hover:bg-surface-sunken/60"
@@ -108,7 +117,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           );
         })}
-      </div>
+      </nav>
 
       {/* Bottom Section: Settings & Collapse Toggle */}
       <div className="p-3 border-t border-subtle space-y-1 shrink-0 overflow-hidden">
@@ -116,7 +125,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           type="button"
           onClick={() => handleSelect("settings")}
           title={collapsed ? "Settings" : undefined}
-          className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium border transition-colors ${
+          className={`w-full min-h-11 flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium border transition-colors ${
             currentTab === "settings"
               ? "bg-accent-primary/10 text-accent-primary border-accent-primary/20"
               : "border-transparent text-muted hover:text-secondary hover:bg-surface-sunken/60"
@@ -144,7 +153,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             onClick={onCloseMobile}
             title="Close menu"
-            className="md:hidden w-full flex items-center gap-3 px-3 py-2 text-xs text-faint hover:text-secondary hover:bg-surface-sunken/40 rounded-lg transition-colors border border-transparent"
+            className="md:hidden w-full min-h-11 flex items-center gap-3 px-3 py-2 text-xs text-faint hover:text-secondary hover:bg-surface-sunken/40 rounded-lg transition-colors border border-transparent"
           >
             <div className="w-4 h-4 flex items-center justify-center shrink-0">
               <FiChevronLeft className="w-4 h-4" />

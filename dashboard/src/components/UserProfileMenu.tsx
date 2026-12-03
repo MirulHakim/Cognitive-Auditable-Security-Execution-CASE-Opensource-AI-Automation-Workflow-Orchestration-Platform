@@ -82,7 +82,9 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
       <button
         type="button"
         onClick={() => setIsOpen(!isOpen)}
-        className="flex items-center gap-2 p-1 rounded-full hover:ring-2 hover:ring-accent-primary/40 transition-all focus:outline-none"
+        aria-haspopup="menu"
+        aria-expanded={isOpen}
+        className="flex min-h-11 min-w-11 items-center justify-center gap-2 p-1 rounded-full hover:ring-2 hover:ring-accent-primary/40 transition-all focus:outline-none"
         aria-label="User profile menu"
       >
         <div className="w-8 h-8 rounded-full bg-surface-hover border border-strong flex items-center justify-center text-xs font-semibold text-secondary hover:border-accent-primary transition-colors">
@@ -92,7 +94,7 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
 
       {/* Floating Profile Popover Card */}
       {isOpen && (
-        <div className="absolute right-0 mt-2 w-72 bg-surface border border-subtle rounded-2xl shadow-2xl z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+        <div className="absolute right-0 mt-2 w-72 max-w-[calc(100vw-1rem)] bg-surface border border-subtle rounded-2xl shadow-2xl z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
           {/* User Details Header */}
           <div className="p-4 bg-surface-sunken/50 border-b border-subtle flex items-center gap-3">
             <div className="w-11 h-11 rounded-full bg-accent-primary/10 border border-accent-primary/30 flex items-center justify-center text-sm font-bold text-accent-primary shrink-0">
@@ -119,7 +121,7 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
                 setIsOpen(false);
                 onNavigateToSettings();
               }}
-              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-secondary hover:text-primary hover:bg-surface-hover/70 transition-colors"
+              className="w-full min-h-11 flex items-center gap-2.5 px-3 py-2 rounded-lg text-secondary hover:text-primary hover:bg-surface-hover/70 transition-colors"
             >
               <FiSettings className="w-4 h-4 text-muted" />
               <span>Account Settings</span>
@@ -132,7 +134,7 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
                   setIsOpen(false);
                   onNavigateToIntegrations();
                 }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-secondary hover:text-primary hover:bg-surface-hover/70 transition-colors"
+                className="w-full min-h-11 flex items-center gap-2.5 px-3 py-2 rounded-lg text-secondary hover:text-primary hover:bg-surface-hover/70 transition-colors"
               >
                 <FiLock className="w-4 h-4 text-accent-primary" />
                 <span>My Secrets & Tokens</span>
@@ -148,7 +150,7 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
                 setIsOpen(false);
                 onLogout();
               }}
-              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-danger hover:text-danger hover:bg-danger-fill-hover/10 transition-colors font-medium"
+              className="w-full min-h-11 flex items-center gap-2.5 px-3 py-2 rounded-lg text-danger hover:text-danger hover:bg-danger-fill-hover/10 transition-colors font-medium"
             >
               <FiLogOut className="w-4 h-4" />
               <span>Sign Out of Session</span>

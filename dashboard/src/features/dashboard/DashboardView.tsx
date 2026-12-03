@@ -5,6 +5,8 @@ import EmployeeList, { type Employee } from "../employees/components/EmployeeLis
 import { useWorkflowData } from "../workflows/useWorkflowData";
 import { usePresence } from "../../hooks/usePresence";
 import { initials, uiRole } from "../../lib/format";
+import { useSectionTour } from "../../components/tour/useTour";
+import { DASHBOARD_TOUR, TOUR_SECTIONS } from "../../components/tour/tourSteps";
 import {
   FiPlayCircle,
   FiCheckCircle,
@@ -29,6 +31,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const data = useWorkflowData();
   const { templates, instances, members, rows } = data;
   const presence = usePresence();
+  useSectionTour(TOUR_SECTIONS.dashboard, DASHBOARD_TOUR);
 
   const metrics = useMemo(() => {
     const startOfToday = new Date();
@@ -78,7 +81,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   };
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="p-4 sm:p-6 lg:p-8 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold text-primary">Dashboard Overview</h1>
@@ -89,7 +92,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <button
           type="button"
           onClick={onNavigateToRuns}
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast font-semibold text-xs transition-colors shadow-sm shadow-accent-primary/40"
+          className="inline-flex min-h-11 w-full items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast font-semibold text-xs transition-colors shadow-sm shadow-accent-primary/40 sm:w-auto"
         >
           <FiPlayCircle className="w-4 h-4" />
           Open runs
@@ -107,10 +110,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div
+        data-tour="dashboard-metrics"
+        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
+      >
         <MetricCard label="Active workflows" value={metrics.activeWorkflows} icon={FiZap} />
         <MetricCard label="Runs started today" value={metrics.runsToday} icon={FiPlayCircle} />
         <MetricCard
+          tourId="dashboard-approvals"
           label="Awaiting approval"
           value={metrics.paused}
           change={metrics.paused > 0 ? "Needs a decision" : undefined}

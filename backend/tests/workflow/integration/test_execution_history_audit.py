@@ -173,7 +173,7 @@ async def _audit_rows(db, execution_id: str) -> list[dict]:
 
 async def _approved(stack, user, name: str, steps: list[WorkflowStep]) -> dict:
     created = await stack.template_service.create(name, steps, user)
-    return await stack.template_service.approve(created["templateId"], user, "Reviewed.")
+    return await stack.template_service.activate(created["templateId"], user)
 
 
 def _steps(document_format: str = "HTML") -> list[WorkflowStep]:
@@ -348,7 +348,7 @@ async def test_the_history_records_the_template_version_that_executed(
 ) -> None:
     v1 = await _approved(stack, user, "Versioned history case", _steps())
     v2 = await stack.template_service.create_version(v1["templateId"], approver)
-    v2 = await stack.template_service.approve(v2["templateId"], approver, "Version two.")
+    v2 = await stack.template_service.activate(v2["templateId"], approver)
 
     started = await stack.instance_service.start(
         template_id=v2["templateId"], case_input={"complainant": "A"}, user=user
@@ -582,11 +582,19 @@ async def test_a_request_is_traceable_from_its_draft_to_its_simulated_delivery(
 
         # Delivery is recorded as simulated, never as a real send.
         delivered_row = by_action[A.JOB_DELIVERED.value][0]
-        assert delivered_row["details"] == {
-            "channel": "GMAIL",
-            "delivered": False,
-            "mode": "simulated",
-        }
+        details = delivered_row["details"]
+        assert details["channel"] == "GMAIL"
+        assert details["delivered"] is False
+        assert details["mode"] == "simulated"
+        # develop records the delivery plan (mode, attachment count, hashes),
+        # still without the address or the attachment itself.
+        assert details["destination_mode"] in {"MANUAL", "AI"}
+        assert isinstance(details["attachment_count"], int)
+        assert len(details["attachment_ids"]) == details["attachment_count"]
+        for attachment_id in details["attachment_ids"]:
+            assert HASH.fullmatch(attachment_id)
+        for key in ("identifier_hash", "recipient_hash"):
+            assert HASH.fullmatch(details[key])
 
         # The provenance record covers every event of the request, once.
         provenance = by_action[A.PROVENANCE_RECORDED.value][0]

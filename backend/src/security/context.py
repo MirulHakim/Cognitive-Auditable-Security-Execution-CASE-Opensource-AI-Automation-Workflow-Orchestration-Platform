@@ -16,6 +16,7 @@ from .services import (
     VaultService,
 )
 from .store import SecurityStore
+from .workspace import WorkspaceSettingsService, WorkspaceStore
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,6 +28,7 @@ class SecurityContext:
     invitations: InvitationService
     presence: PresenceService
     vault: VaultService
+    workspace: WorkspaceSettingsService
 
 
 def build_security_context(database: Database, audit: AuditLogger) -> SecurityContext:
@@ -41,6 +43,7 @@ def build_security_context(database: Database, audit: AuditLogger) -> SecurityCo
         invitations=InvitationService(settings, store, Mailer(settings), audit),
         presence=PresenceService(store),
         vault=VaultService(settings, store, audit),
+        workspace=WorkspaceSettingsService(settings, WorkspaceStore(database)),
     )
 
 

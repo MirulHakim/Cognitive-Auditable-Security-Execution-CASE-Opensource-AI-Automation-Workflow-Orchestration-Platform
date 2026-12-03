@@ -42,6 +42,11 @@ export interface Member {
   email: string;
   role: Role;
   revokedAt: string | null;
+  /**
+   * Section keys whose first-time walkthrough this account already finished or
+   * skipped. Stored per operator, so it survives browsers and restarts.
+   */
+  completedTutorials?: string[];
   /** Added by the gateway's merged directory response. */
   status?: MemberStatus;
   isPending?: boolean;
@@ -81,6 +86,44 @@ export interface InviteMemberResult {
 export interface Me {
   operator: Member;
   permissions: string[];
+}
+
+/** `GET /api/setup/status` — booleans and labels only, never a secret. */
+export interface SetupStatus {
+  setupCompleted: boolean;
+  /** Valid UUID used by the audit module; the name is the human label. */
+  workspaceId: string;
+  workspaceName: string;
+  ollamaBaseUrl: string;
+  ollamaModel: string;
+  ollamaHasToken: boolean;
+  smtpConfigured: boolean;
+  smtpUserMasked: string | null;
+}
+
+/** `POST /api/setup/test-ollama` — `/api/tags` succeeded. */
+export interface OllamaTestResult {
+  ok: true;
+  models: string[];
+}
+
+export interface SetupCompleteInput {
+  workspaceName: string;
+  ollamaBaseUrl: string;
+  ollamaModel: string;
+  ollamaApiKey?: string;
+  smtpUser?: string;
+  smtpAppPassword?: string;
+  skipSmtp?: boolean;
+}
+
+export interface WorkspaceSettingsInput {
+  workspaceName?: string;
+  ollamaBaseUrl?: string;
+  ollamaModel?: string;
+  ollamaApiKey?: string;
+  smtpUser?: string;
+  smtpAppPassword?: string;
 }
 
 /** Persisted per account; null means the member never chose a theme. */
@@ -256,12 +299,93 @@ export interface StepRun {
   finishedAt: string;
 }
 
+/* ---------------- documents library ---------------- */
+
+export type DocumentFormat = "DOCX" | "XLSX" | "PDF" | "JSON";
+export type DocumentScope = "WORKSPACE" | "PERSONAL";
+
+export interface DocumentPlaceholder {
+  key: string;
+  label: string;
+  type: string;
+  hint: string;
+}
+
+export interface DocumentLoop {
+  name: string;
+  item: string;
+  fields: DocumentPlaceholder[];
+}
+
+export interface DocumentTemplate {
+  id: string;
+  kind: "template";
+  name: string;
+  description: string | null;
+  scope: DocumentScope;
+  format: DocumentFormat;
+  sizeBytes: number;
+  originalFilename: string | null;
+  placeholders: DocumentPlaceholder[];
+  loops: DocumentLoop[];
+  placeholderCount: number;
+  hasLayoutBlueprint: boolean;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+export interface GeneratedDocument {
+  id: string;
+  kind: "generated";
+  name: string;
+  scope: DocumentScope;
+  format: DocumentFormat;
+  mimeType: string;
+  sizeBytes: number;
+  templateId: string | null;
+  templateName: string | null;
+  workflowInstanceId: string | null;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+export interface DocumentsResponse {
+  workspaceTemplates: DocumentTemplate[];
+  personalTemplates: DocumentTemplate[];
+  workspaceGenerated: GeneratedDocument[];
+  personalGenerated: GeneratedDocument[];
+  canManageWorkspace: boolean;
+}
+
+/** A document uploaded while configuring a terminal Gmail/Telegram send. */
+export interface WorkflowAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  bytes: number;
+}
+
+/** Gate 2: where each terminal step will send once the reviewer approves. */
+export interface DeliveryPreview {
+  channel: "GMAIL" | "TELEGRAM";
+  mode: "manual" | "ai";
+  resolved: boolean;
+  recipient?: string;
+  subject?: string;
+  bodyPreview?: string;
+  attachments?: string[];
+  workflowDeliverables?: string[];
+  error?: string;
+}
+
 export interface PendingApproval {
   kind: "approval";
   instanceId: string;
   stepNumber: number;
   totalSteps: number;
   step: WorkflowStep;
+  /** Only on Gate 2: one row per terminal send in this workflow. */
+  deliveries?: DeliveryPreview[];
 }
 
 /** A run paused at an intake step: it needs a readable PDF/JPG to continue. */
@@ -316,6 +440,46 @@ export interface AuditVerification {
   brokenAt: number | null;
   checkedAt: string;
   headHash: string;
+}
+
+/* ---------------- layered ingress whitelist ---------------- */
+
+export type WhitelistScope = "WORKSPACE" | "PERSONAL";
+export type WhitelistChannel = "GMAIL" | "TELEGRAM";
+export type WhitelistMatchType = "EXACT" | "DOMAIN";
+
+export interface WhitelistEntry {
+  id: string;
+  scope: WhitelistScope;
+  channel: WhitelistChannel;
+  matchType: WhitelistMatchType;
+  /** Normalised email, @domain or Telegram id/handle. */
+  identifier: string;
+  label: string | null;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface WhitelistListResult {
+  workspaceEntries: WhitelistEntry[];
+  personalEntries: WhitelistEntry[];
+  /** True only for ADMINs; the server re-checks every mutation. */
+  canManageWorkspace: boolean;
+}
+
+export interface WhitelistEntryInput {
+  scope: WhitelistScope;
+  channel: WhitelistChannel;
+  matchType: WhitelistMatchType;
+  identifier: string;
+  label?: string;
+}
+
+export interface IngressTestResult {
+  allowed: boolean;
+  matchedScope: WhitelistScope | null;
+  matchedEntryId: string | null;
+  reasonCode: string;
 }
 
 export interface ApiErrorDetails {

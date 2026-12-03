@@ -6,6 +6,7 @@ import {
   pendingMemberFromInvitation,
   uiRole,
 } from "../../../lib/format";
+import { Select } from "../../../components/Select";
 import { type Employee, type UserRole } from "./EmployeeList";
 
 interface InviteEmployeeModalProps {
@@ -110,17 +111,17 @@ export const InviteEmployeeModal: React.FC<InviteEmployeeModalProps> = ({
             <label className="block text-secondary font-medium mb-1">
               Role Allocation
             </label>
-            <div className="relative">
-              <FiShield className="absolute left-3 top-1/2 -translate-y-1/2 text-faint w-3.5 h-3.5 pointer-events-none" />
-              <select
-                value={role}
-                onChange={(e) => setRole(e.target.value as UserRole)}
-                className="w-full bg-background border border-subtle rounded-lg pl-9 pr-3 py-2 text-primary focus:outline-none focus:border-accent-primary/50"
-              >
-                <option value="staff">Staff (Standard execution)</option>
-                <option value="auditor">Auditor (View logs & telemetry)</option>
-              </select>
-            </div>
+            <Select
+              value={role}
+              onChange={(next) => setRole(next as UserRole)}
+              ariaLabel="Role Allocation"
+              className="w-full"
+              icon={<FiShield className="h-3.5 w-3.5" />}
+              options={[
+                { value: "staff", label: "Staff (Standard execution)" },
+                { value: "auditor", label: "Auditor (View logs & telemetry)" },
+              ]}
+            />
           </div>
 
           <p className="text-[11px] text-faint leading-relaxed">

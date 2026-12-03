@@ -33,8 +33,9 @@ A = AuditAction
 
 
 async def _approved(stack, user, steps, name: str):
+    # develop approves a manual template on save; activating makes it runnable.
     created = await stack.template_service.create(name, steps, user)
-    return await stack.template_service.approve(created["templateId"], user, "Reviewed.")
+    return await stack.template_service.activate(created["templateId"], user)
 
 
 def _delivery_steps() -> list[WorkflowStep]:
@@ -149,10 +150,14 @@ class _UnreachableVault:
 
 
 @pytest.mark.anyio
-async def test_a_failing_delivery_boundary_records_the_attempt_as_not_delivered(
+async def test_a_failing_delivery_boundary_fails_the_run_without_sending(
     stack, db, checkpointer, user, audit_actions
 ) -> None:
-    """The credential lookup behind delivery fails: nothing may be sent."""
+    """The credential lookup behind delivery fails: nothing may be sent.
+
+    develop fails the run with the delivery code instead of completing it, so a
+    missing credential can never look like a simulated success.
+    """
     engine = WorkflowEngine(
         checkpointer=checkpointer, llm=stack.llm, vault=_UnreachableVault()
     )
@@ -168,9 +173,7 @@ async def test_a_failing_delivery_boundary_records_the_attempt_as_not_delivered(
     created = await stack.template_service.create(
         "Delivery boundary case", _delivery_steps(), user
     )
-    template = await stack.template_service.approve(
-        created["templateId"], user, "Reviewed."
-    )
+    template = await stack.template_service.activate(created["templateId"], user)
 
     started = await service.start(
         template_id=template["templateId"],
@@ -183,19 +186,21 @@ async def test_a_failing_delivery_boundary_records_the_attempt_as_not_delivered(
         instance_id, approved=True, comments="Send it.", user=user
     )
 
-    assert detail["instance"]["status"] == "COMPLETED"
-    delivery = next(run for run in detail["stepRuns"] if run["stepId"] == "send-1")
-    # The only external dependency of delivery failed. The step reports that
-    # nothing was sent and keeps the explicit 'simulated' label.
-    assert delivery["result"]["delivered"] is False
-    assert delivery["result"]["mode"] == "simulated"
-    assert delivery["result"]["credentialLoaded"] is False
+    # develop fails the run when the credential store cannot be reached, so a
+    # missing credential can never look like a simulated success.
+    instance = detail["instance"]
+    assert instance["status"] == "FAILED"
+    assert instance["finalStatus"] == "FAILED"
+    assert instance["failureCode"] == "INTEGRATION_NOT_CONNECTED"
 
-    details = await _delivery_audit(db, instance_id)
-    assert len(details) == 1
-    assert details[0]["delivered"] is False
-    assert details[0]["mode"] == "simulated"
+    delivery = next(run for run in detail["stepRuns"] if run["stepId"] == "send-1")
+    assert delivery["status"] == "FAILED"
+    assert delivery["result"] == {"reason": "INTEGRATION_NOT_CONNECTED"}
+
+    # No JOB_DELIVERED row exists: nothing may claim a send.
+    assert await _delivery_audit(db, instance_id) == []
 
     actions = await audit_actions(instance_id)
-    assert actions.count(A.JOB_DELIVERED.value) == 1
-    assert actions.count(A.EXECUTION_FAILED.value) == 0
+    assert actions.count(A.JOB_DELIVERED.value) == 0
+    assert actions.count(A.EXECUTION_FAILED.value) == 1
+    assert actions.count(A.EXECUTION_CLOSED.value) == 1

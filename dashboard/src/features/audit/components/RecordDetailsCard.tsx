@@ -62,49 +62,49 @@ export const RecordDetailsCard: React.FC<RecordDetailsCardProps> = ({
 
       {/* Structured Key-Value Fields */}
       <div className="space-y-2 text-xs font-mono">
-        <div className="flex items-center justify-between py-1">
+        <div className="flex items-center justify-between gap-3 py-1">
           <span className="text-muted">Event ID</span>
-          <span className="text-secondary font-semibold">{record.id}</span>
+          <span className="min-w-0 break-all text-right text-secondary font-semibold">{record.id}</span>
         </div>
 
-        <div className="flex items-center justify-between py-1">
+        <div className="flex items-center justify-between gap-3 py-1">
           <span className="text-muted">Timestamp</span>
-          <span className="text-secondary">{record.timestamp}</span>
+          <span className="min-w-0 break-all text-right text-secondary">{record.timestamp}</span>
         </div>
 
-        <div className="flex items-center justify-between py-1">
+        <div className="flex items-center justify-between gap-3 py-1">
           <span className="text-muted">Actor</span>
-          <div className="flex items-center gap-1.5">
-            <span className="text-primary font-sans font-medium">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="min-w-0 break-words text-right text-primary font-sans font-medium">
               {record.actor}
             </span>
             {getRoleBadge(record.role)}
           </div>
         </div>
 
-        <div className="flex items-center justify-between py-1">
+        <div className="flex items-center justify-between gap-3 py-1">
           <span className="text-muted">Workspace</span>
-          <span className="text-secondary">{record.workspace}</span>
+          <span className="min-w-0 break-all text-right text-secondary">{record.workspace}</span>
         </div>
 
-        <div className="flex items-center justify-between py-1">
+        <div className="flex items-center justify-between gap-3 py-1">
           <span className="text-muted">Action</span>
-          <span className="text-accent-primary font-semibold">{record.action}</span>
+          <span className="min-w-0 break-all text-right text-accent-primary font-semibold">{record.action}</span>
         </div>
 
-        <div className="flex items-center justify-between py-1">
+        <div className="flex items-center justify-between gap-3 py-1">
           <span className="text-muted">Target</span>
-          <span className="text-secondary font-sans">{record.target}</span>
+          <span className="min-w-0 break-all text-right text-secondary font-sans">{record.target}</span>
         </div>
 
-        <div className="flex items-center justify-between py-1">
+        <div className="flex items-center justify-between gap-3 py-1">
           <span className="text-muted">Source</span>
           <span className="px-2 py-0.5 rounded bg-surface-hover border border-strong text-secondary text-[11px] font-sans">
             {record.source}
           </span>
         </div>
 
-        <div className="flex items-center justify-between py-1">
+        <div className="flex items-center justify-between gap-3 py-1">
           <span className="text-muted">Outcome</span>
           <span className="inline-flex items-center gap-1.5 text-success font-sans font-medium text-[11px]">
             <span className="w-1.5 h-1.5 rounded-full bg-success" />

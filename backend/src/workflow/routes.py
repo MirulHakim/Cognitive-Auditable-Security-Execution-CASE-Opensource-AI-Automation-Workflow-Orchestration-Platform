@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..security.deps import require_permission
+from ..audit.catalogue import AuditAction
+from ..audit.port import AuditLogger
+from ..security.deps import get_audit, require_permission
 from ..security.models import CurrentUser
+from ..security.whitelist import log_pending_mapping
+from .attachments import MAX_ATTACHMENT_BYTES, AttachmentError, save_attachment
 from .context import WorkflowContext, get_workflow_context
 from .errors import WorkflowError
 from .schemas import (
@@ -23,6 +28,8 @@ from .schemas import (
 )
 
 router = APIRouter(prefix="/api", tags=["workflow"])
+
+logger = logging.getLogger(__name__)
 
 READ_TEMPLATES = "template:read"
 WRITE_TEMPLATES = "template:create"
@@ -106,6 +113,62 @@ async def node_health(
 ):
     health = await context.llm.health()
     return _no_store(JSONResponse({"model": context.llm.model_name, **health}))
+
+
+@router.post("/attachments", status_code=201)
+async def upload_attachment(
+    _user: CurrentUser = Depends(require_permission(EDIT_TEMPLATES)),
+    audit: AuditLogger = Depends(get_audit),
+    file: UploadFile = File(...),
+):
+    """Store a document that a terminal Gmail/Telegram node will send."""
+    data = await file.read(MAX_ATTACHMENT_BYTES + 1)
+    if len(data) > MAX_ATTACHMENT_BYTES:
+        raise WorkflowError(
+            413, "ATTACHMENT_TOO_LARGE", "Each attachment must be 10 MB or smaller."
+        )
+    try:
+        attachment = save_attachment(filename=file.filename or "document", data=data)
+    except AttachmentError as exc:
+        raise WorkflowError(exc.status_code, exc.code, exc.message) from None
+    details = {
+        "attachment_id": attachment["id"],
+        "mime_type": attachment["mimeType"],
+        "size_bytes": attachment["bytes"],
+    }
+    try:
+        action = AuditAction("ATTACHMENT_UPLOADED")
+    except ValueError:
+        # TODO(audit-catalogue): persists automatically once the Audit owner
+        # adds ATTACHMENT_UPLOADED; until then keep the structured log only.
+        log_pending_mapping(
+            "ATTACHMENT_UPLOADED",
+            actor=_user.user_id,
+            role=_user.audit_role,
+            source="WEB_APP",
+            target=f"attachment:{attachment['id']}",
+            workspace_id=str(_user.workspace_id),
+            correlation_id=attachment["id"],
+            details=details,
+        )
+    else:
+        try:
+            await audit.log_event(
+                workspace_id=str(_user.workspace_id),
+                actor=_user.user_id,
+                role=_user.audit_role,
+                action=action.value,
+                target=f"attachment:{attachment['id']}",
+                source="WEB_APP",
+                outcome="SUCCESS",
+                details=details,
+                execution_id=None,
+            )
+        except Exception:
+            # The file is already stored; an audit write failure is reported,
+            # not turned into a misleading upload failure.
+            logger.warning("attachment audit write failed")
+    return _payload({"attachment": attachment}, status=201)
 
 
 # ---------------------------------------------------------------------------

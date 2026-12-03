@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from "react";
 import Notification, { type NotificationItem } from "./Notification.tsx";
 import { FiBell, FiSearch, FiChevronRight, FiPlay, FiMenu } from "react-icons/fi";
 import UserProfileMenu, { type UserProfile } from "./UserProfileMenu";
+import PageGuideButton from "./tour/PageGuideButton";
 
 interface HeaderProps {
   workflowName?: string;
@@ -18,6 +19,10 @@ interface HeaderProps {
   /** Real, server-derived notifications (pending approvals / reviews). */
   notifications?: NotificationItem[];
   onClearNotifications?: () => void;
+  /** Opens a notification's target screen. */
+  onOpenNotification?: (notification: NotificationItem) => void;
+  /** Opens the full notifications view. */
+  onViewAllNotifications?: () => void;
 }
 
 // UI-REGION: Top header — global search, notification bell, and profile
@@ -35,6 +40,8 @@ export const Header: React.FC<HeaderProps> = ({
   onMenuClick,
   notifications = [],
   onClearNotifications,
+  onOpenNotification,
+  onViewAllNotifications,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -64,23 +71,24 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   return (
-    <header className="w-full h-16 bg-surface border-b border-subtle text-secondary px-3 sm:px-6 flex items-center justify-between select-none">
+    <header className="w-full h-16 bg-surface border-b border-subtle text-secondary px-2.5 sm:px-6 flex items-center justify-between gap-2 select-none">
       {/* Left: Mobile menu, Branding & Conditional Workflow Context */}
-      <div className="flex items-center gap-3 min-w-0">
+      <div className="flex flex-1 items-center gap-2 sm:gap-3 min-w-0">
         {/* Mobile hamburger — toggles the slide-out sidebar drawer */}
         {onMenuClick && (
           <button
             type="button"
             onClick={onMenuClick}
             aria-label="Open navigation menu"
-            className="md:hidden p-2 -ml-1 rounded-lg text-muted hover:text-primary hover:bg-surface-hover transition-colors shrink-0"
+            aria-controls="case-navigation"
+            className="md:hidden inline-flex min-h-11 min-w-11 items-center justify-center -ml-1 rounded-lg text-muted hover:text-primary hover:bg-surface-hover transition-colors shrink-0"
           >
             <FiMenu className="w-5 h-5" />
           </button>
         )}
 
         {/* Brand / Logo */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <div className="h-8 w-8 rounded-lg bg-accent-primary flex items-center justify-center font-bold text-accent-contrast shadow-md shadow-accent-primary/40">
             C
           </div>
@@ -93,8 +101,8 @@ export const Header: React.FC<HeaderProps> = ({
         {isEditing && workflowName && (
           <>
             <FiChevronRight className="w-4 h-4 text-faint/50 hidden sm:block" />
-            <div className="flex items-center gap-2.5">
-              <span className="text-xs font-medium text-secondary">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="truncate text-xs font-medium text-secondary">
                 {workflowName}
               </span>
               <span
@@ -127,7 +135,7 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       {/* Right: Actions, Notifications & Profile */}
-      <div className="flex items-center gap-3">
+      <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
         {/* Editor Actions: only visible while editing */}
         {isEditing && (
           <>
@@ -152,12 +160,16 @@ export const Header: React.FC<HeaderProps> = ({
           </>
         )}
 
+        {/* Page guide: replays the current section's walkthrough on demand */}
+        <PageGuideButton />
+
         {/* Notifications */}
         <div className="relative" ref={dropdownRef}>
           <button
             type="button"
             onClick={() => setIsOpen((prev) => !prev)}
-            className={`relative p-2 text-muted hover:text-secondary hover:bg-surface-sunken rounded-lg transition-colors ${
+            aria-label="Notifications"
+            className={`relative inline-flex min-h-11 min-w-11 items-center justify-center text-muted hover:text-secondary hover:bg-surface-sunken rounded-lg transition-colors ${
               isOpen ? "bg-surface-sunken text-primary" : ""
             }`}
           >
@@ -172,6 +184,14 @@ export const Header: React.FC<HeaderProps> = ({
               notifications={notifications}
               onClose={() => setIsOpen(false)}
               onClearAll={() => onClearNotifications?.()}
+              onOpen={(notification) => {
+                setIsOpen(false);
+                onOpenNotification?.(notification);
+              }}
+              onViewAll={() => {
+                setIsOpen(false);
+                onViewAllNotifications?.();
+              }}
             />
           )}
         </div>

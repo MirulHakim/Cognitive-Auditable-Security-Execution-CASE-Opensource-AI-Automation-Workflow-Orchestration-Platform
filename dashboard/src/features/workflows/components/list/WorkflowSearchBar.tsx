@@ -40,14 +40,14 @@ export const WorkflowSearchBar: React.FC<WorkflowSearchBarProps> = ({
         />
       </div>
 
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0">
+      <div className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain pb-1 md:pb-0">
         <FiFilter className="w-3.5 h-3.5 text-faint ml-1 mr-1 shrink-0" />
         {CATEGORIES.map((category) => (
           <button
             key={category.value}
             type="button"
             onClick={() => onSelectCategory(category.value)}
-            className={`capitalize px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+            className={`capitalize min-h-11 sm:min-h-8 px-3 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
               selectedCategory === category.value
                 ? "bg-accent-primary/10 text-accent-primary border border-accent-primary/30"
                 : "text-muted hover:text-secondary border border-transparent hover:border-subtle"

@@ -116,7 +116,7 @@ async def test_an_active_approved_template_is_matched_and_run(
     stack = custom_stack(_ModelLlm())
     name = "Quarantine permit beekeeping hives"
     created = await stack.template_service.create(name, _steps(), user)
-    template = await stack.template_service.approve(created["templateId"], user, "Reviewed.")
+    template = await stack.template_service.activate(created["templateId"], user)
     stack.llm.chosen = template["templateId"]
     run_id = str(uuid4())
 
@@ -161,7 +161,7 @@ async def test_an_inactive_template_is_never_selected_even_when_the_model_names_
     stack = custom_stack(_ModelLlm())
     name = "Zebra beekeeping licence renewal"
     created = await stack.template_service.create(name, _steps(), user)
-    approved = await stack.template_service.approve(created["templateId"], user, "Reviewed.")
+    approved = await stack.template_service.activate(created["templateId"], user)
     deactivated = await stack.template_service.deactivate(approved["templateId"], user)
 
     assert deactivated["reviewStatus"] == "APPROVED"
@@ -191,7 +191,7 @@ async def test_the_token_score_still_matches_when_the_model_is_unreachable(
     stack = custom_stack(_OfflineLlm())
     name = "Hive relocation permit for a rooftop garden"
     created = await stack.template_service.create(name, _steps(), user)
-    template = await stack.template_service.approve(created["templateId"], user, "Reviewed.")
+    template = await stack.template_service.activate(created["templateId"], user)
     run_id = str(uuid4())
 
     result = await _run(stack, user, name, run_id=run_id)

@@ -194,6 +194,18 @@ _TABLE_LABELS = {
 
 _CHANNEL_LABELS = {"email": "Email", "telegram": "Telegram"}
 
+_RECIPIENT_MODE_OPTIONS = ["manual", "ai"]
+_RECIPIENT_MODE_LABELS = {
+    "manual": "I choose the recipient",
+    "ai": "The AI chooses (from its JSON answer)",
+}
+
+_SENDER_SCOPE_OPTIONS = ["ANY_WHITELISTED", "SPECIFIC_WHITELISTED"]
+_SENDER_SCOPE_LABELS = {
+    "ANY_WHITELISTED": "Anyone in Whitelist",
+    "SPECIFIC_WHITELISTED": "Specific Person in Whitelist",
+}
+
 NODE_CATALOGUE: list[NodeDefinition] = [
     # ---------------------------------------------------------------- triggers
     NodeDefinition(
@@ -239,14 +251,25 @@ NODE_CATALOGUE: list[NodeDefinition] = [
         title="Email arrives",
         badge="EMAIL",
         description="Starts when an email arrives in the inbox.",
-        defaults={"inbox": "inbound@workspace.local", "subjectFilter": ""},
+        defaults={
+            "senderScope": "ANY_WHITELISTED",
+            "whitelistEntryId": "",
+        },
         fields=[
-            _f("inbox", "Inbox address", default="inbound@workspace.local"),
             _f(
-                "subjectFilter",
-                "Only if subject has",
-                placeholder="pothole",
-                help="Leave empty to accept every email.",
+                "senderScope",
+                "Allowed senders",
+                "select",
+                options=_SENDER_SCOPE_OPTIONS,
+                option_labels=_SENDER_SCOPE_LABELS,
+                default="ANY_WHITELISTED",
+                help="Everyone still has to pass the workspace or personal whitelist.",
+            ),
+            _f(
+                "whitelistEntryId",
+                "Specific whitelisted sender",
+                placeholder="Whitelist entry id",
+                help="Pick a contact on the Whitelist page, then paste its id.",
             ),
         ],
     ),
@@ -256,10 +279,26 @@ NODE_CATALOGUE: list[NodeDefinition] = [
         title="Telegram message",
         badge="BOT",
         description="Starts when someone messages the bot.",
-        defaults={"command": "/start", "chatId": ""},
+        defaults={
+            "senderScope": "ANY_WHITELISTED",
+            "whitelistEntryId": "",
+        },
         fields=[
-            _f("command", "Word to watch for", default="/start", help="The message that starts it."),
-            _f("chatId", "Chat to watch", placeholder="-100123456", help="Leave empty to watch every chat."),
+            _f(
+                "senderScope",
+                "Allowed senders",
+                "select",
+                options=_SENDER_SCOPE_OPTIONS,
+                option_labels=_SENDER_SCOPE_LABELS,
+                default="ANY_WHITELISTED",
+                help="Everyone still has to pass the workspace or personal whitelist.",
+            ),
+            _f(
+                "whitelistEntryId",
+                "Specific whitelisted sender",
+                placeholder="Whitelist entry id",
+                help="Pick a contact on the Whitelist page, then paste its id.",
+            ),
         ],
     ),
     # ------------------------------------------------------------ manual steps
@@ -419,20 +458,53 @@ NODE_CATALOGUE: list[NodeDefinition] = [
     NodeDefinition(
         type="document",
         category="tools",
-        title="Document",
+        title="Document Generator",
         badge="DOC",
-        description="Fills a document with the case and AI text.",
+        description="Fills a template with structured AI data and attaches the result.",
         defaults={
-            "templateFormat": "HTML",
+            "templateId": "CUSTOM_FORMAT",
+            "outputFormat": "DOCX",
+            "outputScope": "PERSONAL",
+            "filenamePattern": "Document_{{name}}",
+            "instructions": "",
             "title": "AI Generated Report",
-            "includeCaseInput": True,
-            "includeAIOutput": True,
         },
         fields=[
-            _f("templateFormat", "File type", "select", options=["HTML", "PDF", "DOCX"], default="HTML"),
-            _f("title", "Document title", default="AI Generated Report"),
-            _f("includeCaseInput", "Add case details", "checkbox", default=True),
-            _f("includeAIOutput", "Add AI answer", "checkbox", default=True),
+            _f(
+                "templateId",
+                "Template",
+                default="CUSTOM_FORMAT",
+                help="Pick an uploaded Workspace or Personal template, or CUSTOM_FORMAT.",
+            ),
+            _f(
+                "outputFormat",
+                "File type",
+                "select",
+                options=["DOCX", "XLSX", "PDF", "JSON"],
+                default="DOCX",
+            ),
+            _f(
+                "outputScope",
+                "Where the file is saved",
+                "select",
+                options=["PERSONAL", "WORKSPACE"],
+                option_labels={"PERSONAL": "Personal", "WORKSPACE": "Workspace (admin)"},
+                default="PERSONAL",
+            ),
+            _f(
+                "filenamePattern",
+                "File name",
+                default="Document_{{name}}",
+                placeholder="Invoice_{{customer_name}}",
+                help="Placeholders are filled from the same data as the template.",
+            ),
+            _f(
+                "instructions",
+                "AI mapping guidance",
+                "textarea",
+                placeholder="Use the invoice number and line items from the email.",
+            ),
+            _f("title", "Legacy document title", default="AI Generated Report"),
         ],
     ),
     NodeDefinition(
@@ -506,8 +578,27 @@ NODE_CATALOGUE: list[NodeDefinition] = [
         badge="END",
         is_terminal=True,
         description="Sends the result by email.",
-        defaults={"emailRecipient": "", "subject": "", "body": ""},
+        defaults={
+            "recipientMode": "manual",
+            "emailRecipient": "",
+            "subject": "",
+            "body": "",
+            "attachments": [],
+            "attachGenerated": True,
+        },
         fields=[
+            _f(
+                "recipientMode",
+                "Who picks the destination",
+                "select",
+                options=_RECIPIENT_MODE_OPTIONS,
+                option_labels=_RECIPIENT_MODE_LABELS,
+                default="manual",
+                help=(
+                    "Manual: fill in the address below. AI: the last AI step ends with "
+                    '{"to", "subject", "body"} and this step uses it.'
+                ),
+            ),
             _f("emailRecipient", "To", placeholder="name@workspace.local"),
             _f("subject", "Subject", placeholder="Case outcome"),
             _f("body", "Message", "textarea"),
@@ -520,8 +611,26 @@ NODE_CATALOGUE: list[NodeDefinition] = [
         badge="END",
         is_terminal=True,
         description="Sends the result on Telegram.",
-        defaults={"telegramChatId": "", "telegramMessage": ""},
+        defaults={
+            "recipientMode": "manual",
+            "telegramChatId": "",
+            "telegramMessage": "",
+            "attachments": [],
+            "attachGenerated": True,
+        },
         fields=[
+            _f(
+                "recipientMode",
+                "Who picks the destination",
+                "select",
+                options=_RECIPIENT_MODE_OPTIONS,
+                option_labels=_RECIPIENT_MODE_LABELS,
+                default="manual",
+                help=(
+                    "Manual: fill in the chat id below. AI: the last AI step ends with "
+                    '{"chat_id", "text"} and this step uses it.'
+                ),
+            ),
             _f("telegramChatId", "Chat", placeholder="-100123456"),
             _f("telegramMessage", "Message", "textarea"),
         ],

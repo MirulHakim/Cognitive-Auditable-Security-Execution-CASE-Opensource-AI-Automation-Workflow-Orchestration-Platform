@@ -19,9 +19,57 @@ from ..ai_intent.file_reader import FileReadError, read_upload
 from ..ai_intent.llm import LlmClient, LlmUnavailable
 from ..standardization.utils import sha256_hex
 from .config import get_workflow_settings
-from .documents import DocumentError, generate_document
+from .document_engine import DocumentError
+from .document_service import DocumentService
+from .documents import DocumentError as LegacyDocumentError
+from .documents import generate_document as generate_legacy_document
 
 QueryRunner = Callable[[str, str, str, int], Awaitable[list[dict[str, Any]]]]
+
+
+def _automatic_delivery_contract(state: dict[str, Any], current_step: dict[str, Any]) -> str:
+    """Prompt the last AI node to provide the selected automatic send fields."""
+    steps = state.get("steps") or []
+    try:
+        current_index = int(state.get("cursor") or 0)
+    except (TypeError, ValueError):
+        return ""
+    terminal_indexes = [
+        index
+        for index, step in enumerate(steps)
+        if step.get("type") in {"gmail", "telegram"}
+        and str((step.get("config") or {}).get("recipientMode") or "manual").lower() == "ai"
+    ]
+    if not terminal_indexes:
+        return ""
+
+    automatic_channels = {str(steps[index].get("type")) for index in terminal_indexes}
+    ai_indexes = [
+        index
+        for index in range(min(terminal_indexes))
+        if steps[index].get("type") in {"llm_agent", "agent_react"}
+    ]
+    if (
+        not ai_indexes
+        or ai_indexes[-1] != current_index
+        or current_step.get("type") not in {"llm_agent", "agent_react"}
+    ):
+        return ""
+
+    fields = []
+    if "gmail" in automatic_channels:
+        fields.extend(['"to": "email address", "subject": "subject", "body": "message text for the recipient"'])
+    if "telegram" in automatic_channels:
+        fields.extend(['"chat_id": "Telegram chat id", "text": "message text for that chat"'])
+    return (
+        "\n\nAutomatic delivery handoff: this is the last AI step before an automatic send. "
+        "Return one JSON object containing the relevant fields below, with no Markdown fences:\n"
+        "{" + ", ".join(fields) + "}\n"
+        "Use only recipient addresses or chat ids explicitly supported by the case data or prior steps; "
+        "never guess or invent a destination. If no destination is present, leave its value empty. "
+        "Put the approved deliverable/message text in body/text and include a concise subject for Gmail. "
+        "The workflow's generated Document-step files will be attached automatically after the reviewer approves."
+    )
 
 _CONDITION = re.compile(
     r"^\s*([A-Za-z_][A-Za-z0-9_.]*)\s*(!=|==|>=|<=|>|<)\s*(.*?)\s*$"
@@ -60,6 +108,30 @@ def _input_text(state: dict[str, Any]) -> str:
     return payload[:20_000]
 
 
+def _analysis_text(text: str) -> str:
+    """Use an automatic-send JSON answer's prose, not its envelope, in documents.
+
+    The final AI step may answer with the delivery JSON. A Document step after
+    it should still receive readable analysis (the body/text it wrote), never
+    the machine-readable wrapper.
+    """
+    stripped = (text or "").strip()
+    start = stripped.find("{")
+    if start < 0:
+        return stripped
+    try:
+        payload = json.loads(stripped[start:])
+    except ValueError:
+        return stripped
+    if not isinstance(payload, dict):
+        return stripped
+    keys = {str(key).strip().lower() for key in payload}
+    if not keys & {"to", "chat_id", "text", "body", "subject"}:
+        return stripped
+    body = payload.get("body") or payload.get("text")
+    return str(body).strip() if body else stripped[:start].strip()
+
+
 def _condition(expression: str, case_input: dict[str, Any]) -> bool:
     match = _CONDITION.match(expression or "")
     if not match:
@@ -92,6 +164,7 @@ async def execute_step(
     *,
     llm: LlmClient,
     query_runner: QueryRunner | None = None,
+    document_service: DocumentService | None = None,
 ) -> dict[str, Any]:
     step_type = step["type"]
     config = _config(step)
@@ -134,7 +207,8 @@ async def execute_step(
             raise StepFailure("LLM_INSTRUCTION_MISSING", "This AI step needs an instruction.")
         try:
             text = await llm.generate_text(
-                f"Instruction: {instruction}\n\nCase data:\n{_input_text(state)}\n\nAnswer:",
+                f"Instruction: {instruction}\n\nCase data:\n{_input_text(state)}"
+                f"{_automatic_delivery_contract(state, step)}\n\nAnswer:",
                 temperature=float(config.get("temperature") or 0.2),
             )
             return _event(
@@ -155,6 +229,69 @@ async def execute_step(
             )
 
     if step_type == "document":
+        template_id = str(config.get("templateId") or "").strip()
+        if template_id and template_id != "CUSTOM_FORMAT":
+            if document_service is None:
+                raise StepFailure(
+                    "DOCUMENT_SERVICE_UNAVAILABLE",
+                    "The document library is not available for this step.",
+                )
+            try:
+                document = await document_service.generate_for_workflow(
+                    template_id=template_id,
+                    state=state,
+                    output_scope=str(config.get("outputScope") or "PERSONAL"),
+                    filename_pattern=str(
+                        config.get("filenamePattern")
+                        or step.get("name")
+                        or "document"
+                    ),
+                    instructions=str(config.get("instructions") or "") or None,
+                )
+            except DocumentError as exc:
+                raise StepFailure(exc.code, exc.message) from None
+            return _event(
+                step,
+                "COMPLETED",
+                {
+                    **document,
+                    "document_id": document["id"],
+                    "template_id": template_id,
+                    "size_bytes": document["sizeBytes"],
+                },
+            )
+
+        if template_id == "CUSTOM_FORMAT":
+            if document_service is None:
+                raise StepFailure(
+                    "DOCUMENT_SERVICE_UNAVAILABLE",
+                    "The document library is not available for this step.",
+                )
+            try:
+                document = await document_service.generate_custom_for_workflow(
+                    state=state,
+                    output_format=str(config.get("outputFormat") or "DOCX"),
+                    output_scope=str(config.get("outputScope") or "PERSONAL"),
+                    filename_pattern=str(
+                        config.get("filenamePattern")
+                        or step.get("name")
+                        or "document"
+                    ),
+                    instructions=str(config.get("instructions") or "") or None,
+                )
+            except DocumentError as exc:
+                raise StepFailure(exc.code, exc.message) from None
+            return _event(
+                step,
+                "COMPLETED",
+                {
+                    **document,
+                    "document_id": document["id"],
+                    "template_id": None,
+                    "size_bytes": document["sizeBytes"],
+                },
+            )
+
         title = str(config.get("title") or step.get("name") or "Case document")
         ai_output = next(
             (
@@ -165,6 +302,7 @@ async def execute_step(
             ),
             None,
         )
+        ai_output = _analysis_text(ai_output) if ai_output else None
         generated = await generate_body(
             title=title,
             case_input=case_input,
@@ -173,14 +311,16 @@ async def execute_step(
             ai_output=ai_output,
         )
         try:
-            document = await generate_document(
+            document = await generate_legacy_document(
                 instance_id=state["instanceId"],
                 step_id=step["id"],
                 title=title,
                 body=generated["body"],
                 template_format=str(config.get("templateFormat") or "PDF"),
             )
-        except DocumentError as exc:
+        except (DocumentError, LegacyDocumentError) as exc:
+            # document_engine and the legacy builder each define DocumentError;
+            # both must reach the run as their own failure code.
             raise StepFailure(exc.code, exc.message) from None
         result = document.as_result()
         result.update({"usedAi": generated["usedAi"], "model": generated["model"]})

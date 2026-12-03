@@ -3,6 +3,8 @@ import { FiShield, FiLock, FiAlertCircle, FiRefreshCw } from "react-icons/fi";
 import TelegramIntegrationCard from "./components/TelegramIntegrationCard";
 import GmailIntegrationCard from "./components/GmailIntegrationCard";
 import ConfirmModal from "../../components/ConfirmModal";
+import { useSectionTour } from "../../components/tour/useTour";
+import { INTEGRATIONS_TOUR, TOUR_SECTIONS } from "../../components/tour/tourSteps";
 import {
   connectVaultSecret,
   disconnectVaultSecret,
@@ -25,6 +27,7 @@ const EMPTY_STATUS: VaultStatus = {
  * No secret is written to localStorage or kept in React state after submit.
  */
 export const IntegrationsView: React.FC = () => {
+  useSectionTour(TOUR_SECTIONS.integrations, INTEGRATIONS_TOUR);
   const [status, setStatus] = useState<VaultStatus | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -103,11 +106,11 @@ export const IntegrationsView: React.FC = () => {
   };
 
   return (
-    <div className="p-6 space-y-6 max-w-7xl mx-auto text-primary">
+    <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto w-full text-primary">
       {/* View Header */}
       <div>
-        <div className="flex items-center gap-2">
-          <h1 className="text-xl font-bold text-primary tracking-tight">
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-lg font-bold text-primary tracking-tight sm:text-xl">
             Personal Integrations &amp; Secrets
           </h1>
           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-medium bg-accent-primary/10 text-accent-primary border border-accent-primary/20">
@@ -191,7 +194,7 @@ export const IntegrationsView: React.FC = () => {
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5" data-tour="integrations-vault">
           <TelegramIntegrationCard
             connected={status?.telegram.connected ?? false}
             label={status?.telegram.label ?? null}

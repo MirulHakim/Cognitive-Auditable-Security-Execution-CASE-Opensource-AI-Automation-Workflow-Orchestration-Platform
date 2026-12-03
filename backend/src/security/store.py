@@ -18,7 +18,10 @@ from psycopg.types.json import Jsonb
 
 from ..storage.database import Database
 
-OPERATOR_COLUMNS = "operator_id, display_name, role, email, contact_number, created_at, revoked_at"
+OPERATOR_COLUMNS = (
+    "operator_id, display_name, role, email, contact_number, created_at, revoked_at, "
+    "completed_tutorials"
+)
 INVITATION_COLUMNS = (
     "invitation_id, email, role, invited_by, workspace_id, token_hash, created_at, "
     "expires_at, consumed_at, accepted_operator_id, revoked_at"
@@ -32,6 +35,24 @@ def _utcnow() -> datetime:
 def display_name_from_email(email: str) -> str:
     local = (email or "").split("@", 1)[0].replace(".", " ").replace("_", " ").strip()
     return " ".join(part.capitalize() for part in local.split()) or "CASE member"
+
+
+def bootstrap_allows_root_admin(
+    *, active_admins: int, initial_admin_email: str, email: str
+) -> bool:
+    """Zero-SQL first-admin rule.
+
+    While the workspace has no active admin, the first verified Google sign-in
+    becomes the root admin. If ``INITIAL_ADMIN_EMAIL`` is configured, only that
+    address may claim the role; everyone else falls through to the normal
+    invitation-only path.
+    """
+    if active_admins > 0:
+        return False
+    expected = (initial_admin_email or "").strip().lower()
+    if not expected:
+        return True
+    return expected == (email or "").strip().lower()
 
 
 async def _fetchone(conn: AsyncConnection, sql: str, params: Any = None) -> dict[str, Any] | None:
@@ -53,6 +74,11 @@ def public_operator(row: dict[str, Any]) -> dict[str, Any]:
         "email": row["email"],
         "role": row["role"],
         "revokedAt": row["revoked_at"].isoformat() if row.get("revoked_at") else None,
+        # Section keys whose first-time walkthrough this account has already
+        # finished or skipped. Used by the dashboard to stop re-opening it.
+        "completedTutorials": [
+            key for key in (row.get("completed_tutorials") or []) if isinstance(key, str)
+        ],
     }
 
 
@@ -140,6 +166,29 @@ class SecurityStore:
             )
         assert row is not None
         return dict(row)
+
+    async def complete_tutorial(self, operator_id: str, section: str) -> list[str] | None:
+        """Append `section` once and return the account's full completed list.
+
+        The append happens in a single UPDATE, so concurrent requests from two
+        tabs cannot lose each other's key, and `?` skips a duplicate instead of
+        reordering the array. Returns None when the account no longer exists.
+        """
+        async with self._db.connection() as conn:
+            row = await _fetchone(
+                conn,
+                "UPDATE operators "
+                "   SET completed_tutorials = CASE "
+                "         WHEN completed_tutorials ? %s THEN completed_tutorials "
+                "         ELSE completed_tutorials || to_jsonb(%s::text) "
+                "       END "
+                " WHERE operator_id = %s "
+                "RETURNING completed_tutorials",
+                (section, section, operator_id),
+            )
+        if row is None:
+            return None
+        return [key for key in (row.get("completed_tutorials") or []) if isinstance(key, str)]
 
     async def set_role(self, operator_id: str, role: str) -> dict[str, Any] | None:
         async with self._db.connection() as conn:
@@ -229,26 +278,72 @@ class SecurityStore:
         return dict(row) if row else None
 
     async def bootstrap_root_admin(
-        self, *, google_sub: str, email: str, display_name: str, workspace_id: str
+        self,
+        *,
+        google_sub: str,
+        email: str,
+        display_name: str,
+        workspace_id: str,
+        initial_admin_email: str = "",
     ) -> dict[str, Any] | None:
-        """Create the first admin atomically. Returns None when members exist."""
+        """Create or promote the first admin atomically.
+
+        Returns None when an active admin already exists, when the configured
+        allow-list does not match, or when the Google identity is already bound
+        to a different operator. A concurrent first sign-in is serialised by the
+        transaction advisory lock, so exactly one admin can be created.
+        """
         async with self._db.transaction() as tx:
             await tx.execute("SELECT pg_advisory_xact_lock(hashtext('case:root_admin'))")
-            count = await _fetchone(tx, "SELECT count(*) AS n FROM operators")
-            if count and int(count["n"]) > 0:
-                return None
-            now = _utcnow()
-            operator = await _fetchone(
+            admins = await _fetchone(
                 tx,
-                "INSERT INTO operators (operator_id, display_name, role, email, created_at) "
-                f"VALUES (%s, %s, 'admin', %s, %s) RETURNING {OPERATOR_COLUMNS}",
-                (str(uuid4()), display_name or display_name_from_email(email), email, now),
+                "SELECT count(*) AS n FROM operators "
+                " WHERE role = 'admin' AND revoked_at IS NULL",
             )
+            if not bootstrap_allows_root_admin(
+                active_admins=int(admins["n"]) if admins else 0,
+                initial_admin_email=initial_admin_email,
+                email=email,
+            ):
+                return None
+
+            # Never let a first sign-in steal an identity bound to another row.
+            linked = await _fetchone(
+                tx, "SELECT operator_id FROM auth_accounts WHERE google_sub = %s", (google_sub,)
+            )
+            now = _utcnow()
+            existing = await _fetchone(
+                tx,
+                f"SELECT {OPERATOR_COLUMNS} FROM operators "
+                " WHERE lower(email) = lower(%s) FOR UPDATE",
+                (email,),
+            )
+            if existing is not None:
+                if existing.get("revoked_at") is not None:
+                    return None
+                if linked is not None and str(linked["operator_id"]) != str(existing["operator_id"]):
+                    return None
+                operator = await _fetchone(
+                    tx,
+                    "UPDATE operators SET role = 'admin', display_name = %s "
+                    f" WHERE operator_id = %s RETURNING {OPERATOR_COLUMNS}",
+                    (display_name or existing["display_name"], existing["operator_id"]),
+                )
+            else:
+                operator = await _fetchone(
+                    tx,
+                    "INSERT INTO operators (operator_id, display_name, role, email, created_at) "
+                    f"VALUES (%s, %s, 'admin', %s, %s) RETURNING {OPERATOR_COLUMNS}",
+                    (str(uuid4()), display_name or display_name_from_email(email), email, now),
+                )
             assert operator is not None
             await tx.execute(
                 "INSERT INTO auth_accounts (account_id, operator_id, google_sub, email, email_verified, "
                 "                            created_at, last_login_at, last_seen_at, is_online) "
-                "VALUES (%s, %s, %s, %s, TRUE, %s, %s, %s, TRUE)",
+                "VALUES (%s, %s, %s, %s, TRUE, %s, %s, %s, TRUE) "
+                "ON CONFLICT (operator_id) DO UPDATE SET google_sub = EXCLUDED.google_sub, "
+                "    email = EXCLUDED.email, last_login_at = EXCLUDED.last_login_at, "
+                "    last_seen_at = EXCLUDED.last_seen_at, is_online = TRUE",
                 (str(uuid4()), operator["operator_id"], google_sub, email, now, now, now),
             )
             return dict(operator)
@@ -632,6 +727,7 @@ __all__ = [
     "public_invitation",
     "invitation_status",
     "display_name_from_email",
+    "bootstrap_allows_root_admin",
     "OPERATOR_COLUMNS",
     "INVITATION_COLUMNS",
 ]

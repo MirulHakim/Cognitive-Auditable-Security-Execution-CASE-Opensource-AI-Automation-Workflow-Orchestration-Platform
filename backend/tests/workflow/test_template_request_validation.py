@@ -30,7 +30,8 @@ def test_a_valid_create_request_is_accepted() -> None:
     assert [step.type for step in request.steps] == ["review", "document", "gmail"]
     # The document node's catalogue default is overlaid with what was sent.
     assert request.steps[1].effective_config()["title"] == "Letter"
-    assert request.steps[1].effective_config()["templateFormat"] == "HTML"
+    # develop's document node now describes its output with outputFormat.
+    assert request.steps[1].effective_config()["outputFormat"] == "DOCX"
 
 
 @pytest.mark.parametrize(

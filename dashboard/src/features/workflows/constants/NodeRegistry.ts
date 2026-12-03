@@ -1,4 +1,5 @@
 import React from "react";
+import type { WorkflowAttachment } from "../../../api/types";
 import {
   FiGlobe,
   FiClock,
@@ -84,11 +85,32 @@ export interface ConnectorConfig {
   /** Document Reader: mock files granted by the operator. */
   grantedFiles?: string[];
   /* Plain-English fields edited in the Node Settings panel. */
+  /** "manual": the operator names the destination. "ai": the last AI step does. */
+  recipientMode?: "manual" | "ai";
   emailRecipient?: string;
   subject?: string;
   body?: string;
   telegramChatId?: string;
   telegramMessage?: string;
+  /** Documents uploaded while configuring this send. */
+  attachments?: WorkflowAttachment[];
+  /** Attach documents produced by a Document Generator node in this same workflow. */
+  attachGenerated?: boolean;
+}
+
+export interface DocumentGeneratorConfig {
+  /**
+   * An uploaded template id, or CUSTOM_FORMAT to build a new document without
+   * one. An empty value only survives on workflows saved before the library
+   * existed and still runs the old generated-body path.
+   */
+  templateId?: string;
+  templateName?: string;
+  outputFormat?: "DOCX" | "XLSX" | "PDF" | "JSON";
+  outputScope?: "PERSONAL" | "WORKSPACE";
+  filenamePattern?: string;
+  instructions?: string;
+  title?: string;
 }
 
 // TODO[BACKEND]: This is the static client-side node catalog (types,
@@ -133,7 +155,8 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     icon: FiMail,
     color: "text-warning bg-warning/10 border-warning/20",
     defaultConfig: {
-      inbox: "inbound@app.axiomflow.io",
+      senderScope: "ANY_WHITELISTED",
+      whitelistEntryId: "",
     },
   },
   {
@@ -146,7 +169,8 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     icon: FiSend,
     color: "text-warning bg-warning/10 border-warning/20",
     defaultConfig: {
-      command: "/start, /alert, text",
+      senderScope: "ANY_WHITELISTED",
+      whitelistEntryId: "",
     },
   },
 
@@ -203,17 +227,22 @@ export const NODE_REGISTRY: NodeDefinition[] = [
   {
     type: "document-generator",
     category: "tools",
-    title: "Document",
+    title: "Document Generator",
     description:
-      "Fills a template with the case data and saves a copy.",
+      "Fills an uploaded template or builds a structured document from case data.",
     icon: FiFileText,
     color: "text-info bg-info/10 border-info/20",
     badge: "DOC",
     order: 80,
     defaultConfig: {
-      templateFormat: "PDF",
+      templateId: "CUSTOM_FORMAT",
+      templateName: "",
+      outputFormat: "DOCX",
+      outputScope: "PERSONAL",
+      filenamePattern: "Document_{{name}}",
+      instructions: "",
       title: "AI Generated Report",
-    },
+    } satisfies Partial<DocumentGeneratorConfig>,
   },
 
   // Connectors
@@ -264,9 +293,12 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     defaultConfig: {
       service: "gmail",
       operation: "Send Email",
+      recipientMode: "manual",
       emailRecipient: "",
       subject: "",
       body: "",
+      attachments: [],
+      attachGenerated: true,
       mapping: [],
     } satisfies Partial<ConnectorConfig>,
   },
@@ -283,8 +315,11 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     defaultConfig: {
       service: "telegram",
       operation: "Send Message",
+      recipientMode: "manual",
       telegramChatId: "",
       telegramMessage: "",
+      attachments: [],
+      attachGenerated: true,
       mapping: [],
     } satisfies Partial<ConnectorConfig>,
   },

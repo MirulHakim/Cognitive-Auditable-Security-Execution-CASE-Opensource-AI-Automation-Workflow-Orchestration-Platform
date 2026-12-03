@@ -1,4 +1,10 @@
-import React, { useState, useRef, useEffect, useCallback } from "react";
+import React, {
+  useState,
+  useRef,
+  useEffect,
+  useLayoutEffect,
+  useCallback,
+} from "react";
 import {
   FiArrowLeft,
   FiSave,
@@ -12,6 +18,7 @@ import {
   FiTrash2,
   FiAlertCircle,
   FiCheckCircle,
+  FiHelpCircle,
 } from "react-icons/fi";
 import { NODE_REGISTRY, type NodeDefinition } from "./constants/NodeRegistry";
 import TriggerNode, {
@@ -25,6 +32,8 @@ import DocumentNode from "./components/editor/nodes/DocumentNode";
 import ManualStepNode from "./components/editor/nodes/ManualStepNode";
 import NodeCatalogModal from "./components/editor/NodeCatalog";
 import NodeSettingsModal from "./components/editor/NodeSettingsModal";
+import { useSectionTour } from "../../components/tour/useTour";
+import { TOUR_SECTIONS, WORKFLOW_BUILDER_TOUR } from "../../components/tour/tourSteps";
 import {
   ApiError,
   createTemplate,
@@ -56,6 +65,8 @@ export interface CanvasEdge {
 interface WorkflowEditorProps {
   workflowId?: string | null;
   onBack: () => void;
+  /** Called once a brand-new workflow is saved, so the URL can carry its id. */
+  onTemplateIdChange?: (templateId: string) => void;
   /** Kept for App compatibility; the graph editor opens runs from the list. */
   onOpenRun?: (instanceId: string) => void;
 }
@@ -143,42 +154,136 @@ function fallbackPosition(index: number): { x: number; y: number } {
   };
 }
 
-function sourcePortFor(uiType: string): string | null {
-  if (uiType === "connector-gmail" || uiType === "connector-telegram") {
-    return null;
-  }
-  if (uiType.startsWith("logic-")) return "output-0";
-  if (uiType === "approval-human") return "output-approved";
-  if (
-    uiType === "document-generator" ||
-    uiType === "db_query" ||
-    uiType.startsWith("connector-")
-  ) {
-    return "tool";
-  }
-  return "output";
+// Ports on the top/bottom edges of a card. Wires between them run vertically
+// and need a vertical curve rather than a left-to-right one.
+const VERTICAL_PORTS = new Set(["data", "gen", "tool"]);
+
+// Canvas types whose top-centre `tool` port pairs with an AI agent's bottom
+// `data`/`gen` ports. `connector-docs` feeds the agent; the other two consume
+// its output, so a wire between them always runs in that semantic direction.
+const AI_TOOL_NODE_TYPES = new Set([
+  "document-generator",
+  "connector-docs",
+  "connector-http",
+]);
+const AI_DATA_TOOL_TYPES = new Set(["connector-docs"]);
+
+function toolWireColor(nodeType: string): string {
+  return AI_DATA_TOOL_TYPES.has(nodeType)
+    ? "var(--success)"
+    : "var(--info)";
 }
 
-function targetPortFor(uiType: string): string {
-  if (
-    uiType === "document-generator" ||
-    uiType === "db_query" ||
-    uiType === "connector-http" ||
-    uiType === "connector-docs"
-  ) {
-    return "tool";
-  }
-  return "input";
+interface EdgeEnds {
+  fromNodeId: string;
+  fromPort: string;
+  toNodeId: string;
+  toPort: string;
 }
 
-/** Execution order follows the wires, not the order nodes were dropped. */
+/**
+ * A bi-directional tool port can be dragged from either end. Store the wire in
+ * its semantic direction instead of the drag direction: data tools run before
+ * the AI step, generator/API tools run after it. Without this, the same
+ * connection means two different execution orders depending on which end the
+ * cursor started from.
+ */
+function normaliseToolEdge(
+  typeOf: (nodeId: string) => string,
+  edge: EdgeEnds,
+): EdgeEnds & { color?: string } {
+  const fromType = typeOf(edge.fromNodeId);
+  const toType = typeOf(edge.toNodeId);
+  const fromIsAi = fromType.startsWith("agent-");
+  const toIsAi = toType.startsWith("agent-");
+  const fromIsTool = AI_TOOL_NODE_TYPES.has(fromType);
+  const toIsTool = AI_TOOL_NODE_TYPES.has(toType);
+  const isToolPort = (port: string) => port === "tool";
+  const isAiToolPort = (port: string) => port === "data" || port === "gen";
+
+  if (
+    fromIsAi &&
+    toIsTool &&
+    isAiToolPort(edge.fromPort) &&
+    isToolPort(edge.toPort)
+  ) {
+    if (AI_DATA_TOOL_TYPES.has(toType)) {
+      return {
+        fromNodeId: edge.toNodeId,
+        fromPort: "tool",
+        toNodeId: edge.fromNodeId,
+        toPort: "data",
+        color: toolWireColor(toType),
+      };
+    }
+    return {
+      fromNodeId: edge.fromNodeId,
+      fromPort: "gen",
+      toNodeId: edge.toNodeId,
+      toPort: "tool",
+      color: toolWireColor(toType),
+    };
+  }
+
+  if (
+    fromIsTool &&
+    toIsAi &&
+    isToolPort(edge.fromPort) &&
+    isAiToolPort(edge.toPort)
+  ) {
+    if (AI_DATA_TOOL_TYPES.has(fromType)) {
+      return {
+        fromNodeId: edge.fromNodeId,
+        fromPort: "tool",
+        toNodeId: edge.toNodeId,
+        toPort: "data",
+        color: toolWireColor(fromType),
+      };
+    }
+    return {
+      fromNodeId: edge.toNodeId,
+      fromPort: "gen",
+      toNodeId: edge.fromNodeId,
+      toPort: "tool",
+      color: toolWireColor(fromType),
+    };
+  }
+
+  return { ...edge };
+}
+
+function edgeCurvePath(
+  start: { x: number; y: number },
+  end: { x: number; y: number },
+  vertical: boolean,
+): string {
+  if (vertical && Math.abs(end.y - start.y) >= 24) {
+    const direction = end.y >= start.y ? 1 : -1;
+    const offset = Math.max(40, Math.abs(end.y - start.y) * 0.5);
+    return `M ${start.x} ${start.y} C ${start.x} ${start.y + direction * offset}, ${end.x} ${end.y - direction * offset}, ${end.x} ${end.y}`;
+  }
+
+  const direction = end.x >= start.x ? 1 : -1;
+  const offset = Math.max(40, Math.abs(end.x - start.x) * 0.5);
+  return `M ${start.x} ${start.y} C ${start.x + direction * offset} ${start.y}, ${end.x - direction * offset} ${end.y}, ${end.x} ${end.y}`;
+}
+
+/**
+ * Execution order follows the wires. Kahn's algorithm (not a DFS preorder) is
+ * required because a tool node can be a second parent of the AI step: emitting
+ * the AI branch first would place a terminal Gmail step before that tool.
+ */
 function orderedNodes(
   nodes: CanvasNodeData[],
   edges: CanvasEdge[],
 ): CanvasNodeData[] {
+  // With no wires, keep the order the nodes were loaded or created in. The
+  // execution order must not be invented from canvas placement.
+  if (edges.length === 0) return [...nodes];
+
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const outgoing = new Map<string, string[]>();
-  const incoming = new Set<string>();
+  const indegree = new Map(nodes.map((node) => [node.id, 0]));
   for (const edge of edges) {
     if (!byId.has(edge.fromNodeId) || !byId.has(edge.toNodeId)) continue;
     if (edge.fromNodeId === edge.toNodeId) continue;
@@ -186,28 +291,45 @@ function orderedNodes(
       ...(outgoing.get(edge.fromNodeId) ?? []),
       edge.toNodeId,
     ]);
-    incoming.add(edge.toNodeId);
+    indegree.set(edge.toNodeId, (indegree.get(edge.toNodeId) ?? 0) + 1);
   }
 
+  // Independent roots (a starter plus a data tool feeding the AI step) have no
+  // ordering between them, so emit starters first: the backend requires the
+  // opening step to be a starter regardless of where the card sits.
+  const isStarter = (node: CanvasNodeData) => node.type.startsWith("trigger-");
   const byPosition = (a: CanvasNodeData, b: CanvasNodeData) =>
-    a.position.x - b.position.x || a.position.y - b.position.y;
-  const roots = nodes.filter((node) => !incoming.has(node.id)).sort(byPosition);
+    Number(isStarter(b)) - Number(isStarter(a)) ||
+    a.position.x - b.position.x ||
+    a.position.y - b.position.y;
+  const ready = nodes
+    .filter((node) => (indegree.get(node.id) ?? 0) === 0)
+    .sort(byPosition);
   const visited = new Set<string>();
   const ordered: CanvasNodeData[] = [];
 
-  const visit = (node: CanvasNodeData) => {
-    if (visited.has(node.id)) return;
+  while (ready.length > 0) {
+    const node = ready.shift()!;
+    if (visited.has(node.id)) continue;
     visited.add(node.id);
     ordered.push(node);
-    const next = (outgoing.get(node.id) ?? [])
-      .map((id) => byId.get(id))
-      .filter((item): item is CanvasNodeData => Boolean(item))
-      .sort(byPosition);
-    for (const child of next) visit(child);
-  };
 
-  for (const root of roots) visit(root);
-  for (const node of [...nodes].sort(byPosition)) visit(node);
+    for (const childId of outgoing.get(node.id) ?? []) {
+      const remaining = (indegree.get(childId) ?? 0) - 1;
+      indegree.set(childId, remaining);
+      if (remaining === 0) {
+        const child = byId.get(childId);
+        if (child && !visited.has(child.id)) ready.push(child);
+      }
+    }
+    ready.sort(byPosition);
+  }
+
+  // A cycle has no zero-indegree node left; keep those nodes visible and in a
+  // stable order. The business rules still refuse to save a cyclic graph.
+  for (const node of [...nodes].sort(byPosition)) {
+    if (!visited.has(node.id)) ordered.push(node);
+  }
   return ordered;
 }
 
@@ -241,6 +363,8 @@ function graphFromTemplate(template: Template): {
   });
 
   const nodeIds = new Set(nodes.map((node) => node.id));
+  const typeById = new Map(nodes.map((node) => [node.id, node.type]));
+  const typeOf = (nodeId: string) => typeById.get(nodeId) ?? "";
   const edges: CanvasEdge[] = [];
   const seen = new Set<string>();
   template.steps.forEach((step, index) => {
@@ -255,41 +379,29 @@ function graphFromTemplate(template: Template): {
       if (!nodeIds.has(fromNodeId) || !nodeIds.has(toNodeId)) continue;
       const fromPort = String(edge.fromPort ?? "output");
       const toPort = String(edge.toPort ?? "input");
-      const key = `${fromNodeId}|${fromPort}|${toNodeId}|${toPort}`;
+      // Stored wires may predate direction normalisation; rewrite them on load
+      // so a template dragged from either end executes in the same order.
+      const normalised = normaliseToolEdge(typeOf, {
+        fromNodeId,
+        fromPort,
+        toNodeId,
+        toPort,
+      });
+      const key = `${normalised.fromNodeId}|${normalised.fromPort}|${normalised.toNodeId}|${normalised.toPort}`;
       if (seen.has(key)) continue;
       seen.add(key);
       edges.push({
         id: `edge-${edges.length}-${index}-${Date.now()}`,
-        fromNodeId,
-        toNodeId,
-        fromPort,
-        toPort,
-        color: String(edge.color ?? "var(--accent-primary)"),
+        ...normalised,
+        color:
+          normalised.color ?? String(edge.color ?? "var(--accent-primary)"),
         timestamp: Number(edge.timestamp ?? edges.length + 1),
       });
     }
   });
 
-  // Older templates have no wire metadata. Show them as a chain in stored
-  // execution order instead of as disconnected cards.
-  if (edges.length === 0) {
-    for (let index = 0; index < nodes.length - 1; index += 1) {
-      const from = nodes[index]!;
-      const to = nodes[index + 1]!;
-      const fromPort = sourcePortFor(from.type);
-      if (!fromPort) continue;
-      edges.push({
-        id: `edge-chain-${index}`,
-        fromNodeId: from.id,
-        toNodeId: to.id,
-        fromPort,
-        toPort: targetPortFor(to.type),
-        color: "var(--accent-primary)",
-        timestamp: index + 1,
-      });
-    }
-  }
-
+  // Never fabricate wires. Older templates may predate wire metadata; they
+  // load as disconnected nodes in their stored order instead of a fake chain.
   return { nodes, edges };
 }
 
@@ -352,11 +464,16 @@ function stepsFromGraph(
 export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   workflowId,
   onBack,
+  onTemplateIdChange,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const trashRef = useRef<HTMLDivElement>(null);
   const nodeSeq = useRef(0);
+  const { replay: replayGuide } = useSectionTour(
+    TOUR_SECTIONS.workflowBuilder,
+    WORKFLOW_BUILDER_TOUR,
+  );
 
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
   const [nodes, setNodes] = useState<CanvasNodeData[]>([]);
@@ -444,18 +561,20 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
         name,
         steps: stepsFromGraph(nodes, edges),
       };
+      const created = !templateId;
       const result = templateId
         ? await updateTemplate(templateId, payload)
         : await createTemplate(payload);
       setTemplate(result);
       setTemplateId(result.templateId);
+      if (created) onTemplateIdChange?.(result.templateId);
       setWorkflowName(result.name);
       setRenameDraft(result.name);
       setDirty(false);
       setNotice(
         templateId
           ? "Saved. The template was revalidated."
-          : "Template created as a pending draft.",
+          : "Template created and approved — activate it when you're ready to run it.",
       );
       return result;
     } catch (caught) {
@@ -464,7 +583,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     } finally {
       setBusy(false);
     }
-  }, [workflowName, nodes, edges, templateId]);
+  }, [workflowName, nodes, edges, templateId, onTemplateIdChange]);
 
   const status = template?.reviewStatus;
   const saveLabel = busy ? "Saving…" : "Save";
@@ -511,6 +630,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   const [nodeSizes, setNodeSizes] = useState<
     Record<string, { width: number; height: number }>
   >({});
+  const edgeSvgRef = useRef<SVGSVGElement>(null);
 
   const handleUpdateNodeSize = useCallback(
     (id: string, width: number, height: number) => {
@@ -660,6 +780,9 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     handleStartConnection(nodeId, portId, start, color);
   };
 
+  const typeOfNode = (nodeId: string) =>
+    nodes.find((node) => node.id === nodeId)?.type ?? "";
+
   const handleConnectTarget = (
     targetNodeId: string,
     targetPort: string,
@@ -670,16 +793,26 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     const fromPort = activeWire.portType;
     const color = activeWire.color;
 
+    // Tool ports are bi-directional, so the drag direction says nothing about
+    // execution order. Normalise every tool wire to its semantic direction
+    // (data tools feed the AI step, generator/API tools follow it).
+    const edge = normaliseToolEdge(typeOfNode, {
+      fromNodeId,
+      fromPort,
+      toNodeId: targetNodeId,
+      toPort: targetPort,
+    });
+
     // Many-to-one: a target port may hold an ARRAY of incoming wires sharing
     // the same targetNodeId + targetPortId. Only an exact duplicate (same
     // source node AND port → same target port) is rejected.
     setEdges((prev) => {
       const duplicate = prev.some(
         (e) =>
-          e.fromNodeId === fromNodeId &&
-          e.fromPort === fromPort &&
-          e.toNodeId === targetNodeId &&
-          e.toPort === targetPort,
+          e.fromNodeId === edge.fromNodeId &&
+          e.fromPort === edge.fromPort &&
+          e.toNodeId === edge.toNodeId &&
+          e.toPort === edge.toPort,
       );
       if (duplicate) return prev;
 
@@ -688,11 +821,11 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
         ...prev,
         {
           id: `edge-${timestamp}`,
-          fromNodeId,
-          toNodeId: targetNodeId,
-          fromPort,
-          toPort: targetPort,
-          color,
+          fromNodeId: edge.fromNodeId,
+          toNodeId: edge.toNodeId,
+          fromPort: edge.fromPort,
+          toPort: edge.toPort,
+          color: edge.color ?? color,
           timestamp,
         },
       ];
@@ -729,6 +862,42 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   useEffect(() => {
     centerCanvas();
   }, [centerCanvas]);
+
+  // First paint with a loaded graph: frame the nodes instead of centering on
+  // empty space, which on a phone would leave every card off the right edge.
+  // Runs once, so it never fights the user's own panning afterwards.
+  const hasInitialFit = useRef(false);
+  useEffect(() => {
+    if (hasInitialFit.current || nodes.length === 0) return;
+    const el = canvasRef.current;
+    if (!el) return;
+    hasInitialFit.current = true;
+
+    const cardWidth = 280;
+    const cardHeight = 160;
+    const minX = Math.min(...nodes.map((n) => n.position.x));
+    const minY = Math.min(...nodes.map((n) => n.position.y));
+    const maxX = Math.max(...nodes.map((n) => n.position.x + cardWidth));
+    const maxY = Math.max(...nodes.map((n) => n.position.y + cardHeight));
+    const pad = 24;
+    const fitScale = Math.min(
+      1,
+      Math.max(
+        0.6,
+        Math.min(
+          (el.clientWidth - pad * 2) / Math.max(maxX - minX, 1),
+          (el.clientHeight - pad * 2) / Math.max(maxY - minY, 1),
+        ),
+      ),
+    );
+    const spanX = (maxX - minX) * fitScale;
+    const spanY = (maxY - minY) * fitScale;
+    setScale(fitScale);
+    setPosition({
+      x: Math.max(pad, (el.clientWidth - spanX) / 2) - minX * fitScale,
+      y: Math.max(pad, (el.clientHeight - spanY) / 2) - minY * fitScale,
+    });
+  }, [nodes]);
 
   useEffect(() => {
     const handleFullscreenChange = () => {
@@ -961,7 +1130,10 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
       ),
     );
     markDirty();
-  };  const getNodePortCoord = (nodeId: string, portId: string) => {
+  };
+
+  const getNodePortCoord = useCallback(
+    (nodeId: string, portId: string): { x: number; y: number } => {
     const n = nodes.find((item) => item.id === nodeId);
     if (!n) return { x: 0, y: 0 };
 
@@ -1053,7 +1225,37 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
       return { x: n.position.x, y: n.position.y + 30 };
     }
     return { x: n.position.x, y: n.position.y };
-  };
+    },
+    [nodes, nodeSizes, position, scale],
+  );
+
+  // Update SVG paths only after React has committed current node positions.
+  // Measuring ports during render reads the previous DOM layout; the stale
+  // wires then appear to snap into place on the next pan/zoom render. A layout
+  // effect synchronises the SVG before paint without an extra React render.
+  useLayoutEffect(() => {
+    const svg = edgeSvgRef.current;
+    if (!svg) return;
+
+    const edgesById = new Map(edges.map((edge) => [edge.id, edge]));
+    for (const group of svg.querySelectorAll<SVGGElement>("g[data-edge-id]")) {
+      const edge = edgesById.get(group.dataset.edgeId ?? "");
+      if (!edge) continue;
+
+      // Top/bottom ports on both ends (AI card ↔ tool card) need a curve that
+      // leaves and enters vertically; a left-to-right curve loops back on
+      // itself when both cards sit at the same height.
+      const vertical =
+        VERTICAL_PORTS.has(edge.fromPort) && VERTICAL_PORTS.has(edge.toPort);
+      const path = edgeCurvePath(
+        getNodePortCoord(edge.fromNodeId, edge.fromPort),
+        getNodePortCoord(edge.toNodeId, edge.toPort),
+        vertical,
+      );
+      group.querySelector('[data-edge-role="hit"]')?.setAttribute("d", path);
+      group.querySelector('[data-edge-role="visible"]')?.setAttribute("d", path);
+    }
+  }, [edges, getNodePortCoord]);
 
   const handleToggleFullscreen = async () => {
     if (!containerRef.current) return;
@@ -1075,12 +1277,13 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
       className="h-full w-full flex flex-col bg-background select-none overflow-hidden relative"
     >
       {/* Subheader */}
-      <div className="h-14 bg-surface border-b border-subtle px-4 flex items-center justify-between z-20 shrink-0">
-        <div className="flex items-center gap-3">
+      <div className="min-h-14 bg-surface border-b border-subtle px-2.5 py-2 sm:px-4 flex flex-wrap items-center justify-between gap-2 z-20 shrink-0">
+        <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
           <button
             type="button"
             onClick={onBack}
-            className="p-2 rounded-lg text-muted hover:text-primary hover:bg-surface-hover transition-colors"
+            aria-label="Back to workflows"
+            className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-muted hover:text-primary hover:bg-surface-hover transition-colors"
           >
             <FiArrowLeft className="w-4 h-4" />
           </button>
@@ -1104,7 +1307,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
                       setIsRenaming(false);
                     }
                   }}
-                  className="text-xs font-semibold text-primary bg-surface-hover border border-accent-primary/50 rounded px-1.5 py-0.5 focus:outline-none w-[200px] max-w-[45vw]"
+                  className="text-sm sm:text-xs font-semibold text-primary bg-surface-hover border border-accent-primary/50 rounded px-1.5 py-1 focus:outline-none w-[200px] max-w-[45vw]"
                 />
               ) : (
                 <button
@@ -1144,11 +1347,22 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={replayGuide}
+            aria-label="Open the page guide"
+            title="Page guide"
+            className="hidden sm:inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-muted hover:text-secondary hover:bg-surface-hover transition-colors"
+          >
+            <FiHelpCircle className="w-4 h-4" />
+          </button>
           <button
             type="button"
             onClick={() => setIsCatalogOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-strong bg-surface-hover/60 hover:bg-surface-hover text-xs font-medium text-secondary transition-colors"
+            aria-label="Add node"
+            data-tour="builder-add-node"
+            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg border border-strong bg-surface-hover/60 hover:bg-surface-hover text-xs font-medium text-secondary transition-colors"
           >
             <FiPlus className="w-3.5 h-3.5 text-accent-primary" />
             <span className="hidden sm:inline">Add Node</span>
@@ -1157,7 +1371,8 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
             type="button"
             onClick={() => void save()}
             disabled={busy || loading}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover disabled:opacity-60 disabled:cursor-not-allowed text-accent-contrast font-semibold text-xs transition-colors shadow-sm shadow-accent-primary/40"
+            aria-label={saveLabel}
+            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover disabled:opacity-60 disabled:cursor-not-allowed text-accent-contrast font-semibold text-xs transition-colors shadow-sm shadow-accent-primary/40"
           >
             {busy ? (
               <FiCheckCircle className="w-3.5 h-3.5" />
@@ -1229,70 +1444,48 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           className="absolute top-0 left-0 pointer-events-none"
         >
           {/* SVG Connector Layer - Locked at z-0 so lines pass BEHIND all cards */}
-          <svg className="absolute top-0 left-0 overflow-visible w-1 h-1 pointer-events-none z-0">
+          <svg
+            ref={edgeSvgRef}
+            className="absolute top-0 left-0 overflow-visible w-1 h-1 pointer-events-none z-0"
+          >
             {/* 1. Established Connections */}
-            {edges.map((edge) => {
-              const start = getNodePortCoord(edge.fromNodeId, edge.fromPort);
-              const end = getNodePortCoord(edge.toNodeId, edge.toPort);
+            {edges.map((edge) => (
+              <g
+                key={edge.id}
+                data-edge-id={edge.id}
+                className="group/wire pointer-events-auto"
+              >
+                {/* Invisible wider hit-area */}
+                <path
+                  data-edge-role="hit"
+                  d=""
+                  fill="none"
+                  stroke="transparent"
+                  strokeWidth="16"
+                  className="cursor-pointer"
+                />
 
-              const dx = Math.max(end.x - start.x, 30);
-              const curvature = 0.5;
-              const cp1x = start.x + dx * curvature;
-              const cp1y = start.y;
-              const cp2x = end.x - dx * curvature;
-              const cp2y = end.y;
-
-              return (
-                <g key={edge.id} className="group/wire pointer-events-auto">
-                  {/* Invisible wider hit-area */}
-                  <path
-                    d={`M ${start.x} ${start.y} C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${end.x} ${end.y}`}
-                    fill="none"
-                    stroke="transparent"
-                    strokeWidth="16"
-                    className="cursor-pointer"
-                  />
-
-                  {/* Visible Cable */}
-                  <path
-                    d={`M ${start.x} ${start.y} C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${end.x} ${end.y}`}
-                    fill="none"
-                    style={{ stroke: edge.color }}
-                    strokeWidth="2.5"
-                    className="opacity-90 group-hover/wire:opacity-100 group-hover/wire:brightness-125"
-                  />
-                </g>
-              );
-            })}
+                {/* Visible Cable */}
+                <path
+                  data-edge-role="visible"
+                  d=""
+                  fill="none"
+                  style={{ stroke: edge.color }}
+                  strokeWidth="2.5"
+                  className="opacity-90 group-hover/wire:opacity-100 group-hover/wire:brightness-125"
+                />
+              </g>
+            ))}
 
             {/* 2. Live Dragged Connection Line */}
             {activeWire && (
               <path
-                d={
-                  activeWire.portType === "data-source"
-                    ? `M ${activeWire.startX} ${activeWire.startY} C ${activeWire.startX} ${
-                        activeWire.startY +
-                        Math.abs(activeWire.currentY - activeWire.startY) *
-                          0.5 +
-                        40
-                      }, ${activeWire.currentX} ${
-                        activeWire.currentY -
-                        Math.abs(activeWire.currentY - activeWire.startY) *
-                          0.5 -
-                        40
-                      }, ${activeWire.currentX} ${activeWire.currentY}`
-                    : `M ${activeWire.startX} ${activeWire.startY} C ${
-                        activeWire.startX +
-                        Math.abs(activeWire.currentX - activeWire.startX) *
-                          0.5 +
-                        40
-                      } ${activeWire.startY}, ${
-                        activeWire.currentX -
-                        Math.abs(activeWire.currentX - activeWire.startX) *
-                          0.5 -
-                        40
-                      } ${activeWire.currentY}, ${activeWire.currentX} ${activeWire.currentY}`
-                }
+                d={edgeCurvePath(
+                  { x: activeWire.startX, y: activeWire.startY },
+                  { x: activeWire.currentX, y: activeWire.currentY },
+                  activeWire.portType === "data-source" ||
+                    VERTICAL_PORTS.has(activeWire.portType),
+                )}
                 fill="none"
                 style={{ stroke: activeWire.color }}
                 strokeWidth="2.5"
@@ -1304,7 +1497,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           {/* Empty State */}
           {nodes.length === 0 && (
             <div className="absolute top-0 left-0 -translate-x-1/2 -translate-y-1/2 pointer-events-auto">
-              <div className="border border-dashed border-subtle rounded-2xl p-8 bg-surface/80 backdrop-blur-sm text-center w-80 shadow-2xl">
+              <div className="border border-dashed border-subtle rounded-2xl p-6 sm:p-8 bg-surface/80 backdrop-blur-sm text-center w-[min(20rem,calc(100vw-2rem))] shadow-2xl">
                 <div className="h-10 w-10 rounded-xl bg-accent-primary/10 border border-accent-primary/20 text-accent-primary flex items-center justify-center mx-auto mb-3">
                   <FiZap className="w-5 h-5" />
                 </div>
@@ -1506,18 +1699,20 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
         </div>
 
         {/* Viewport Zoom Controls */}
-        <div className="absolute bottom-5 right-5 flex items-center gap-1 bg-surface/90 backdrop-blur border border-subtle rounded-lg p-1 shadow-lg z-20">
+        <div className="absolute bottom-3 right-2 sm:bottom-5 sm:right-5 flex max-w-[calc(100vw-1rem)] items-center gap-0.5 sm:gap-1 bg-surface/90 backdrop-blur border border-subtle rounded-lg p-1 shadow-lg z-20">
           <button
             type="button"
             onClick={() => setScale((s) => Math.min(s + 0.1, 2.0))}
-            className="p-2 text-muted hover:text-primary hover:bg-surface-hover rounded transition-colors"
+            aria-label="Zoom in"
+            className="inline-flex min-h-10 min-w-10 items-center justify-center rounded text-muted hover:text-primary hover:bg-surface-hover transition-colors"
           >
             <FiZoomIn className="w-4 h-4" />
           </button>
           <button
             type="button"
             onClick={() => setScale((s) => Math.max(s - 0.1, 0.4))}
-            className="p-2 text-muted hover:text-primary hover:bg-surface-hover rounded transition-colors"
+            aria-label="Zoom out"
+            className="inline-flex min-h-10 min-w-10 items-center justify-center rounded text-muted hover:text-primary hover:bg-surface-hover transition-colors"
           >
             <FiZoomOut className="w-4 h-4" />
           </button>
@@ -1528,7 +1723,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           <button
             type="button"
             onClick={centerCanvas}
-            className="px-2.5 py-1.5 text-[11px] text-muted hover:text-primary hover:bg-surface-hover rounded transition-colors"
+            className="min-h-10 px-2 sm:px-2.5 py-1.5 text-[11px] text-muted hover:text-primary hover:bg-surface-hover rounded transition-colors"
           >
             Reset
           </button>
@@ -1536,7 +1731,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           <button
             type="button"
             onClick={handleToggleFullscreen}
-            className="p-2 text-muted hover:text-primary hover:bg-surface-hover rounded transition-colors"
+            className="inline-flex min-h-10 min-w-10 items-center justify-center text-muted hover:text-primary hover:bg-surface-hover rounded transition-colors"
             title={isFullscreen ? "Exit Fullscreen" : "Fullscreen Canvas"}
           >
             {isFullscreen ? (

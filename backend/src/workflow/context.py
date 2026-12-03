@@ -13,6 +13,8 @@ from ..security.services import VaultService
 from ..storage.database import Database
 from .config import WorkflowSettings, get_workflow_settings
 from .db_query import run_query
+from .document_repo import DocumentRepo
+from .document_service import DocumentService
 from .engine import WorkflowEngine
 from .instance_repo import InstanceRepo
 from .instance_service import InstanceService
@@ -28,6 +30,8 @@ class WorkflowContext:
     template_service: TemplateService
     instances: InstanceRepo
     instance_service: InstanceService
+    documents: DocumentRepo
+    document_service: DocumentService
     engine: WorkflowEngine
 
 
@@ -42,13 +46,19 @@ def build_workflow_context(
     client = llm or get_llm_client()
     templates = TemplateRepo(database)
     instances = InstanceRepo(database)
+    documents = DocumentRepo(database)
+    document_service = DocumentService(documents, client, auditor)
     template_service = TemplateService(database, templates, client, auditor)
 
     async def query_runner(table: str, column: str, value: str, limit: int) -> list[dict[str, Any]]:
         return await run_query(database, table, column, value, limit)
 
     engine = WorkflowEngine(
-        checkpointer=checkpointer, llm=client, vault=vault, query_runner=query_runner
+        checkpointer=checkpointer,
+        llm=client,
+        vault=vault,
+        query_runner=query_runner,
+        document_service=document_service,
     )
     instance_service = InstanceService(
         database,
@@ -66,6 +76,8 @@ def build_workflow_context(
         template_service=template_service,
         instances=instances,
         instance_service=instance_service,
+        documents=documents,
+        document_service=document_service,
         engine=engine,
     )
 

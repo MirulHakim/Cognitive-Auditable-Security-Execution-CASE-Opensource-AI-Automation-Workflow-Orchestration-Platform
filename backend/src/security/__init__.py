@@ -13,12 +13,20 @@ from ..audit.port import AuditLogger, NullAuditLogger
 from ..storage.database import Database
 from .context import SecurityContext, build_security_context
 from .routes import router
+from .setup_routes import router as setup_router
 
-__all__ = ["router", "SecurityContext", "build_security_context", "attach_security"]
+__all__ = [
+    "router",
+    "setup_router",
+    "SecurityContext",
+    "build_security_context",
+    "attach_security",
+]
 
 
 def attach_security(app: FastAPI, database: Database, audit: AuditLogger | None = None) -> SecurityContext:
     context = build_security_context(database, audit or NullAuditLogger())
     app.state.security_store = context.store
     app.state.security = context
+    app.state.workspace_settings = context.workspace
     return context

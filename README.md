@@ -31,7 +31,7 @@ CASE-Platform/
 │   │   ├── audit/               # hash chain, provenance, verification, export
 │   │   ├── storage/             # async pool, migration runner, checkpoint setup
 │   │   └── document_generators/ # PDF, Word, Excel builders
-│   ├── migrations/              # numbered SQL (001–007), applied in order
+│   ├── migrations/              # numbered SQL (001–008), applied in order
 │   ├── db/init/                 # one-time Postgres roles and database
 │   ├── tests/                   # security, workflow, AI and audit suites
 │   ├── server.py                # unified FastAPI app
@@ -76,29 +76,21 @@ pseudo-step.
 See **[RUNBOOK.md](RUNBOOK.md)** for the complete setup. Short version:
 
 ```bash
-# 1. Database
-docker compose up -d postgres
-
-# 2. Backend
-cd backend
-python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-cp .env.example .env               # edit DATABASE_URL, secrets, Google, SMTP
-python -m src.storage.migrate
-python -m src.storage.checkpoint_setup
-python run.py                      # http://127.0.0.1:8000
-
-# 3. Dashboard (new terminal)
-cd dashboard
-npm ci
-npm run dev                        # http://localhost:5174
+# One command: creates backend/.env (generated secrets), starts Postgres,
+# migrates, then runs FastAPI (:8000, reload) and Vite (:5174, HMR)
+./start-dev.sh                     # Windows: .\start-dev.ps1
 ```
+
+The launcher asks only for `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` before
+sign-in. The first Google account on an admin-less database becomes root admin
+and finishes Ollama + SMTP in the browser at `/setup` — no SQL and no terminal
+email entry. Everything is editable later in Settings → Workspace & System
+Settings.
 
 Or run everything in Docker:
 
 ```bash
-cp backend/.env.example backend/.env   # once, then edit it
+cp backend/.env.example backend/.env   # once; add Google + generated secrets (RUNBOOK 1.3)
 docker compose up -d --build
 ```
 
@@ -123,7 +115,12 @@ curl http://127.0.0.1:8000/health
 | Vault | `VAULT_MASTER_KEY` (32 bytes, hex) |
 | Invitations | `SMTP_*`, `AUTH_DEV_LOG_MAGIC_LINKS` |
 | AI | `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_TIMEOUT_MS` |
+| First admin | `INITIAL_ADMIN_EMAIL` (optional allow-list) |
 | CORS | `CORS_ORIGINS` |
+
+Ollama and the platform SMTP mailbox are normally stored in
+`workspace_settings` from the Setup Wizard, with secrets AES-256-GCM encrypted.
+The `.env` values are pre-setup/fallback defaults.
 
 Use `127.0.0.1`, not `localhost`, in database URLs. On Windows `localhost`
 resolves to IPv6 first and psycopg's async connect can hang.
@@ -169,6 +166,8 @@ npm run build
 - Session JWTs stay in HttpOnly cookies and never reach JavaScript.
 - Vault secrets are AES-256-GCM encrypted, write-only to the browser, and
   decrypted just in time inside the backend.
+- Workspace settings reuse the same AES-256-GCM helper with a workspace-scoped
+  AAD; SMTP credentials are verified live before they are sealed.
 - Every workflow action is authorized server-side; dashboard permission checks
   are display-only.
 

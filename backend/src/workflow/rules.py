@@ -163,6 +163,17 @@ def validate_business_rules(
                     )
                 )
 
+        if kind in {"gmail", "telegram"}:
+            recipient_mode = str(config.get("recipientMode") or "manual").lower()
+            if recipient_mode not in {"manual", "ai"}:
+                issues.append(
+                    _violation(
+                        "recipient-mode",
+                        "Choose whether you or the AI picks who this send goes to.",
+                        step_id(step),
+                    )
+                )
+
         if kind == "intake" and not config.get("acceptedFileTypes"):
             issues.append(
                 _violation("intake-file-types", "Choose at least one allowed file type.", step_id(step))
@@ -173,8 +184,30 @@ def validate_business_rules(
                 _violation("llm-instruction", "This AI step needs an instruction.", step_id(step))
             )
 
-        if kind == "document" and not str(config.get("title") or "").strip():
-            issues.append(_violation("document-title", "The document needs a title.", step_id(step)))
+        if kind == "document":
+            template_id = str(config.get("templateId") or "").strip()
+            output_format = str(config.get("outputFormat") or "DOCX").upper()
+            output_scope = str(config.get("outputScope") or "PERSONAL").upper()
+            if output_format not in {"DOCX", "XLSX", "PDF", "JSON"}:
+                issues.append(
+                    _violation(
+                        "document-format",
+                        "Choose DOCX, XLSX, PDF or JSON for this document.",
+                        step_id(step),
+                    )
+                )
+            if output_scope not in {"PERSONAL", "WORKSPACE"}:
+                issues.append(
+                    _violation(
+                        "document-scope",
+                        "Choose whether this document is Personal or Workspace.",
+                        step_id(step),
+                    )
+                )
+            if not template_id and not str(config.get("title") or "").strip():
+                issues.append(
+                    _violation("document-title", "The document needs a title.", step_id(step))
+                )
 
 
         if kind == "db_query":
@@ -194,5 +227,26 @@ def validate_business_rules(
             issues.append(
                 _violation("logic-expression", "This branch needs a condition.", step_id(step))
             )
+
+        if kind in {"trigger_email", "trigger_telegram"}:
+            scope = str(config.get("senderScope") or "ANY_WHITELISTED").upper()
+            if scope not in {"ANY_WHITELISTED", "SPECIFIC_WHITELISTED"}:
+                issues.append(
+                    _violation(
+                        "trigger-sender-scope",
+                        "Choose who may start this workflow: anyone in the whitelist, or one specific person.",
+                        step_id(step),
+                    )
+                )
+            elif scope == "SPECIFIC_WHITELISTED" and not str(
+                config.get("whitelistEntryId") or ""
+            ).strip():
+                issues.append(
+                    _violation(
+                        "trigger-sender-required",
+                        "Choose the whitelisted person who may start this workflow.",
+                        step_id(step),
+                    )
+                )
 
     return issues

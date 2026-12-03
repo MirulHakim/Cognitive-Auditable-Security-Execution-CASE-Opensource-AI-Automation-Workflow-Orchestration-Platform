@@ -1,10 +1,16 @@
 """CASE — template lifecycle with audit patterns A.
 
-    create/generate -> PENDING + inactive -> approve -> APPROVED + active
+    create  (manual) -> APPROVED + inactive
+    generate (AI)    -> PENDING + inactive -> approve -> APPROVED + active
                                          \\-> reject  -> REJECTED (inactive)
+
+Only AI-drafted templates need an operator review: a manual template is the
+author's own work, so it is approved on save and the operator just activates it.
 
 D6: an approved template is never edited. Editing a draft is allowed; a change
 to an approved workflow becomes a new version row (`based_on_version`).
+Manual templates are the exception: they are approved on save, so their author
+keeps editing them in place; only an approved AI draft is frozen by D6.
 """
 
 from __future__ import annotations
@@ -39,6 +45,7 @@ logger = logging.getLogger(__name__)
 
 DRAFT_REVIEW_COMMENT = "Awaiting operator review."
 AI_DRAFT_REVIEW_COMMENT = "AI draft awaiting operator review."
+MANUAL_REVIEW_COMMENT = "Manual template — review not required."
 CANVAS_ONLY_CONFIG_KEYS = ("__outgoing", "__incoming")
 
 
@@ -62,6 +69,18 @@ def compute_template_hash(steps: list[dict[str, Any]] | list[WorkflowStep]) -> s
 
 def _hash_comment(comments: str | None) -> str | None:
     return sha256_hex(comments.strip()) if comments and comments.strip() else None
+
+
+def initial_review(origin: str) -> tuple[str, str]:
+    """Review state for a newly stored template.
+
+    An AI draft is unverified until an operator reads it; a manual template is
+    authored in the canvas by the operator themselves, so it is approved as
+    soon as it is saved.
+    """
+    if origin == "AI_DRAFTED":
+        return "PENDING", AI_DRAFT_REVIEW_COMMENT
+    return "APPROVED", MANUAL_REVIEW_COMMENT
 
 
 class TemplateService:
@@ -124,14 +143,15 @@ class TemplateService:
         self.assert_valid(name, steps)
         normalised = normalise_steps(steps)
         template_hash = compute_template_hash(normalised)
+        review_status, review_comments = initial_review("MANUAL")
         async with self._db.transaction() as tx:
             template = await self._templates.create(
                 name=name.strip(),
                 steps=normalised,
                 origin="MANUAL",
                 created_by=user.user_id,
-                review_status="PENDING",
-                review_comments=DRAFT_REVIEW_COMMENT,
+                review_status=review_status,
+                review_comments=review_comments,
                 template_hash=template_hash,
                 session=tx,
             )
@@ -231,14 +251,15 @@ class TemplateService:
         normalised = normalise_steps(request.steps)
         template_hash = compute_template_hash(normalised)
         prompt_hash = sha256_hex(prompt.strip())
+        review_status, review_comments = initial_review("AI_DRAFTED")
         async with self._db.transaction() as tx:
             template = await self._templates.create(
                 name=request.name.strip(),
                 steps=normalised,
                 origin="AI_DRAFTED",
                 created_by=user.user_id,
-                review_status="PENDING",
-                review_comments=AI_DRAFT_REVIEW_COMMENT,
+                review_status=review_status,
+                review_comments=review_comments,
                 template_hash=template_hash,
                 session=tx,
             )
@@ -414,7 +435,7 @@ class TemplateService:
             current = await self._templates.get(template_id, session=tx, for_update=True)
             if current is None:
                 raise not_found(f"Template {template_id} not found.")
-            if current["reviewStatus"] == "APPROVED":
+            if current["reviewStatus"] == "APPROVED" and current["origin"] != "MANUAL":
                 raise conflict(
                     "Approved templates cannot be edited directly. Create a new version instead.",
                     {"reviewStatus": current["reviewStatus"], "templateId": template_id},
@@ -437,11 +458,14 @@ class TemplateService:
                 session=tx,
             )
             if current["reviewStatus"] == "REJECTED":
+                # An edited manual template is the author's own work, so it is
+                # approved again; an edited AI draft goes back to the queue.
+                resubmit_status, resubmit_comment = initial_review(current["origin"])
                 await self._templates.insert_review(
                     template_id,
-                    status="PENDING",
+                    status=resubmit_status,
                     reviewed_by=None,
-                    comments="Re-submitted for review after edits.",
+                    comments=resubmit_comment,
                     session=tx,
                 )
             changed = []
@@ -477,14 +501,15 @@ class TemplateService:
             )
         steps = source["steps"]
         template_hash = compute_template_hash(steps)
+        review_status, review_comments = initial_review(source["origin"])
         async with self._db.transaction() as tx:
             template = await self._templates.create(
                 name=(name or source["name"]).strip(),
                 steps=steps,
                 origin=source["origin"],
                 created_by=user.user_id,
-                review_status="PENDING",
-                review_comments=DRAFT_REVIEW_COMMENT,
+                review_status=review_status,
+                review_comments=review_comments,
                 template_hash=template_hash,
                 version=int(source["version"]) + 1,
                 based_on_version=int(source["version"]),

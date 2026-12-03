@@ -20,7 +20,7 @@ A = AuditAction
 
 async def _approved(stack, user, steps, name="Failure case"):
     created = await stack.template_service.create(name, steps, user)
-    return await stack.template_service.approve(created["templateId"], user, "Reviewed.")
+    return await stack.template_service.activate(created["templateId"], user)
 
 
 def _failing_steps() -> list[WorkflowStep]:

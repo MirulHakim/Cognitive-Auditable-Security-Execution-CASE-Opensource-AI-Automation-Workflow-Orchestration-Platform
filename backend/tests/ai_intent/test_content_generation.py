@@ -213,7 +213,9 @@ def _document_state() -> dict:
 
 @pytest.mark.anyio
 async def test_document_step_hashes_the_ai_body_and_keeps_the_text_out(monkeypatch):
-    monkeypatch.setattr("src.workflow.steps.generate_document", _fake_generate_document)
+    monkeypatch.setattr(
+        "src.workflow.steps.generate_legacy_document", _fake_generate_document
+    )
     event = await execute_step(_document_step(), _document_state(), llm=_StubLlm())
 
     result = event["result"]
@@ -227,7 +229,9 @@ async def test_document_step_hashes_the_ai_body_and_keeps_the_text_out(monkeypat
 
 @pytest.mark.anyio
 async def test_document_step_without_ai_text_has_no_body_hash(monkeypatch):
-    monkeypatch.setattr("src.workflow.steps.generate_document", _fake_generate_document)
+    monkeypatch.setattr(
+        "src.workflow.steps.generate_legacy_document", _fake_generate_document
+    )
     event = await execute_step(_document_step(), _document_state(), llm=_StubLlm(failing=True))
 
     result = event["result"]
@@ -244,7 +248,9 @@ async def test_document_step_without_ai_text_has_no_body_hash(monkeypatch):
 
 @pytest.mark.anyio
 async def test_document_ai_content_event_logs_hash_and_count_not_the_body(monkeypatch):
-    monkeypatch.setattr("src.workflow.steps.generate_document", _fake_generate_document)
+    monkeypatch.setattr(
+        "src.workflow.steps.generate_legacy_document", _fake_generate_document
+    )
     repository = InMemoryAuditRepository()
     service = _service(_StubLlm(), audit=AuditService(repository))
     instance_id = str(uuid4())
@@ -276,7 +282,9 @@ async def test_document_ai_content_event_logs_hash_and_count_not_the_body(monkey
 
 @pytest.mark.anyio
 async def test_degraded_document_still_logs_the_file_but_no_ai_content(monkeypatch):
-    monkeypatch.setattr("src.workflow.steps.generate_document", _fake_generate_document)
+    monkeypatch.setattr(
+        "src.workflow.steps.generate_legacy_document", _fake_generate_document
+    )
     repository = InMemoryAuditRepository()
     service = _service(_StubLlm(failing=True), audit=AuditService(repository))
     event = await execute_step(_document_step(), _document_state(), llm=_StubLlm(failing=True))

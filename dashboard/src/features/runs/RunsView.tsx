@@ -8,11 +8,13 @@ import {
 } from "../../api/client";
 import type { InstanceStatus, Template, WorkflowInstance } from "../../api/types";
 import { formatDateTime, timeAgo } from "../../lib/format";
+import { Select } from "../../components/Select";
 import RunDetail from "./RunDetail";
 
 interface RunsViewProps {
-  initialInstanceId?: string | null;
-  onConsumedInitial?: () => void;
+  /** Run detail to show. Owned by App so the URL and the view stay in sync. */
+  openInstanceId: string | null;
+  onOpenInstance: (instanceId: string | null) => void;
   canStart: boolean;
   canRespond: boolean;
   canCancel: boolean;
@@ -37,8 +39,8 @@ export const StatusBadge: React.FC<{ status: InstanceStatus }> = ({ status }) =>
 );
 
 export const RunsView: React.FC<RunsViewProps> = ({
-  initialInstanceId,
-  onConsumedInitial,
+  openInstanceId,
+  onOpenInstance,
   canStart,
   canRespond,
   canCancel,
@@ -48,8 +50,7 @@ export const RunsView: React.FC<RunsViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [openId, setOpenId] = useState<string | null>(initialInstanceId ?? null);
-  const [startOpen, setStartOpen] = useState(Boolean(initialInstanceId));
+  const [startOpen, setStartOpen] = useState(false);
   const [templateId, setTemplateId] = useState("");
   const [rows, setRows] = useState<{ key: string; value: string }[]>([
     { key: "", value: "" },
@@ -75,12 +76,6 @@ export const RunsView: React.FC<RunsViewProps> = ({
   useEffect(() => {
     refresh();
   }, [refresh]);
-
-  useEffect(() => {
-    if (!initialInstanceId) return;
-    setOpenId(initialInstanceId);
-    onConsumedInitial?.();
-  }, [initialInstanceId, onConsumedInitial]);
 
   const waitingLabel = useMemo(
     () => (instance: WorkflowInstance) => {
@@ -109,7 +104,7 @@ export const RunsView: React.FC<RunsViewProps> = ({
             : detail.instance.status.toLowerCase()
         }.`,
       );
-      setOpenId(detail.instance.instanceId);
+      onOpenInstance(detail.instance.instanceId);
       refresh();
     } catch (caught) {
       setError(errorMessage(caught));
@@ -118,14 +113,14 @@ export const RunsView: React.FC<RunsViewProps> = ({
     }
   };
 
-  if (openId) {
+  if (openInstanceId) {
     return (
       <RunDetail
-        instanceId={openId}
+        instanceId={openInstanceId}
         canRespond={canRespond}
         canCancel={canCancel}
         onBack={() => {
-          setOpenId(null);
+          onOpenInstance(null);
           refresh();
         }}
         onNotice={setNotice}
@@ -134,7 +129,7 @@ export const RunsView: React.FC<RunsViewProps> = ({
   }
 
   return (
-    <div className="p-6 space-y-5 max-w-7xl mx-auto">
+    <div className="p-4 sm:p-6 lg:p-8 space-y-5 max-w-7xl mx-auto w-full">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-primary tracking-tight">Workflow Runs</h1>
@@ -143,11 +138,11 @@ export const RunsView: React.FC<RunsViewProps> = ({
             approval gates.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={refresh}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-strong bg-surface hover:bg-surface-hover text-xs font-medium text-secondary"
+            className="inline-flex min-h-11 flex-1 sm:flex-none items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-strong bg-surface hover:bg-surface-hover text-xs font-medium text-secondary"
           >
             <FiRefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
             Refresh
@@ -156,7 +151,7 @@ export const RunsView: React.FC<RunsViewProps> = ({
             <button
               type="button"
               onClick={() => setStartOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast font-semibold text-xs shadow-sm shadow-accent-primary/40"
+              className="inline-flex min-h-11 flex-1 sm:flex-none items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast font-semibold text-xs shadow-sm shadow-accent-primary/40"
             >
               <FiPlay className="w-3.5 h-3.5" />
               Start run
@@ -177,7 +172,11 @@ export const RunsView: React.FC<RunsViewProps> = ({
       )}
 
       <div className="bg-surface border border-subtle rounded-xl overflow-hidden shadow-sm">
-        <table className="w-full text-left border-collapse">
+        <p className="px-4 pt-2 text-[10px] text-faint md:hidden">
+          Swipe sideways to see every column.
+        </p>
+        <div className="overflow-x-auto overscroll-x-contain">
+        <table className="w-full min-w-[720px] text-left border-collapse">
           <thead>
             <tr className="border-b border-subtle text-[11px] uppercase tracking-wider text-muted bg-surface-sunken/30">
               <th className="py-3 px-4 font-medium">Status</th>
@@ -220,7 +219,7 @@ export const RunsView: React.FC<RunsViewProps> = ({
                       type="button"
                       onClick={() => {
                         setNotice(null);
-                        setOpenId(instance.instanceId);
+                        onOpenInstance(instance.instanceId);
                       }}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-subtle text-[11px] text-secondary hover:bg-surface-hover hover:text-primary"
                     >
@@ -233,11 +232,12 @@ export const RunsView: React.FC<RunsViewProps> = ({
             )}
           </tbody>
         </table>
+        </div>
       </div>
 
       {startOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="bg-surface border border-subtle rounded-2xl w-full max-w-lg shadow-2xl p-5 space-y-3">
+          <div className="bg-surface border border-subtle rounded-2xl w-[calc(100vw-2rem)] max-w-lg max-h-[90dvh] overflow-y-auto shadow-2xl p-5 space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-primary">Start a workflow run</h3>
               <button
@@ -259,17 +259,16 @@ export const RunsView: React.FC<RunsViewProps> = ({
                   <span className="text-[10px] font-bold uppercase tracking-wider text-muted">
                     Template
                   </span>
-                  <select
+                  <Select
                     value={templateId}
-                    onChange={(event) => setTemplateId(event.target.value)}
-                    className="mt-1 w-full bg-background border border-subtle rounded-lg px-2.5 py-1.5 text-xs text-primary"
-                  >
-                    {templates.map((template) => (
-                      <option key={template.templateId} value={template.templateId}>
-                        {template.name} (v{template.version})
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setTemplateId}
+                    ariaLabel="Workflow template"
+                    className="mt-1 w-full"
+                    options={templates.map((template) => ({
+                      value: template.templateId,
+                      label: `${template.name} (v${template.version})`,
+                    }))}
+                  />
                 </label>
 
                 <div>
@@ -315,11 +314,11 @@ export const RunsView: React.FC<RunsViewProps> = ({
                   </button>
                 </div>
 
-                <div className="flex justify-end gap-2 pt-1">
+                <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
                   <button
                     type="button"
                     onClick={() => setStartOpen(false)}
-                    className="px-3 py-1.5 rounded-lg border border-strong text-xs text-secondary hover:bg-surface-hover"
+                    className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center px-3 py-2 rounded-lg border border-strong text-xs text-secondary hover:bg-surface-hover"
                   >
                     Cancel
                   </button>
@@ -327,7 +326,7 @@ export const RunsView: React.FC<RunsViewProps> = ({
                     type="button"
                     onClick={() => void start()}
                     disabled={busy || !templateId}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast text-xs font-semibold disabled:opacity-50"
+                    className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast text-xs font-semibold disabled:opacity-50"
                   >
                     <FiPlay className="w-3.5 h-3.5" />
                     {busy ? "Starting…" : "Start run"}
