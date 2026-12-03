@@ -37,7 +37,6 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from langgraph.checkpoint.memory import MemorySaver
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from src.ai_intent.routes import router as ai_router
@@ -77,18 +76,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         security = attach_security(app, database, audit) if database is not None else None
 
         async with AsyncExitStack() as stack:
+            # Persistence is a hard requirement (D3): a run must survive a restart.
+            # There is deliberately no in-memory fallback -- if the Postgres
+            # checkpointer cannot start, startup fails loudly instead of running
+            # workflows whose progress would be silently lost.
             checkpointer = None
-            if database is not None and os.getenv("DATABASE_URL"):
-                try:
-                    checkpointer = await stack.enter_async_context(
-                        AsyncPostgresSaver.from_conn_string(os.environ["DATABASE_URL"])
-                    )
-                except Exception:
-                    logger.exception(
-                        "LangGraph Postgres checkpointer unavailable; using in-memory for this process"
-                    )
-            if checkpointer is None:
-                checkpointer = MemorySaver()
+            if database is not None:
+                conninfo = os.environ.get("DATABASE_URL")
+                if not conninfo:
+                    raise RuntimeError("DATABASE_URL is required for workflow checkpoints")
+                checkpointer = await stack.enter_async_context(
+                    AsyncPostgresSaver.from_conn_string(conninfo)
+                )
+                logger.info("LangGraph checkpointer: PostgreSQL")
 
             workflow = (
                 build_workflow_context(
@@ -227,6 +227,8 @@ async def health() -> dict[str, object]:
         "status": "ok",
         "database": getattr(app.state, "database", None) is not None,
         "workflow": getattr(app.state, "workflow", None) is not None,
+        # There is no in-memory fallback: the checkpointer is Postgres or startup failed.
+        "checkpointer": "postgres" if getattr(app.state, "workflow", None) is not None else None,
     }
 
 

@@ -35,14 +35,20 @@ async def generate_body(
 ) -> dict[str, Any]:
     prompt = (
         f"Write the body of a formal case document titled {title!r}. "
-        "Use only the facts below; do not invent names, amounts or dates.\n\n"
+        "Use only the facts below; do not invent names, amounts or dates. "
+        "Do not state that anything was approved or decided by a person; "
+        "the workflow gates record those decisions.\n\n"
         f"Case details:\n{case_input}\n\n"
         + (f"Previous AI analysis:\n{ai_output}\n\n" if ai_output else "")
         + (f"Instruction: {instruction}\n\n" if instruction else "")
         + "Return plain text with short paragraphs."
     )
     try:
-        body = await llm.generate_text(prompt, temperature=0.2)
+        body = (await llm.generate_text(prompt, temperature=0.2) or "").strip()
+        if not body:
+            # A blank answer is not usable content; degrade like an outage so the
+            # run still produces a readable document and audit records usedAi=false.
+            raise LlmUnavailable("OLLAMA_EMPTY_RESPONSE")
         return {"body": body, "usedAi": True, "model": llm.model_name}
     except LlmUnavailable:
         return {

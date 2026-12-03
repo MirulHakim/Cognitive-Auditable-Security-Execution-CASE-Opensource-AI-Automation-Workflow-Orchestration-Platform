@@ -141,17 +141,20 @@ async def generate_template(
     user: CurrentUser = Depends(require_permission(GENERATE_TEMPLATES)),
     context: WorkflowContext = Depends(get_workflow_context),
 ):
-    result = await context.template_service.generate(body.prompt, user)
+    result = await context.template_service.generate(
+        body.prompt, user, execution_id=body.executionId
+    )
     return _payload(result)
 
 
 @router.post("/templates/match")
 async def match_template(
     body: MatchBody,
-    user: CurrentUser = Depends(require_permission(READ_TEMPLATES)),
+    _user: CurrentUser = Depends(require_permission(READ_TEMPLATES)),
     context: WorkflowContext = Depends(get_workflow_context),
 ):
-    return _payload(await context.template_service.select(body.text, user))
+    # A dry run: no AI audit event, because it has no execution id to belong to.
+    return _payload(await context.template_service.preview(body.text))
 
 
 @router.get("/templates/{template_id}")
@@ -263,6 +266,7 @@ async def start_instance(
         case_input=body.input,
         user=user,
         run_once=body.runOnce,
+        instance_id=body.executionId,
     )
     return _payload(detail, status=201)
 

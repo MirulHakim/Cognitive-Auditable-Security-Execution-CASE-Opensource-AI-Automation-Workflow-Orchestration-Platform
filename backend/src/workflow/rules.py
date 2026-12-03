@@ -15,7 +15,13 @@ from collections.abc import Iterable
 from typing import Any
 
 from .config import get_workflow_settings
-from .schemas import NODE_BY_TYPE, TERMINAL_TYPES, TRIGGER_TYPES, WorkflowStep
+from .schemas import (
+    FORBIDDEN_STEP_TYPES,
+    NODE_BY_TYPE,
+    TERMINAL_TYPES,
+    TRIGGER_TYPES,
+    WorkflowStep,
+)
 
 
 def _violation(rule: str, message: str, step_id: str | None = None) -> dict[str, Any]:
@@ -75,6 +81,17 @@ def validate_business_rules(
         return merged
 
     types = [step_type(step) for step in steps]
+
+    # --- D7: gates are engine steps, never template steps ------------------
+    for index, kind in enumerate(types):
+        if kind in FORBIDDEN_STEP_TYPES:
+            issues.append(
+                _violation(
+                    "gate-step-forbidden",
+                    "The approval gates are part of the engine and cannot be a step. Remove it.",
+                    step_id(steps[index]),
+                )
+            )
 
     # --- where triggers may sit -------------------------------------------
     trigger_positions = [index for index, kind in enumerate(types) if kind in TRIGGER_TYPES]

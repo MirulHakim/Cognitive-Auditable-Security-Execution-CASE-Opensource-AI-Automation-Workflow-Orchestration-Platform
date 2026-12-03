@@ -13,11 +13,15 @@ offered to later requests until it is approved.
 from __future__ import annotations
 
 import logging
+import re
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+from ..audit.catalogue import AuditAction
+from ..audit.port import AuditLogger, NullAuditLogger, ProvenanceSealer
 from ..security.models import CurrentUser
 from ..standardization.schemas import StandardMessage
+from ..workflow.config import get_workflow_settings
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids an import cycle
     from ..workflow.instance_service import InstanceService
@@ -70,7 +74,15 @@ async def start_request(
     Returns ``{"status": "NO_MATCH" | "STARTED", ...}``. The audit decision is
     written before a run exists, so a NO_MATCH leaves no instance behind.
     """
-    run_id = str(execution_id or uuid4())
+    # Validate the id before any audit write: an AI decision recorded under an
+    # id that cannot be an execution id would be an orphan in the chain.
+    if execution_id:
+        try:
+            run_id = str(UUID(str(execution_id)))
+        except (TypeError, ValueError):
+            raise ValueError("execution_id must be a UUID") from None
+    else:
+        run_id = str(uuid4())
     source = audit_source(message)
     decision = await templates.select(request_text(message), user, execution_id=run_id)
     if not decision.get("matched"):
@@ -105,4 +117,84 @@ async def start_request(
     }
 
 
-__all__ = ["start_request", "audit_source", "request_text", "case_input"]
+_REASON_CODE = re.compile(r"[^A-Z0-9_]")
+
+
+def _reason_code(value: str | None) -> str:
+    """A short machine code for the audit details, never the operator's text."""
+    code = _REASON_CODE.sub("_", str(value or "").upper())[:60].strip("_")
+    if not code or not code[0].isalpha():
+        return "NO_TEMPLATE"
+    return code
+
+
+async def reject_request(
+    *,
+    user: CurrentUser,
+    execution_id: str,
+    audit: AuditLogger | None = None,
+    sealer: ProvenanceSealer | None = None,
+    source: str = "WEB_APP",
+    reason_code: str = "NO_TEMPLATE",
+) -> dict[str, Any]:
+    """Close a request that classification could not route (audit scenario B).
+
+    The request keeps the `execution_id` it was received under, so its lineage
+    is `... AI_TEMPLATE_NO_MATCH -> REQUEST_UNSUPPORTED -> EXECUTION_CLOSED
+    (UNSUPPORTED)` and no workflow instance is created. Sealing is attempted
+    once, straight after closing; a sealing failure is reported, not raised,
+    because the decision itself is already recorded.
+
+    Only call this for a request that never started (no TEMPLATE_INSTANTIATED);
+    starting a run and rejecting it would put two EXECUTION_CLOSED events in
+    the same lineage, which Audit refuses to seal.
+    """
+    try:
+        run_id = str(UUID(str(execution_id)))
+    except (TypeError, ValueError):
+        raise ValueError("execution_id must be a UUID") from None
+
+    auditor = audit or NullAuditLogger()
+    workspace_id = str(get_workflow_settings().workspace_id)
+    code = _reason_code(reason_code)
+
+    await auditor.log_event(
+        workspace_id=workspace_id,
+        actor=user.user_id,
+        role=user.audit_role,
+        action=AuditAction.REQUEST_UNSUPPORTED.value,
+        target=f"execution:{run_id}",
+        source=source,
+        outcome="SUCCESS",
+        details={"reason_code": code},
+        execution_id=run_id,
+    )
+    await auditor.log_event(
+        workspace_id=workspace_id,
+        actor=user.user_id,
+        role=user.audit_role,
+        action=AuditAction.EXECUTION_CLOSED.value,
+        target=f"execution:{run_id}",
+        source=source,
+        outcome="SUCCESS",
+        details={"final_status": "UNSUPPORTED"},
+        execution_id=run_id,
+    )
+
+    sealed = False
+    if sealer is not None:
+        try:
+            await sealer.seal_provenance(workspace_id, run_id)
+            sealed = True
+        except Exception:
+            logger.warning("provenance seal failed execution=%s", run_id)
+    return {"status": "UNSUPPORTED", "executionId": run_id, "reason": code, "sealed": sealed}
+
+
+__all__ = [
+    "start_request",
+    "reject_request",
+    "audit_source",
+    "request_text",
+    "case_input",
+]

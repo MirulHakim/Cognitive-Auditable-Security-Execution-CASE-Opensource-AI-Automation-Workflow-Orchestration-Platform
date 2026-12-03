@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from ..ai_intent.drafter import CLARIFY_QUESTION, draft_template
 from ..ai_intent.llm import LlmClient, LlmUnavailable
@@ -25,6 +25,7 @@ from .config import get_workflow_settings
 from .errors import conflict, not_found, unprocessable, upstream
 from .rules import validate_business_rules
 from .schemas import (
+    NODE_BY_TYPE,
     NODE_CATALOGUE,
     CreateTemplateRequest,
     UpdateTemplateRequest,
@@ -98,6 +99,7 @@ class TemplateService:
         actor: str | None = None,
         role: str | None = None,
         source: str = "WEB_APP",
+        execution_id: str | None = None,
     ) -> None:
         await self._audit.log_event(
             workspace_id=str(self.settings.workspace_id),
@@ -108,7 +110,7 @@ class TemplateService:
             source=source,
             outcome="SUCCESS",
             details=details,
-            execution_id=None,
+            execution_id=execution_id,
             session=session,
         )
 
@@ -147,7 +149,29 @@ class TemplateService:
             )
         return template
 
-    async def generate(self, prompt: str, user: CurrentUser) -> dict[str, Any]:
+    async def generate(
+        self,
+        prompt: str,
+        user: CurrentUser,
+        *,
+        execution_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Draft a template from a prompt, or ask for a clarification.
+
+        When the draft is requested for an incoming request, `execution_id` makes
+        TEMPLATE_REQUESTED, AI_TEMPLATE_DRAFTED and TEMPLATE_CREATED part of that
+        request's lineage (audit plan scenario D). The prompt is only ever hashed.
+        """
+        run_id: str | None = None
+        if execution_id:
+            try:
+                run_id = str(UUID(str(execution_id)))
+            except (TypeError, ValueError):
+                raise unprocessable(
+                    "The request id is not a valid execution id.",
+                    {"executionId": str(execution_id)},
+                ) from None
+
         if len(prompt.strip()) < 20:
             return {"needsClarification": True, "question": CLARIFY_QUESTION}
 
@@ -161,6 +185,7 @@ class TemplateService:
                 target=f"template_request:{request_id}",
                 details={"prompt_hash": sha256_hex(prompt.strip())},
                 session=tx,
+                execution_id=run_id,
             )
 
         catalogue = [
@@ -186,6 +211,21 @@ class TemplateService:
                 "The AI response did not match the required template structure.",
                 {"structural": [{"path": "(root)", "message": "invalid template JSON", "code": "invalid"}], "businessRules": []},
             ) from None
+
+        # The schema and the catalogue must agree: a step may only use a node the
+        # editor can render and the engine can execute.
+        unknown = sorted({step.type for step in request.steps if step.type not in NODE_BY_TYPE})
+        if unknown:
+            raise unprocessable(
+                "The AI response used a step type that is not in the node catalogue.",
+                {
+                    "structural": [
+                        {"path": "steps", "message": f"unknown step type: {kind}", "code": "unknown-node"}
+                        for kind in unknown
+                    ],
+                    "businessRules": [],
+                },
+            )
 
         self.assert_valid(request.name, request.steps)
         normalised = normalise_steps(request.steps)
@@ -213,6 +253,7 @@ class TemplateService:
                     "origin": "AI_DRAFTED",
                 },
                 session=tx,
+                execution_id=run_id,
             )
             await self._log(
                 user=user,
@@ -228,6 +269,7 @@ class TemplateService:
                 actor=self._llm.model_name,
                 role="AI",
                 source="SYSTEM",
+                execution_id=run_id,
             )
         return {"template": template}
 
@@ -263,6 +305,42 @@ class TemplateService:
     def match(self, request_text: str, templates: list[dict[str, Any]]) -> MatchResult:
         return match_templates(request_text, templates)
 
+    @staticmethod
+    def _no_match_payload(match: MatchResult) -> dict[str, Any]:
+        return {
+            "matched": False,
+            "reason": match.reason_code,
+            "candidatesChecked": match.candidates_checked,
+            "method": match.method,
+            "intentLabel": match.intent_label,
+        }
+
+    @staticmethod
+    def _selected_payload(match: MatchResult) -> dict[str, Any]:
+        return {
+            "matched": True,
+            "templateId": match.template_id,
+            "templateVersion": match.template_version,
+            "confidence": match.confidence_string(),
+            "candidatesChecked": match.candidates_checked,
+            "method": match.method,
+            "intentLabel": match.intent_label,
+        }
+
+    async def _candidates(self) -> list[dict[str, Any]]:
+        """Only APPROVED and active templates may ever be matched (D2)."""
+        return await self.list({"is_active": "true", "status": "APPROVED"})
+
+    async def preview(self, request_text: str) -> dict[str, Any]:
+        """Which template would be chosen, without recording a decision.
+
+        `POST /api/templates/match` is a dry run. It has no execution id, and
+        every AI event must be attributable to one, so a preview never writes
+        AI_TEMPLATE_SELECTED / AI_TEMPLATE_NO_MATCH.
+        """
+        match = await match_template(request_text, await self._candidates(), self._llm)
+        return self._selected_payload(match) if match.matched else self._no_match_payload(match)
+
     async def select(
         self,
         request_text: str,
@@ -276,10 +354,16 @@ class TemplateService:
         or picks an id that is not in the list. Only active templates are
         candidates (D2).
         """
-        match = await match_template(
-            request_text, await self.list({"is_active": "true"}), self._llm
-        )
+        match = await match_template(request_text, await self._candidates(), self._llm)
         if not match.matched:
+            details: dict[str, Any] = {
+                "candidates_checked": max(0, int(match.candidates_checked)),
+                "reason_code": match.reason_code or "NO_CONFIDENT_MATCH",
+            }
+            # Optional classification objective (docs/audit README §7): a label,
+            # never the request text. Omitted when the model gave none.
+            if match.intent_label:
+                details["intent_label"] = match.intent_label
             await self._audit.log_event(
                 workspace_id=str(self.settings.workspace_id),
                 actor=self._llm.model_name,
@@ -288,23 +372,23 @@ class TemplateService:
                 target="template:none",
                 source="SYSTEM",
                 outcome="FAILURE",
-                details={
-                    "candidates_checked": max(0, int(match.candidates_checked)),
-                    "reason_code": match.reason_code or "NO_CONFIDENT_MATCH",
-                },
+                details=details,
                 execution_id=execution_id,
             )
-            return {
-                "matched": False,
-                "reason": match.reason_code,
-                "candidatesChecked": match.candidates_checked,
-                "method": match.method,
-            }
+            return self._no_match_payload(match)
 
         template = await self._templates.get(str(match.template_id))
         source_hash = (template or {}).get("templateHash") or compute_template_hash(
             (template or {}).get("steps") or []
         )
+        selected_details: dict[str, Any] = {
+            "template_id": match.template_id,
+            "template_version": match.template_version,
+            "source_template_hash": source_hash,
+            "confidence": match.confidence_string(),
+        }
+        if match.intent_label:
+            selected_details["intent_label"] = match.intent_label
         await self._audit.log_event(
             workspace_id=str(self.settings.workspace_id),
             actor=self._llm.model_name,
@@ -313,22 +397,10 @@ class TemplateService:
             target=f"template:{match.template_id}",
             source="SYSTEM",
             outcome="SUCCESS",
-            details={
-                "template_id": match.template_id,
-                "template_version": match.template_version,
-                "source_template_hash": source_hash,
-                "confidence": match.confidence_string(),
-            },
+            details=selected_details,
             execution_id=execution_id,
         )
-        return {
-            "matched": True,
-            "templateId": match.template_id,
-            "templateVersion": match.template_version,
-            "confidence": match.confidence_string(),
-            "candidatesChecked": match.candidates_checked,
-            "method": match.method,
-        }
+        return self._selected_payload(match)
 
     # -- edit / versions -----------------------------------------------
 

@@ -5,13 +5,19 @@ model. Audit is the real `AuditService` over `InMemoryAuditRepository`, so every
 event these paths emit is validated against `catalogue.py` for real.
 """
 
+import re
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
-from src.ai_intent.matcher import LLM_METHOD, TOKEN_METHOD, match_template
-from src.ai_intent.request_flow import start_request
+from src.ai_intent.matcher import (
+    LLM_METHOD,
+    NO_ACTIVE_TEMPLATES,
+    TOKEN_METHOD,
+    match_template,
+)
+from src.ai_intent.request_flow import reject_request, start_request
 from src.ai_intent.llm import LlmUnavailable
 from src.audit.repository import InMemoryAuditRepository
 from src.audit.service import AuditService
@@ -36,8 +42,10 @@ class _StubLlm:
     def __init__(self, *, json_value=None, failing: bool = False) -> None:
         self._json = json_value
         self._failing = failing
+        self.json_calls = 0
 
     async def generate_json(self, *args, **kwargs):
+        self.json_calls += 1
         if self._failing:
             raise LlmUnavailable("OLLAMA_UNAVAILABLE")
         return self._json
@@ -358,3 +366,247 @@ async def test_ai_content_event_is_attributed_to_the_model():
     assert event.actor_id == "qwen3.5:9b"
     assert event.actor_role.value == "AI"
     assert "SYSTEM" in str(event.source)
+
+
+# ---------------------------------------------------------------------------
+# Classification objective: intent_label is audited, never the request text
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_selection_event_records_the_intent_label():
+    repository = InMemoryAuditRepository()
+    audit = AuditService(repository)
+    llm = _StubLlm(
+        json_value={"templateId": "t-1", "confidence": 0.9, "intentLabel": "invoice approval"}
+    )
+    service = _service([_template()], llm, audit)
+
+    await service.select("invoice payment approval", _user(), execution_id=str(uuid4()))
+
+    event = (await repository.list_events(WS))[-1]
+    assert event.action == "AI_TEMPLATE_SELECTED"
+    assert event.details["intent_label"] == "invoice approval"
+    # The objective is readable, but the request text itself never reaches audit.
+    assert "invoice payment approval" not in str(event.details)
+
+
+@pytest.mark.anyio
+async def test_no_match_event_records_the_intent_label():
+    repository = InMemoryAuditRepository()
+    audit = AuditService(repository)
+    llm = _StubLlm(
+        json_value={"templateId": None, "confidence": 0.1, "intentLabel": "volunteer roster"}
+    )
+    service = _service([_template()], llm, audit)
+
+    result = await service.select(
+        "a volunteer roster for the weekend", _user(), execution_id=str(uuid4())
+    )
+
+    assert result["matched"] is False
+    assert result["intentLabel"] == "volunteer roster"
+    event = (await repository.list_events(WS))[-1]
+    assert event.action == "AI_TEMPLATE_NO_MATCH"
+    assert event.details["intent_label"] == "volunteer roster"
+
+
+@pytest.mark.anyio
+async def test_intent_label_is_omitted_when_the_model_gives_none():
+    repository = InMemoryAuditRepository()
+    audit = AuditService(repository)
+    service = _service([_template()], _StubLlm(json_value={"templateId": "t-1", "confidence": 0.9}), audit)
+
+    result = await service.select("invoice payment approval", _user(), execution_id=str(uuid4()))
+
+    assert result["matched"] is True
+    assert result["intentLabel"] is None
+    events = await repository.list_events(WS)
+    # Audit's Label type rejects an empty string, so the key must be absent.
+    assert "intent_label" not in events[-1].details
+
+
+# ---------------------------------------------------------------------------
+# Cold start: no candidates, and a model that is down
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_no_active_templates_still_classifies_the_request():
+    repository = InMemoryAuditRepository()
+    audit = AuditService(repository)
+    llm = _StubLlm(json_value={"intentLabel": "leave application", "confidence": 0.7})
+    service = _service([_template(active=False)], llm, audit)
+    run_id = str(uuid4())
+
+    result = await service.select("I need annual leave next week", _user(), execution_id=run_id)
+
+    assert result["matched"] is False
+    assert result["candidatesChecked"] == 0
+    assert result["reason"] == NO_ACTIVE_TEMPLATES
+    assert result["intentLabel"] == "leave application"
+    event = (await repository.list_events(WS))[-1]
+    assert event.action == "AI_TEMPLATE_NO_MATCH"
+    assert event.details["candidates_checked"] == 0
+    assert event.details["intent_label"] == "leave application"
+    assert event.execution_id == run_id
+    assert llm.json_calls == 1
+
+
+@pytest.mark.anyio
+async def test_no_active_templates_with_the_model_down_is_a_plain_no_match():
+    repository = InMemoryAuditRepository()
+    audit = AuditService(repository)
+    service = _service([_template(active=False)], _StubLlm(failing=True), audit)
+
+    result = await service.select("I need annual leave next week", _user(), execution_id=str(uuid4()))
+
+    assert result["matched"] is False
+    assert result["reason"] == NO_ACTIVE_TEMPLATES
+    assert result["intentLabel"] is None
+    event = (await repository.list_events(WS))[-1]
+    assert event.action == "AI_TEMPLATE_NO_MATCH"
+    assert "intent_label" not in event.details
+
+
+# ---------------------------------------------------------------------------
+# Only APPROVED + active templates are candidates
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_pending_template_is_never_a_candidate():
+    pending = _template("p-1", status="PENDING")
+    assert pending["isActive"] is True  # proves the review-status guard, not is_active
+
+    llm = _StubLlm(json_value={"templateId": "p-1", "confidence": 0.99})
+    match = await match_template("invoice payment approval", [pending], llm)
+
+    assert match.matched is False
+    assert match.template_id is None
+    assert match.candidates_checked == 0
+
+
+@pytest.mark.anyio
+async def test_inactive_template_is_not_chosen_even_if_the_model_names_it():
+    inactive = _template("t-off", active=False)
+    llm = _StubLlm(json_value={"templateId": "t-off", "confidence": 0.99, "intentLabel": "invoice"})
+
+    match = await match_template("invoice payment approval", [inactive], llm)
+
+    assert match.status == "NO_MATCH"
+    assert match.template_id is None
+    assert match.candidates_checked == 0
+
+
+# ---------------------------------------------------------------------------
+# Ambiguity and unsafe model answers
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_ambiguous_request_with_a_weak_model_confidence_is_no_match():
+    templates = [_template(), _template("t-2", "Pothole complaint handling")]
+    llm = _StubLlm(json_value={"templateId": "t-1", "confidence": 0.1})
+
+    match = await match_template("something about the invoice maybe", templates, llm)
+
+    assert match.matched is False
+    assert match.template_id is None
+    assert match.reason_code == "BELOW_THRESHOLD"
+    assert match.method == LLM_METHOD
+
+
+@pytest.mark.anyio
+async def test_ambiguous_request_without_a_model_is_no_match():
+    templates = [_template(), _template("t-2", "Pothole complaint handling")]
+
+    match = await match_template("the weather is nice today", templates, None)
+
+    assert match.matched is False
+    assert match.template_id is None
+    assert match.method == TOKEN_METHOD
+
+
+@pytest.mark.anyio
+async def test_model_confidence_is_always_a_decimal_string_in_range():
+    pattern = re.compile(r"\d+(\.\d+)?")
+    for raw in ("0.9999", 1, 0.5, "abc", -1, 1.5, None):
+        llm = _StubLlm(json_value={"templateId": "t-1", "confidence": raw})
+        match = await match_template("invoice payment approval", [_template()], llm)
+
+        assert pattern.fullmatch(match.confidence), raw
+        assert 0.0 <= float(match.confidence) <= 1.0, raw
+        assert match.matched is True, raw
+
+
+@pytest.mark.anyio
+async def test_non_dict_model_answer_falls_back_to_tokens():
+    llm = _StubLlm(json_value=["not", "a", "dict"])
+
+    match = await match_template("invoice payment approval", [_template()], llm)
+
+    assert match.method == TOKEN_METHOD
+    assert match.template_id == "t-1"
+
+
+# ---------------------------------------------------------------------------
+# Rejecting a request classification could not route
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_reject_request_closes_and_seals_an_unsupported_request():
+    repository = InMemoryAuditRepository()
+    audit = AuditService(repository)
+    run_id = str(uuid4())
+
+    result = await reject_request(
+        user=_user(),
+        execution_id=run_id,
+        audit=audit,
+        sealer=audit,
+        source="GMAIL",
+        reason_code="NO_TEMPLATE",
+    )
+
+    assert result["status"] == "UNSUPPORTED"
+    assert result["executionId"] == run_id
+    assert result["sealed"] is True
+
+    events = await repository.list_events(WS)
+    actions = [event.action for event in events]
+    assert actions[:2] == ["REQUEST_UNSUPPORTED", "EXECUTION_CLOSED"]
+    assert actions[-1] == "PROVENANCE_RECORDED"
+    assert all(event.execution_id == run_id for event in events)
+    assert events[1].details["final_status"] == "UNSUPPORTED"
+    assert events[0].details["reason_code"] == "NO_TEMPLATE"
+    assert events[0].actor_role.value == "OPERATOR"
+    assert "GMAIL" in str(events[0].source)
+
+
+@pytest.mark.anyio
+async def test_reject_request_is_closed_even_when_sealing_fails():
+    repository = InMemoryAuditRepository()
+    audit = AuditService(repository)
+
+    class _BrokenSealer:
+        async def seal_provenance(self, workspace_id: str, execution_id: str) -> None:
+            raise RuntimeError("chain unavailable")
+
+    run_id = str(uuid4())
+    result = await reject_request(
+        user=_user(), execution_id=run_id, audit=audit, sealer=_BrokenSealer()
+    )
+
+    assert result["sealed"] is False
+    assert [event.action for event in await repository.list_events(WS)] == [
+        "REQUEST_UNSUPPORTED",
+        "EXECUTION_CLOSED",
+    ]
+
+
+@pytest.mark.anyio
+async def test_reject_request_refuses_a_non_uuid_execution_id():
+    with pytest.raises(ValueError):
+        await reject_request(user=_user(), execution_id="not-a-uuid", audit=AuditService(InMemoryAuditRepository()))

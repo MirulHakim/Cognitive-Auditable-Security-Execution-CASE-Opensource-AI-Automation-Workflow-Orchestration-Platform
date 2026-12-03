@@ -2,7 +2,8 @@
 
 The model sees only the allowed node vocabulary and must answer strict JSON.
 Its answer is untrusted: the caller validates the shape and business rules
-before anything is stored.
+before anything is stored. Approval gates are not part of the vocabulary, so a
+model cannot put one in a template even if it tries (UNIFICATION_PLAN D7).
 """
 
 from __future__ import annotations
@@ -30,8 +31,10 @@ Return either
 when the request is too vague to design from, or
 {{"name": "...", "steps": [{{"id": "step-1", "name": "...", "type": "<allowed type>", "description": "...", "config": {{}}}}]}}.
 
-Rules: a trigger may only be first and at most one; otherwise the first step must be
-a review; gmail/telegram must be last.
+Rules: use only the allowed node types above; never add an approval or decision
+gate as a step (the two approval gates are built into the engine); a trigger may
+only be first and at most one; otherwise the first step must be a review;
+gmail/telegram must be last.
 
 Request: {prompt.strip()}"""
 

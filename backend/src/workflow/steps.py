@@ -184,6 +184,11 @@ async def execute_step(
             raise StepFailure(exc.code, exc.message) from None
         result = document.as_result()
         result.update({"usedAi": generated["usedAi"], "model": generated["model"]})
+        if generated["usedAi"]:
+            # Only the body's hash and length leave this function; the generated
+            # text itself is never stored in the step result or the audit trail.
+            body = str(generated["body"])
+            result.update({"bodyHash": sha256_hex(body), "bodyChars": len(body)})
         return _event(step, "COMPLETED", result)
 
     if step_type == "http_request":
@@ -288,24 +293,45 @@ def attachment_event(step: dict[str, Any], submission: dict[str, Any]) -> dict[s
 
 
 AI_TEXT_STEP_TYPES = ("llm_agent", "agent_react")
+AI_CONTENT_STEP_TYPES = AI_TEXT_STEP_TYPES + ("document",)
 
 
 def ai_content_details(event: dict[str, Any]) -> dict[str, Any] | None:
     """Audit details for AI-written text: hashes and counts, never the text.
 
-    Returns None when this event did not produce AI text (the degraded path sets
-    `usedAi` false), so the caller logs nothing rather than an empty event.
+    `llm_agent`/`agent_react` expose their answer as `text`; a `document` step
+    exposes only `bodyHash`/`bodyChars`, so its generated body never travels
+    through the audit path. Returns None when this event did not produce AI text
+    (the degraded path sets `usedAi` false), so the caller logs nothing instead
+    of an empty event.
     """
-    if event.get("stepType") not in AI_TEXT_STEP_TYPES or event.get("status") != "COMPLETED":
+    step_type = event.get("stepType")
+    if step_type not in AI_CONTENT_STEP_TYPES or event.get("status") != "COMPLETED":
         return None
     payload = dict(event.get("result") or {})
-    text = payload.get("text")
-    if not payload.get("usedAi") or not isinstance(text, str) or not text.strip():
+    if not payload.get("usedAi"):
         return None
+    if step_type == "document":
+        output_hash = payload.get("bodyHash")
+        output_chars = payload.get("bodyChars")
+        if (
+            not isinstance(output_hash, str)
+            or len(output_hash) != 64
+            or not isinstance(output_chars, int)
+            or isinstance(output_chars, bool)
+            or output_chars < 0
+        ):
+            return None
+    else:
+        text = payload.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return None
+        output_hash = sha256_hex(text)
+        output_chars = len(text)
     details: dict[str, Any] = {
         "step_id": str(event.get("stepId")),
-        "output_hash": sha256_hex(text),
-        "output_chars": len(text),
+        "output_hash": output_hash,
+        "output_chars": output_chars,
     }
     if payload.get("model"):
         details["model"] = str(payload["model"])
@@ -322,6 +348,7 @@ __all__ = [
     "attachment_event",
     "ai_content_details",
     "AI_TEXT_STEP_TYPES",
+    "AI_CONTENT_STEP_TYPES",
     "StepFailure",
     "file_hash",
     "QueryRunner",

@@ -175,14 +175,22 @@ class InstanceRepo:
         final_status: str | None = None,
         failure_code: str | None = None,
         closed: bool = False,
+        if_open: bool = False,
         session: AsyncConnection | None = None,
-    ) -> None:
+    ) -> bool:
+        """Write the run's position; return whether the row was still open.
+
+        ``if_open`` makes the write conditional on ``closed_at IS NULL``, so a
+        late reconcile cannot overwrite a cancellation or a failure that landed
+        while the graph was still executing.
+        """
         async with self._session(session) as conn:
-            await conn.execute(
+            cur = await conn.execute(
                 "UPDATE workflow_instances SET status = %s, current_step = %s, cursor_index = %s, "
                 "       final_status = %s, failure_code = %s, "
                 "       closed_at = CASE WHEN %s THEN now() ELSE closed_at END, "
-                "       updated_at = now() WHERE instance_id = %s",
+                "       updated_at = now() "
+                " WHERE instance_id = %s AND (%s = FALSE OR closed_at IS NULL)",
                 (
                     status,
                     current_step,
@@ -191,8 +199,10 @@ class InstanceRepo:
                     failure_code,
                     closed,
                     instance_id,
+                    if_open,
                 ),
             )
+            return cur.rowcount > 0
 
     async def record_step_run(
         self,
