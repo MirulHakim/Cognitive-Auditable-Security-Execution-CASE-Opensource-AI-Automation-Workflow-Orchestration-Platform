@@ -92,8 +92,11 @@ def summarize(record: ProvenanceRecord) -> LineageSummary:
     what = o.intent_label or o.request_ref or "objective not recorded"
     if d.template_id is None:
         decision = "No template used" + (" (AI found no match)" if d.classification_outcome else "")
+    elif d.template_choice is TemplateChoiceEnum.OPERATOR_SWITCHED and d.ai_suggested_template_id is None:
+        # The operator picked the template themselves; there was no AI suggestion to switch from.
+        decision = f"Operator selected {_template(record)} (no AI suggestion)"
     elif d.template_choice is TemplateChoiceEnum.OPERATOR_SWITCHED:
-        decision = f"Operator switched {d.ai_suggested_template_id or 'no AI suggestion'} -> {_template(record)}"
+        decision = f"Operator switched {d.ai_suggested_template_id} -> {_template(record)}"
     elif d.template_choice is TemplateChoiceEnum.OPERATOR_REQUESTED_NEW:
         decision = f"Operator requested a new template -> {_template(record)}"
     else:

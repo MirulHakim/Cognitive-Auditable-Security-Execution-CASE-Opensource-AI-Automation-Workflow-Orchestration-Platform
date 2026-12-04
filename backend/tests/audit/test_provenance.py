@@ -9,6 +9,7 @@ from src.audit.canonical import (RECORD_HASH_FIELDS, canonical_json, compute_lin
                                  normalize, sha256_hex)
 from src.audit.errors import AuditValidationError, ProvenanceError
 from src.audit.provenance import derive_template_choice, select_lineage_events
+from src.audit.queries import summarize
 from src.audit.schemas import ProvenanceRecord
 from tests.audit.conftest import WS, WS_OTHER
 from tests.audit.scenarios import (TPL_DRAFTED, TPL_LEAVE, TPL_ROOM, Request, h, scenario_a, scenario_b,
@@ -296,6 +297,20 @@ class TestTemplateChoice:
         assert (d.template_id, d.template_version, d.source_template_hash) == TPL_DRAFTED
         assert d.template_created_in_request is True
         assert d.classification_outcome.value == "NO_MATCH"
+
+    async def test_summary_wording_with_and_without_an_ai_suggestion(self, service):
+        # Operator picked the template with no AI suggestion (how the web app starts a run today).
+        req = Request(service, "job-manual")
+        await req.manually_selected(TPL_ROOM, ai_template_id=None)
+        await req.run_after_template(TPL_ROOM)
+        manual = await seal(service, "job-manual")
+        assert manual.decision.ai_suggested_template_id is None
+        assert summarize(manual).decision == f"Operator selected {TPL_ROOM[0]} v{TPL_ROOM[1]} (no AI suggestion)"
+
+        # The AI suggested one template and the operator switched to another.
+        await scenario_c(service)
+        switched = await seal(service, "job-c")
+        assert summarize(switched).decision == f"Operator switched {TPL_LEAVE[0]} -> {TPL_ROOM[0]} v{TPL_ROOM[1]}"
 
     async def test_the_operators_last_choice_counts(self, service):
         req = Request(service, "job-both")
