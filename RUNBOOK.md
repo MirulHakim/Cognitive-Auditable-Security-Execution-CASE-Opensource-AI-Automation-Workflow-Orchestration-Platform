@@ -7,9 +7,9 @@ Zero-to-running for the unified CASE stack:
 - **One dashboard** — React + Vite in `dashboard/`
 
 The tracked stack has no Node API and no auth gateway. Every route lives under `/api` on
-the FastAPI app. An untracked `template-module/` copy remains as a legacy fallback only;
-it is not started and is not part of this runbook (see
-`docs/workflow/CLEANUP_INVENTORY.md`).
+the FastAPI app. The original Node/Express `template-module` was retired after its
+behaviour was ported into `backend/src/workflow` and `backend/src/ai_intent`; nothing in
+this runbook starts it (see `docs/workflow/CLEANUP_INVENTORY.md`).
 
 | Component | Where | Address |
 |---|---|---|
@@ -336,7 +336,7 @@ npm run preview                              # http://localhost:4174
 
 ```bash
 cd backend
-python -m pytest tests -q                    # 714 passed, 57 skipped
+python -m pytest tests -q                    # 1081 passed
 python -m pytest tests/security -q           # one suite
 
 cd dashboard

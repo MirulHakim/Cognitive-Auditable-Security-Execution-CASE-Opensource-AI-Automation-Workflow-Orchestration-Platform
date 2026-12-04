@@ -1,10 +1,12 @@
 # Cleanup inventory — legacy, placeholder and unused surfaces
 
-**Status:** recommendations only. Nothing was deleted, disconnected or moved.
+**Status:** Option B is executed (commit `1c97408`). Rows marked *Done* were
+untracked, ignored and removed from disk; every other row is still a
+recommendation only.
 **Date:** 2026-12-04
 
 Sizes are from the working tree on this machine. Git tracking was checked with
-`git ls-files`; all paths below were preserved.
+`git ls-files`.
 
 ## 1. Backend surfaces
 
@@ -13,8 +15,8 @@ Sizes are from the working tree on this machine. Git tracking was checked with
 | `backend/src/secure_api/` (116 KB, 6 modules) | Sprint 2 "Secure API Layer" placeholder: `/api/v1/resources` CRUD, mock `get_user_context`, `DatabaseConnection` whose `connect/fetch/execute` are no-ops and whose `init_database` is never called | **Obsolete placeholder** | Mounted at `backend/server.py:275`; its only test is `backend/tests/secure_api/test_fixtures.py` (fixtures, no route tests); it does not use `app.state.database` | Remove the router and package, **or** port it to the shared async `Database` with real auth and tests. Do not leave a mock-auth CRUD API mounted in production. | Original secure-api owner + module lead; requires approval |
 | `/api/resources` wording in older docs | The actual prefix is `/api/v1` (`APIRouter(prefix="/api/v1")`), paths `/api/v1/resources…` | **Documentation error** | `backend/src/secure_api/routes.py:27` | Corrected in `docs/workflow/PROGRESS.md`; no code change | Workflow docs owner (done) |
 | `backend/src/secure_api/database.py` query templates | Reference SQL for a future resource store; refers to `resources`, `workspace_members` tables that are not in `backend/migrations/` | **Unused reference** | No caller; tables absent | Keep only if the owner ports the module; otherwise remove with the package | Secure-api owner |
-| `_legacy/` (166 MB, untracked) | Archive: old `_legacy/backend/server.py` LangGraph prototype, `_legacy/dashboard/` old React copy including `dist`, `_legacy/template-module/` (nested `.git`), `_legacy/docs` | **Obsolete archive, intentionally preserved** | `git ls-files _legacy` → 0 files; nested repo means `git add -A` could add unintended history | Keep out of Git. Archive externally or add a root ignore entry; never `git add` the nested `.git`. | User/team; requires approval |
-| `template-module/` (520 MB, untracked) | Original Node/Express server plus its FastAPI `api/` replacement, `node_modules`, `output`, logs and a nested `.env` (ignored only by its own nested `.gitignore`) | **Intentionally retained legacy fallback** | `UNIFICATION_PLAN.md` §1 says it is deleted only as the last step; no step has approved that; `git ls-files template-module` → 0 files | Retain until the team confirms the FastAPI app fully replaces it. Before any removal: stop its processes, confirm no dashboard proxy target, exclude `node_modules`/`.env` from Git, and get owner approval. | Previous module owner / team lead |
+| `_legacy/` (166 MB) | Archive: old `_legacy/backend/` LangGraph prototype, `_legacy/dashboard/` old React copy including `dist`, `_legacy/template-module/` (nested `.git`), `_legacy/docs` | **Removed — obsolete archive** | Absent from `develop`; every `_legacy/backend` file has a live `backend/` counterpart (47 byte-identical, 14 earlier revisions); nested repo `main` `6719363` still equals its GitHub remote, with a clean tree and no stashes | Untracked and ignored (`.gitignore:39`) in `1c97408`, then deleted from disk. Any file is recoverable from `f4bd2632`. | Done |
+| `template-module/` (520 MB) | Original Node/Express server plus its FastAPI `api/` replacement, `node_modules`, `output`, logs and a nested `.env` | **Removed — superseded by `backend/`** | Absent from `develop` (0 of 4,829 tracked paths); the `UNIFICATION_PLAN.md` §9 step 6 precondition is met (`backend/src/security/routes.py` serves `/api/operators`); no Compose, `start-dev`, dashboard or workflow reference remains | Untracked and ignored (`.gitignore:38`) in `1c97408`, then deleted from disk. All 28,414 tracked files are recoverable from `f4bd2632`. | Done |
 | `backend/src/audit/` and `docs/audit/` | Audit Module (not Workflow-owned) | **Other module owner** | Protected by the mandatory rules | No changes; the three missing actions are handed off in `AUDIT_HANDOFF.md` | Audit owner |
 
 ## 2. Dashboard surfaces
@@ -34,19 +36,23 @@ Sizes are from the working tree on this machine. Git tracking was checked with
 
 | Item | Classification | Recommendation |
 |---|---|---|
-| `venv/` + `.venv/` (4,537 tracked files of 4,851) | **Tracked dependency trees** | Needs explicit approval for `git rm -r --cached` plus a `.gitignore` entry; do not rewrite history |
-| `output/`, `samples/`, `screenshots/`, `api-dev.log`, `preview.log`, root PDFs, `.vscode/settings.json.local` | **Untracked user artifacts** | Add root ignore entries after approval; do not delete |
+| `venv/` + `.venv/` (4,537 tracked files) | **Tracked dependency trees** | Needs explicit approval for `git rm -r --cached`; the root `.gitignore` already covers new files. Do not rewrite history |
+| `output/`, `samples/`, `screenshots/`, root PDFs | **Tracked generated artifacts** | Committed by the `f4bd2632` add-all. Untrack them in a dedicated commit if they should not ship, otherwise keep them as demo assets |
+| `api-dev.log`, `preview.log`, `.vscode/settings.json.local` | **Untracked, now ignored** | Covered by `.gitignore` (`*.log`, line 43) and deleted from the index in `1c97408` |
 | `SAMANTHA PROMPT.txt` | **Untracked specification** | Decide whether to commit deliberately or ignore; currently read as the task boundary |
-| `DEMO-SCRIPT.md` | **Untracked, stale demo guide** | Still targets `template-module/api` on port 8000; the current stack is `backend/` on 8000 + dashboard 5174. Preserved unchanged; use `RUNBOOK.md` for demos or update it deliberately |
-| `PR-workflow-engine.md`, `PR-ai-intent.md`, `COMMIT-PLAN.md` | **Untracked historical notes** | Describe the earlier `template-module` state; preserved for history, not current setup instructions |
+| `DEMO-SCRIPT.md` | **Tracked demo guide (updated)** | Now starts the unified stack (`start-dev`, `backend/` on 8000, dashboard 5174, Google sign-in, `/health`), matching `RUNBOOK.md` |
+| `PR-workflow-engine.md`, `PR-ai-intent.md`, `COMMIT-PLAN.md` | **Tracked historical notes** | Describe the earlier `template-module` era and now say so; use `RUNBOOK.md` for current setup |
 | `backend/migrations/001`–`014` | **Active schema** | `014_workflow_deliveries.sql` is the current Workflow ledger; never edit applied migrations |
 
 ## 4. Suggested order (after approval)
 
+**Done** — `template-module/` and `_legacy/` retirement, plus the root ignore
+rules (commit `1c97408`).
+
+Still open, each needing its owner's approval:
+
 1. Remove or port `secure_api` (avoids a mounted mock-auth API).
 2. Resolve the dead dashboard catalogue closure, keeping one source of truth.
-3. Decide on the `template-module` retirement and root ignore rules.
-4. Untrack dependency trees in a dedicated commit.
-5. Only then consider archiving `_legacy/` outside the repository.
+3. Untrack dependency trees (`venv/`, `.venv/`) in a dedicated commit.
 
 None of these is required for the Workflow Module to function today.

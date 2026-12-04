@@ -1,6 +1,14 @@
 # Commit plan — two PR branches into `MirulHakim/...:develop`
 
-Both branches are built on `origin/develop` (`93df8a8`) and are stacked:
+> **Current state (2026-12-04).** This file records how the two FYP branches were
+> prepared — it is history, not setup instructions. Since then `develop` has moved
+> to `16bfd4fe`, the local `feature/ai-intent` branch is 8 commits ahead of it
+> (including `f4bd2632`), and the workflow module runs inside the one FastAPI app
+> (`backend/src/workflow`, `backend/src/ai_intent`). `template-module/` is no
+> longer tracked and no longer on disk (commit `1c97408`). Use `RUNBOOK.md` to run
+> the platform.
+
+Both branches were built on `origin/develop` at the time (`93df8a8`) and are stacked:
 
 ```
 origin/develop
@@ -58,36 +66,30 @@ git push fork feature/workflow-engine feature/ai-intent
 
 Nothing was pushed from here.
 
-## Switching your working tree to the branches
+## Switching your working tree between branches
 
-The untracked copies of `develop` folders are in the way of a checkout, and they
-are stale or generated, so move them aside once:
+`backend/`, `dashboard/`, `docs/` and `backend/migrations/` are tracked and
+current, so a checkout no longer needs anything moved aside.
 
-```bash
-mkdir _legacy
-mv backend docs dashboard venv package-lock.json template-module _legacy/
-# then either delete _legacy/ or keep it: your template-module git repo is in there
+The retired module's history is preserved in two places: its own repository
+(`Philosamphy/template-module-CASE`, `main` is `6719363`), and commit `f4bd2632`
+in this repo, where all 28,414 of its files are still readable
+(`git show f4bd2632:template-module/...`).
 
-git checkout feature/workflow-engine
-cd dashboard && npm install          # node_modules for the console
-cd ../template-module && npm install # module dependencies
-```
+## Tracked state
 
-If you want to keep working on the module in its own repo instead, its history
-is untouched (`main` is still `6719363`) — `_legacy/template-module` is that repo.
+That earlier "not committed" list no longer applies. What the repository tracks
+today:
 
-## Not committed
-
-| Path | Why |
+| Path | State |
 |---|---|
-| `backend/`, `docs/` | Older snapshots: they have **fewer** files than `develop` (no `backend/src/audit/*`, no `docs/audit/*`) and nothing `develop` lacks. Committing them would delete the audit module. |
-| `venv/` | Generated environment. |
-| `dashboard/package.json`, `dashboard/package-lock.json` | Only real change is the Windows-only `@rolldown/binding-win32-x64-msvc`. |
-| `package-lock.json` (root) | 179-byte stub. |
-| `api-dev.log`, `CODE-GUIDE.pdf`, `screenshots/` | Local log and generated artifacts. |
-| `template_module/template_module.sql` | Another module's SQL dump. |
+| `backend/`, `dashboard/`, `docs/`, `backend/migrations/` | Tracked and current, including `backend/src/audit/*` and `docs/audit/*`. The local tree contains **every** file on `develop` (0 missing) plus the FYP additions. |
+| `template-module/`, `_legacy/` | Untracked and ignored in `1c97408`; deleted from disk afterwards. |
+| `venv/`, `.venv/` | Tracked dependency trees inherited from `develop` — a publishing concern, see `docs/workflow/CLEANUP_INVENTORY.md`. |
+| `output/`, `samples/`, `screenshots/`, root PDFs | Tracked, committed by the `f4bd2632` add-all. |
+| `api-dev.log`, `preview.log`, `.vscode/settings.json.local` | Untracked and ignored. |
 
-## Checks
+## Checks (template-module era)
 
 - `template-module` engine state: `tsc` clean, 70/70 vitest tests pass.
 - `template-module` engine+AI state: `tsc` clean, 70/70 vitest tests pass.

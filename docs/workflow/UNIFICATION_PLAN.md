@@ -15,7 +15,7 @@ When this plan is done, the CASE repository contains **one system**:
 - **One database:** one PostgreSQL database, reached through `DATABASE_URL` and the shared pool in `backend/src/storage/database.py`. No `template_module` database.
 - **One audit trail:** every module records through `src/audit` (the `AuditLogger` port). No second `audit_events` table.
 - **One UI:** `dashboard/` (it stays, and keeps working without a rewrite).
-- `template-module/` is the legacy Node/Express server plus its FastAPI replacement. It is **not deleted**: it remains an untracked working fallback, and retirement requires team approval (see `CLEANUP_INVENTORY.md`).
+- `template-module/` was the legacy Node/Express server plus its FastAPI replacement. Its behaviour now lives in `backend/src/workflow` and `backend/src/ai_intent`; §9 step 6 is complete and the directory has been retired (see `CLEANUP_INVENTORY.md`).
 
 ### Why
 
@@ -320,7 +320,7 @@ Do these in order. Each step has a check; don't start the next step until it pas
    *Check:* `match_template` returns a match or NO_MATCH from a `StandardMessage` (Ollama mocked in tests); NO_MATCH → request new template → it runs once under Gate 1 and stays PENDING (D2).
 5. **End-to-end.**
    *Check:* one request goes all the way and its provenance verifies; changing one audit row makes verification fail. Ingress (Gmail/Telegram) is Amirul's and may not exist yet: build the `StandardMessage` with `standardize_message(...)` from a test payload (see `backend/tests/standardization/fixtures/`) and call `start_request` directly. **Don't build Ingress.**
-6. **Remove the old server.** Delete `template-module/` and update the root README. **Only after** Amirul's `src/security` serves the `/api/operators` routes (members, roles); otherwise the dashboard's Employees and Settings pages break.
+6. **Remove the old server.** ✅ **Done.** `backend/src/security` now serves the `/api/operators` routes (members, roles), so the precondition is met: `template-module/` was untracked, deleted and the root README updated.
    *Check:* the dashboard still works with only FastAPI running on `127.0.0.1:8000`.
 
 ### Tests

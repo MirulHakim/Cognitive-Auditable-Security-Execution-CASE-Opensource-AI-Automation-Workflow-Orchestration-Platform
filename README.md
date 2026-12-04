@@ -15,8 +15,9 @@ CASE combines:
 - **Audit** — a hash-chained, append-only audit trail with provenance and integrity verification.
 
 The tracked application has no Node API or auth gateway; every route is served by
-`backend/`. An **untracked** `template-module/` copy remains only as a legacy fallback
-(see `docs/workflow/CLEANUP_INVENTORY.md`); it is not part of the running stack.
+`backend/`. The original Node/Express `template-module` was retired once its behaviour
+was ported into `backend/src/workflow` and `backend/src/ai_intent`; the official
+`develop` branch never contained it. See `docs/workflow/CLEANUP_INVENTORY.md`.
 
 ---
 
