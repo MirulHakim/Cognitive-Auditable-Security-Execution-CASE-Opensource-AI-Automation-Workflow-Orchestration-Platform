@@ -1,0 +1,53 @@
+Act as an Expert Principal AI & Backend Engineer (Python/FastAPI, Async PostgreSQL, Ollama/LangChain, and Auditable Systems).
+
+We just completed a major repository consolidation: the legacy `template-module/` has been removed, and all backend modules (`security`, `workflow`, `ai_intent`, `standardization`, `audit`, `document_generators`) now live together inside `/backend` as ONE unified FastAPI application sharing ONE PostgreSQL database (`case_workflow_db`)[cite: 15, 25, 26].
+
+====================================================================
+PHASE 1: MANDATORY FULL CODEBASE SCAN (DO THIS FIRST — READ-ONLY)
+====================================================================
+Before creating or editing ANY files, perform a thorough read-only scan of the current repository so you understand how everything fits together:
+1. **Architecture & Specs:** Read `docs/workflow/UNIFICATION_PLAN.md` and `docs/audit/AUDIT_MODULE_PLAN.md` (especially the AI Classification owner rules)[cite: 15, 28, 33].
+2. **Existing AI Module:** Inspect everything already inside `backend/src/ai_intent/` (`llm.py`, `file_reader.py`, `drafter.py`, `matcher.py`, `content.py`) and `backend/tests/ai_intent/` to see what baseline code is already ported[cite: 25].
+3. **Adjacent Modules You Integrate With:**
+   - `backend/server.py` (composed lifespan, `app.state` singletons, router setup)[cite: 24, 25]
+   - `backend/src/storage/database.py` (the single shared async `psycopg` `AsyncConnectionPool` and `db.transaction()`)[cite: 16, 19]
+   - `backend/src/standardization/` (`StandardMessage` schema and `sha256_hex` helper)[cite: 16, 25]
+   - `backend/src/workflow/` (`schemas.py`, `node_catalogue.py`, `rules.py`, `template_repo.py`, `template_service.py`, `engine.py`, `steps.py`)[cite: 25]
+   - `backend/src/security/` (`get_current_user`, `require_permission`, and `vault.py` for Just-in-Time credential decryption)[cite: 25]
+   - `backend/src/audit/port.py` and `backend/src/audit/catalogue.py`[cite: 28]
+
+**Stop after Phase 1 and give me a concise scan report:**
+- Summarize what is already implemented and working in `backend/src/ai_intent/`.
+- List any gaps, stubs, or improvements needed to complete the AI classification, template matching, template drafting, and content generation features.
+- Wait for my go-ahead before editing code (unless I ask you to proceed immediately).
+
+====================================================================
+PHASE 2: NON-NEGOTIABLE ARCHITECTURAL & COMPLIANCE RULES
+====================================================================
+When implementing or updating any code in `backend/src/ai_intent/` (and its workflow/route connections), strictly follow these rules:
+
+1. **Read-Only Audit Module:**
+   - NEVER modify any file inside `backend/src/audit/` or `docs/audit/`[cite: 15].
+   - Import `AuditLogger` and `NullAuditLogger` ONLY from `src.audit.port` (never `service.py` or `src/standardization/audit_port.py`)[cite: 29]. Receive `audit: AuditLogger | None = None` via dependency injection, defaulting to `NullAuditLogger()`[cite: 29].
+
+2. **Strict AI Audit Event Contract (`catalogue.py`):**
+   - Emit the exact catalogue actions for AI decisions:
+     - `AI_TEMPLATE_SELECTED` — required details: `template_id` (str), `template_version` (int), `source_template_hash` (str), `confidence` (**string**, e.g. `"0.87"` — floats are rejected!)[cite: 31, 33].
+     - `AI_TEMPLATE_NO_MATCH` — required details: `candidates_checked` (int), `reason_code` (str)[cite: 33].
+     - `AI_TEMPLATE_DRAFTED` — required details: `template_id` (str), `template_version` (int), `template_hash` (str), `prompt_hash` (str)[cite: 33].
+     - `AI_CONTENT_GENERATED` — free-form safe details (e.g., `output_hash`, `output_chars`)[cite: 33].
+   - **Required Field Values:** Always pass `actor=<model_name>` (e.g., `"qwen3.5:9b"`), `role="AI"`, `source="SYSTEM"`, `target="<type>:<id>"` (no spaces or `@`), and `execution_id=thread_id` (when running inside a workflow execution)[cite: 30, 33].
+   - **Zero PII, Prompts, Secrets, or Floats:** NEVER include raw prompts, message bodies, document content, emails, tokens, or floats in `details`[cite: 30, 31]. Always hash prompts and outputs using `sha256_hex`[cite: 25, 30].
+
+3. **Single App, Async DB & Shared LLM Client:**
+   - Use ONLY `app.state.database` (`src/storage/database.py`) with async `psycopg` and `async with db.transaction()`[cite: 19, 21]. Never create a second DB pool or synchronous `psycopg` connection[cite: 19, 22].
+   - Use ONLY the single shared Ollama client/configuration in `backend/src/ai_intent/llm.py` (never hardcode IP addresses)[cite: 20, 22].
+
+4. **Workflow & Template Domain Rules:**
+   - Only match incoming `StandardMessage` payloads against **active** templates (`is_active = True`)[cite: 36].
+   - Templates **must NOT contain an `approval` step type**—Gate 1 and Gate 2 are fixed engine steps handled by `src/workflow/engine.py`[cite: 19, 25]. Any AI-drafted template must validate cleanly against `NODE_CATALOGUE` and `src/workflow/rules.py`[cite: 21, 25].
+   - AI-drafted templates created from an incoming request (`origin="AI_DRAFTED"`) stay `PENDING` (inactive for general reuse) and execute once for that requesting instance[cite: 21, 26, 32].
+
+5. **Testing & Verification:**
+   - Write async unit/contract tests in `backend/tests/ai_intent/` (using `anyio_backend -> "asyncio"`, mocked Ollama responses, and `AuditService(InMemoryAuditRepository())` to verify every emitted audit event passes real validation)[cite: 25, 35].
+   - Run `pytest tests -q` from `backend/` and ensure all existing and new tests pass[cite: 36].

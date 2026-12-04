@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
@@ -16,7 +16,7 @@ from ..security.models import CurrentUser
 from ..security.whitelist import log_pending_mapping
 from .attachments import MAX_ATTACHMENT_BYTES, AttachmentError, save_attachment
 from .context import WorkflowContext, get_workflow_context
-from .errors import WorkflowError
+from .errors import WorkflowError, conflict
 from .schemas import (
     CATEGORY_LABELS,
     NODE_CATALOGUE,
@@ -56,7 +56,16 @@ class GenerateVersionBody(BaseModel):
 
 class MatchBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
     text: str = Field(min_length=1, max_length=8000)
+
+
+class ResolveDeliveryBody(BaseModel):
+    """A person resolves an uncertain or failed delivery; nothing is sent."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    resolution: Literal["DELIVERED", "FAILED"]
 
 
 def _no_store(response: Any) -> Any:
@@ -341,6 +350,55 @@ async def get_instance(
     context: WorkflowContext = Depends(get_workflow_context),
 ):
     return _payload(await context.instance_service.detail(instance_id))
+
+
+@router.get("/instances/{instance_id}/deliveries")
+async def list_deliveries(
+    instance_id: str,
+    _user: CurrentUser = Depends(require_permission(READ_RUNS)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    """Every intended delivery for this run, with its recorded outcome."""
+    outbox = context.delivery_outbox
+    if outbox is None:
+        raise WorkflowError(
+            503,
+            "WORKFLOW_UNAVAILABLE",
+            "Durable delivery is not available in this process.",
+        )
+    await context.instance_service.detail(instance_id)
+    return _payload({"deliveries": await outbox.list_for_instance(instance_id)})
+
+
+@router.post("/instances/{instance_id}/deliveries/{delivery_id}/resolve")
+async def resolve_delivery(
+    instance_id: str,
+    delivery_id: str,
+    body: ResolveDeliveryBody,
+    _user: CurrentUser = Depends(require_permission(RESPOND_RUNS)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    """Record an operator's confirmation of an UNCERTAIN/FAILED delivery.
+
+    This never sends: it records what the operator verified at the provider.
+    Only a delivery whose outcome is genuinely unknown (UNCERTAIN) or definite
+    (FAILED) can be resolved, and only once.
+    """
+    outbox = context.delivery_outbox
+    if outbox is None:
+        raise WorkflowError(
+            503,
+            "WORKFLOW_UNAVAILABLE",
+            "Durable delivery is not available in this process.",
+        )
+    await context.instance_service.detail(instance_id)
+    record = await outbox.resolve(instance_id, delivery_id, body.resolution)
+    if record is None:
+        raise conflict(
+            "Only an uncertain or failed delivery can be resolved, and only once.",
+            {"deliveryId": delivery_id},
+        )
+    return _payload({"delivery": record})
 
 
 @router.post("/instances/{instance_id}/respond")

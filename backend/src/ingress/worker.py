@@ -53,6 +53,7 @@ def build_ingress_runtime(
     audit: AuditLogger,
     templates: TemplateProvider,
     start_workflow: Callable[..., Any],
+    start_request: Callable[..., Any] | None = None,
     workspace_id: str,
     settings: IngressSettings,
 ) -> IngressRuntime:
@@ -62,6 +63,7 @@ def build_ingress_runtime(
         gate=gate,
         templates=templates,
         start_workflow=start_workflow,
+        start_request=start_request,
         audit=audit,
     )
     return IngressRuntime(

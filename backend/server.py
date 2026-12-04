@@ -39,6 +39,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
+from src.ai_intent.request_flow import start_request
 from src.ai_intent.routes import router as ai_router
 from src.audit.errors import AuditValidationError, ProvenanceError
 from src.audit.routes import (
@@ -142,6 +143,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         ),
                         start_workflow=lambda **kwargs: workflow.instance_service.start(
                             **kwargs
+                        ),
+                        # A free-form inbound request (no trigger template for
+                        # its channel) is classified by the same AI Intent flow
+                        # the web app uses, through the shared services.
+                        start_request=lambda **kwargs: start_request(
+                            templates=workflow.template_service,
+                            instances=workflow.instance_service,
+                            **kwargs,
                         ),
                         workspace_id=str(settings.workspace_id),
                         settings=get_ingress_settings(),

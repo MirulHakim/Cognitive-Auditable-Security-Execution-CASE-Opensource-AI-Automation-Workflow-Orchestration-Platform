@@ -7,6 +7,44 @@
 > `backend/src/audit/port.py|catalogue.py|errors.py`). The file is **untracked**
 > (`?? SAMANTHA PROMPT.txt`): staging it is your decision.
 
+## 0. Task 8 status (2026-12-04) — authoritative
+
+This section supersedes the older counts and status claims elsewhere in this document.
+
+- **Schema:** migrations `001`–`014`; `014_workflow_deliveries.sql` adds the durable
+  delivery ledger. The Workflow tables are `005`–`006` and `011`–`014`.
+- **Backend suite:** **1081 passed, 0 failed, 0 skipped** (`pytest tests -q`, real isolated
+  PostgreSQL, 3 warnings: the pre-existing `fitz` deprecation and two Pydantic deprecations).
+  The Audit subset is **566 passed**.
+- **Dashboard:** `npm run build` (`tsc -b && vite build`) exits 0; the oversized-chunk
+  warning remains (612.42 kB). No Python linter/type checker is configured.
+- **Delivery:** terminal Gmail/Telegram sends now go through the canonical
+  `backend/src/integrations/` `DeliveryService` and the `DeliveryOutbox`
+  (`workflow_deliveries`). A live
+  attempt is recorded as PENDING → ATTEMPTING → DELIVERED/FAILED/UNCERTAIN with stable ids,
+  atomic claims and bounded retries; a crash after submission is never resent. When no
+  integration credential is configured the service still returns `mode: simulated` and no
+  ledger row. **No live Gmail/Telegram send has been performed.**
+- **Inbound routing:** `backend/server.py` now passes `start_request` into the ingress
+  runtime, so a channel with **no trigger template** is classified by the shared AI Intent
+  flow; a channel with a trigger keeps trigger-first routing. This supersedes §2a's older
+  "not on this path" statement and resolves old §6 item 1.
+- **Audit handoff:** the three uncatalogued actions are prepared in
+  [`AUDIT_HANDOFF.md`](AUDIT_HANDOFF.md); no audit file was modified.
+- **Cleanup:** legacy, placeholder and unused surfaces are classified in
+  [`CLEANUP_INVENTORY.md`](CLEANUP_INVENTORY.md); nothing was deleted or disconnected.
+- **Dashboard review:** reject, pending-template review, version history and provenance are
+  now implemented (Task 4/5). The delivery ledger has API routes but no dashboard panel yet.
+
+### Verification status
+
+| Level | What it means here | Examples |
+|---|---|---|
+| **Mocked** | A test double replaces the dependency | Ollama (`StubLlm`), Gmail/Telegram providers in delivery tests, attachment storage in route tests |
+| **Simulated** | Production code intentionally does not send | `notification` steps; delivery when no integration is configured (`mode: simulated`, no ledger row) |
+| **Locally verified** | Ran on this machine against real PostgreSQL/routes | backend 1081 tests, audit 566 tests, dashboard build, HTTP contracts for intake/attachments/health/match/versions/document deletion |
+| **Externally verified** | A real third party accepted the action | **None.** No live Gmail, Telegram, Ollama generation, Tesseract OCR or Google sign-in was performed |
+
 ## 1. Module Overview
 
 The Workflow Module turns an incoming request (Gmail/Telegram message or a dashboard start) into an
@@ -21,7 +59,8 @@ The Workflow Module turns an incoming request (Gmail/Telegram message or a dashb
   PostgreSQL checkpointing, pause/resume/cancel/failure, and recovery after a restart.
 - **Document handling** — intake of uploaded/extracted text, generation from the shared template
   library, and download routes.
-- **Delivery and notifications** — terminal Gmail/Telegram steps through the shared vault.
+- **Delivery and notifications** — terminal Gmail/Telegram steps through the canonical
+  integrations `DeliveryService`, with the durable delivery ledger; notifications stay simulated.
 - **Audit integration** — every decision and execution event is written through the Audit Module's
   `AuditLogger`, and a closed execution is sealed through `ProvenanceSealer`.
 
@@ -44,7 +83,7 @@ flowchart TD
   WF --> VLT[src/security/vault]
   WF --> AUD[src/audit<br/>AuditLogger + ProvenanceSealer]
   SEC --> AUD
-  WF --> DBOUT[outbound.py<br/>Gmail / Telegram delivery]
+  WF --> DBOUT[src/integrations<br/>DeliveryService + ledger]
   DOC --> DASH
 ```
 
@@ -52,8 +91,12 @@ flowchart TD
   replaced) and builds the one `Database` and `AuditService`; the checkpointer
   (`AsyncPostgresSaver`) is built on its own connection to the same `DATABASE_URL`; the ingress
   listeners start inside the lifespan and are stopped in its `finally`.
-- **Shared database:** `src/storage/database.py` pool only. Migrations `001`–`013` are applied in
-  order by `src/storage/migrate.py`; the Workflow tables are `005`–`006` plus `011`–`013`.
+- **Shared database:** `src/storage/database.py` pool only. Migrations `001`–`014` are applied in
+  order by `src/storage/migrate.py`; the Workflow tables are `005`–`006` plus `011`–`014`.
+- **Integrations and delivery ledger:** provider code lives in `backend/src/integrations/`
+  (`delivery.py`, `gmail.py`, `telegram.py`); `workflow/delivery_outbox.py` owns the durable
+  `workflow_deliveries` row, stable `uuid5` id, atomic claim, attempts and the
+  PENDING/ATTEMPTING/DELIVERED/FAILED/UNCERTAIN lifecycle.
 - **AI Intent Classification:** `src/ai_intent/matcher.py` (match), `drafter.py` (draft + clarifying
   question), `content.py` (document body), `file_reader.py` (pypdf text, Tesseract OCR),
   `request_flow.py` (entry point), `llm.py` (shared Ollama client).
@@ -80,18 +123,20 @@ flowchart TD
 
 **Inbound message** (`backend/src/ingress/worker.py` → `dispatcher.py`):
 `JOB_RECEIVED` → `standardize_message` (the whitelist gate runs inside it via
-`ingress=`) → only active templates whose **first step is a channel trigger** →
-`InstanceService.start` **directly**. `src/ai_intent/request_flow.start_request()` (AI
-classification → template matching) is **not on this path**: it has no production
-caller; only its own tests call it. `POST /api/templates/match` is a dry run and
-`POST /api/ai/requests/{id}/reject` closes an unsupported request, but nothing in the
-app classifies an inbound message with the model. This is the single largest gap
-between the module and `SAMANTHA PROMPT.txt` requirement A.
+`ingress=`) → active templates whose **first step is a channel trigger** are started
+through `InstanceService.start`. If **no** trigger template accepts that channel, the
+dispatcher calls the shared `start_request` flow (`backend/server.py` injects it), which
+classifies the text, matches only active APPROVED templates, starts the selected run, or
+records `AI_TEMPLATE_NO_MATCH` and starts nothing. A channel with a trigger never reaches
+content matching, so a scoped trigger is not bypassed. This wiring was added after the
+original review; the old "not on this path" finding no longer applies.
 
 **Notifications:** there is no backend notification module (`backend/src/` has none).
 A `notification` step is simulated (`steps.py:186`) and the dashboard bell derives its
 items from runs/templates (`dashboard/src/features/notifications/NotificationsView.tsx`).
-Real delivery happens in `outbound.py` (terminal Gmail/Telegram after Gate 2).
+Terminal Gmail/Telegram delivery happens after Gate 2 through
+`outbound.py` → `integrations.DeliveryService` → `delivery_outbox.py`; it is simulated only
+when no integration credential is configured.
 
 **Documents:** three layers coexist — `documents.py` (legacy ad-hoc builders),
 `document_service.py` (uploaded template library), `document_engine.py`
@@ -99,9 +144,9 @@ Real delivery happens in `outbound.py` (terminal Gmail/Telegram after Gate 2).
 classes.
 
 **Placeholder API:** `src/secure_api/` is still registered
-(`server.py:50`, `/api/resources`) although its `DatabaseConnection.connect()` is a
+(`server.py:275`, `/api/v1/resources`) although its `DatabaseConnection.connect()` is a
 no-op and `init_database`/`shutdown_database` are never called; `tests/secure_api/`
-contains only fixtures.
+contains only fixture tests. See `CLEANUP_INVENTORY.md`.
 
 Legend for the table in §4a/§3: **implemented** = code exists and is reachable,
 **tested** = a test exercises it, **verified** = a run in this repository proved it.
@@ -117,9 +162,10 @@ Legend for the table in §4a/§3: **implemented** = code exists and is reachable
 | Gate 1 and Gate 2 as fixed engine interrupts, decisions claimed once under a row lock, `pendingApproval` with `gate` | yes | yes | yes |
 | Sequential execution, `EXECUTION_STARTED`, checkpointing, restart recovery, no repeated completed steps | yes | yes | yes |
 | Pause / resume / cancel / failure, one terminal `EXECUTION_CLOSED`, cancel-vs-failure race protection | yes | yes | yes |
-| Document intake (PDF/TXT extraction, upload pause), template library generation (DOCX/XLSX/PDF/JSON), download route | yes | yes | yes |
+| Document intake (PDF text and JPG/PNG OCR with explicit 4xx/503 errors, upload pause), template library generation (DOCX/XLSX/PDF/JSON), download route | yes | yes | yes |
 | Attachments on terminal Gmail/Telegram steps (10 MB limit), recipient mode manual/AI | yes | yes | yes |
-| Real outbound delivery through the shared vault, with `simulated` mode when the plan is simulated | yes | yes (simulated + unreachable vault) | **no live provider send** |
+| Real outbound delivery through the canonical `integrations` `DeliveryService`, with `simulated` mode when no credential is configured | yes | yes (simulated, unreachable vault, mocked providers) | **no live provider send** |
+| Durable delivery ledger (`workflow_deliveries`): stable id, atomic claim, bounded retries, PENDING/ATTEMPTING/DELIVERED/FAILED/UNCERTAIN, operator resolution, no resend after uncertainty | yes | yes (outbox, routes, crash-before/after-send tests) | yes (PostgreSQL; providers mocked) |
 | Audit integration: exact action names, details as ids/counts/hashes only, actor/role/source, `<type>:<id>` targets | yes | yes | yes |
 | Provenance sealing on close, idempotent retry, visible seal status, never changes the outcome | yes | yes | yes |
 | Dashboard: workflows editor, runs/timeline, documents, whitelist, workspace settings, setup wizard, notifications, tours | yes | typecheck + build + dev-server smoke | login screen rendered; authenticated screens not reachable in this environment |
@@ -137,8 +183,8 @@ No duplicate page or second API client was found.
 | 2 | Manual template creation | `WorkflowEditor` → `POST /api/templates` (canvas, not a file upload) | matches `CreateTemplateRequest` | covered |
 | 3 | AI template drafting | “Generate with AI” dialog in `WorkflowsView` | `POST /api/templates/generate` | covered; response handles `{template}` and `{needsClarification}` |
 | 4 | AI clarification flow | transcript in the same dialog, second answer builds on the question | same endpoint | covered (Enter/Ctrl+Enter, per-message rendering) |
-| 5 | Pending template review | pending filter/status in the table | `GET /api/templates?status=PENDING` | **partial**: no review detail, diff or version history (`GET …/versions` unused) |
-| 6 | Approval and rejection | status switch (toggle) → approve/activate | `…/approve` used; `…/reject` **never called** | **partial**: approve only; no reject form even though `rejectTemplate()` exists |
+| 5 | Pending template review | pending filter + `TemplateReviewPanel` | `GET /api/templates?status=PENDING`, `GET …/versions` | covered after Task 4: review detail, reject form and version history |
+| 6 | Approval and rejection | `TemplateReviewPanel` → approve/reject with comments | `…/approve`, `…/reject` | covered after Task 4 |
 | 7 | Activation / deactivation | switch + “Deactivate workflow” confirm | `…/activate`, `DELETE /api/templates/{id}` | covered (soft deactivate, copy says history is kept) |
 | 8 | Instance listing | `RunsView`, `StatusBadge`, start dialog | `GET /api/instances`, `POST /api/instances` (`templateId`, `input`) | covered; loading/empty/error states |
 | 9 | Execution details | `RunDetail`: header, input, timeline, per-step status | `GET /api/instances/{id}` | covered (documents, extracted text, failures) |
@@ -148,7 +194,7 @@ No duplicate page or second API client was found.
 | 13 | Document upload and processing | `DocumentsView` upload modal, `RunDetail` intake upload | `POST /api/documents/templates`, `POST /api/instances/{id}/intake` | covered; `.docx/.xlsx/.pdf/.json` and intake `.pdf/.jpg/.png`, extraction shown |
 | 14 | Generated output download | Documents list download, “Open document” per step | `GET /api/documents/{kind}/{id}/download`, `GET /api/instances/{id}/documents/{stepId}` | covered; blob download with filename, popup-blocked error |
 | 15 | Notification and delivery status | bell/`NotificationsView`, Gate 2 delivery preview | derived from `GET /api/instances?status=PAUSED` + `GET /api/templates?status=PENDING` | **partial**: no delivery ledger, notification step is simulated by design |
-| 16 | Audit history and provenance | `AuditView`, `AuditTrailList`, `HashChainInspector` | `GET /api/v1/audit/events`, `GET …/events/{id}`, `POST …/verify` | **partial**: audit chain visible; run seal/provenance is not shown (`InstanceDetail` omits it) |
+| 16 | Audit history and provenance | `AuditView`, `AuditTrailList`, `HashChainInspector`, `RunDetail` provenance panel | `GET /api/v1/audit/events`, `GET …/events/{id}`, `POST …/verify`, `GET /api/instances/{id}` | covered after Task 4: audit chain and run seal status are shown |
 
 Integration findings (P1 unless noted):
 
@@ -159,19 +205,19 @@ Integration findings (P1 unless noted):
    returns 503 `GOOGLE_NOT_CONFIGURED` here, and the dev-identity form is hidden unless
    `VITE_DEV_IDENTITIES=true`. So every authenticated screen is unreachable in this repo
    configuration.
-2. **No template rejection UI.** `rejectTemplate()` is exported but unused; the status
-   switch silently sends an approve for a PENDING draft (no comments, no reason field).
-3. **No pending review detail / version history / match preview.** `GET …/versions` and
-   `POST /templates/match` are not called anywhere in the dashboard.
-4. **Provenance is dropped by the client type.** The backend `detail` returns
-   `provenance`, but `InstanceDetail` in `types.ts` has only `instance`, `stepRuns`,
-   `pendingApproval`, so the run screen cannot display the seal state.
+2. **Resolved in Task 4** — rejection is in `TemplateReviewPanel` with a comments field;
+   `rejectTemplate()` is now called.
+3. **Resolved in Task 4** — pending review detail and version history are shown;
+   `/templates/match` remains a dry-run API not used by the UI.
+4. **Resolved in Task 4** — `InstanceDetail` includes `provenance` and the run screen shows
+   the seal state.
 5. **No delivery status after Gate 2.** Notifications exist only for paused runs and
    pending templates; the `JOB_DELIVERED` outcome is visible only in the audit trail.
-6. **Dead duplicate files.** `src/api/nodes.ts`, `src/lib/nodeCatalog.ts`,
-   `StepNode.tsx`, `NodeSettingsFields.tsx` and `AIGeneratorChatModal.tsx` are unreferenced;
-   the editor keeps its own `NodeRegistry` instead of `GET /api/nodes`, and
-   `/api/nodes/health` plus `/api/ai/health` are unused.
+6. **Dead duplicate files (still open).** `src/api/nodes.ts`, `src/lib/nodeCatalog.ts`,
+   `StepNode.tsx`, `NodeSettingsFields.tsx` and `AIGeneratorChatModal.tsx` remain
+   unreferenced; the editor keeps its own `NodeRegistry` instead of `GET /api/nodes`, and
+   `/api/nodes/health` plus `/api/ai/health` are unused by the UI. Classified in
+   `CLEANUP_INVENTORY.md`; nothing removed.
 7. **P2 — non-JSON errors crash the parser.** `request()` calls `JSON.parse` on any 2xx/4xx
    body, so an HTML 502/500 from a proxy surfaces as `SyntaxError` instead of the server
    message.
@@ -230,7 +276,7 @@ authenticated flow could be run because no sign-in path succeeds here.
 | Match only `is_active = True` | `template_service.py:352-353` (`_candidates` = active + `APPROVED`) | ✅ |
 | No `approval` step type in a template | `rules.py` (`FORBIDDEN_STEP_TYPES`) and the `drafter.py:34-35` prompt | ✅ |
 | AI-drafted templates stay `PENDING` and run once | `initial_review` + `template_executable(..., run_once=True)` | ✅ |
-| Async contract tests with mocked Ollama and real audit validation | `tests/ai_intent/` + the 970-test run | ✅ |
+| Async contract tests with mocked Ollama and real audit validation | `tests/ai_intent/`, delivery/outbox suites and the current 1081-test run | ✅ |
 
 - **Tests adapted to the merged contracts** (no assertion weakened or deleted): fixtures
   `create → activate`; manual-create expectations now APPROVED+inactive; rejection/versioning cases
@@ -265,8 +311,9 @@ longer describes the current tree.
 `AuditTrailList.tsx`) changed inside the audit module. They are accepted only as an explicit
 exception because they originate from `develop`; the audit owner must review them.
 
-Verification after the merge: backend `pytest tests -q` → **971 passed / 0 failed / 0 skipped**
-(`tests/audit` alone: 566 passed); dashboard `npx tsc -b` and `npm run build` → exit 0.
+Verification after the merge at that time (historical): backend `pytest tests -q` →
+**971 passed / 0 failed / 0 skipped** (`tests/audit` alone: 566 passed); dashboard
+`npx tsc -b` and `npm run build` → exit 0. Current count: **1081 passed** (see §0).
 
 ## 5. Testing and Verification
 
@@ -275,17 +322,21 @@ Commands (from `backend/`, PostgreSQL 16 on `127.0.0.1:5433`):
 ```
 export CASE_TEST_ADMIN_URL='postgresql://postgres:postgres@127.0.0.1:5433/postgres'
 .venv/Scripts/python.exe -m pytest tests -q
-→ 970 passed, 0 failed, 0 skipped, 1 warning in 40.53s  (exit 0)
+→ 1081 passed, 0 failed, 0 skipped, 3 warnings in 51.20s  (exit 0)
 ```
+
+The 970/971 results quoted later in this document are historical snapshots from earlier
+tasks, not the current suite.
 
 - The one warning is develop's: `import fitz` is deprecated in PyMuPDF 2.2 (use `import pymupdf`).
 - `python -m compileall -q src server.py` → OK.
 - Dashboard: `npm run build` (`tsc -b && vite build`) → built in 498ms, 83 modules, exit 0;
   one chunk-size warning (588.62 kB, pre-existing).
-- Migrations: `001`–`013`, no duplicate numbers; applied by `src/storage/migrate.py` in order.
+- Migrations: `001`–`014`, no duplicate numbers; applied by `src/storage/migrate.py` in order.
 - **No Python linter/type checker is configured** (`backend/` has `pytest.ini` only), so no lint
   run was claimed.
-- The full suite was 881 passed / 0 failed before the merge and 970 / 0 after the reconciliation.
+- The full suite was 881 passed before the merge, 970 after that reconciliation, and is
+  **1081 passed** at the current Task 8 state (see §0).
 - Spec conformance was checked by reading `SAMANTHA PROMPT.txt` and grepping the merged code for
   each Phase 2 rule (§4a); it needed no live service.
 - Environment limitations: WeasyPrint imports only with the native GTK/Pango libraries (absent here, so
@@ -301,7 +352,7 @@ The environment was checked without printing any secret:
 | Python / venv | `backend/.venv` Python 3.13.4; `pip check` → "No broken requirements found." |
 | Dependencies | fastapi 0.165, uvicorn, psycopg 3.3.9, langgraph 1.2.24, docxtpl, weasyprint 70.0, pymupdf 2.2, pypdf 7.2.0, reportlab, python-docx, openpyxl, pytesseract, pytest 9.2.0 |
 | PostgreSQL | 16.16 on `127.0.0.1:5433`; roles `case_app`, `case_owner`; databases `case_dev`, `case_test`, `case_test_workflow` |
-| Migrations | 13 files (`001`–`013`), no duplicate numbers; `apply_migrations` is the only applier |
+| Migrations | 13 files (`001`–`013`) at the time; 14 (`001`–`014`) now; `apply_migrations` is the only applier |
 | Ollama | configured model `qwen3.5:9b` (plus `llama3:latest`); `health()` → `reachable: True` at inspection. The E2E run uses a **stub** client, so no live model call was made. |
 | Dashboard | `node_modules` present, Node 26.13.1, npm 11.2.0; `npm run build` → 588.62 kB chunk, exit 0 |
 | Env vars | `.env` defines `DATABASE_URL`, `CASE_MIGRATION_URL`, `CASE_WORKSPACE_ID`, Ollama settings, max steps, roles, notification channels, `AUTH_JWT_SECRET`, `VAULT_MASTER_KEY`, Google/SMTP settings, `AUTH_PUBLIC_URL`, `DASHBOARD_URL`, `CORS_ORIGINS`, `CASE_OCR_ENABLED` (names only; values not printed) |
@@ -334,9 +385,9 @@ Honest limits: no live Ollama, Gmail, Telegram, OCR or browser click-through was
 separate task that rendered the login screen**; the two are separate tasks, not contradictory
 findings. The `notification` step, and therefore its delivery report, remains simulated by design.
 
-### 5b. Final re-run before push (TASK 5)
+### 5b. Historical re-run before push (TASK 5, superseded by §0)
 
-Re-ran after the merge, unchanged code: backend `pytest tests -q` → **970 passed, 0 failed,
+Re-ran after the merge, unchanged code at that time: backend `pytest tests -q` → **970 passed, 0 failed,
 0 skipped, 1 warning in 40.44 s**; dashboard `npx tsc -b` → exit 0 and `npm run build` →
 exit 0 (588.62 kB chunk warning). No test was added, removed, skipped or weakened since the
 earlier 970 run, so the count matches the previously reported result exactly. `git diff --check`
@@ -344,16 +395,15 @@ reports no whitespace errors and `git diff --cached` is empty. Nothing is staged
 
 ## 6. Remaining Issues
 
-1. **Inbound messages bypass AI classification (P0).** `src/ingress/dispatcher.py` calls
-   `InstanceService.start` on a trigger template; `start_request()` is never called outside
-   its tests, so `AI_TEMPLATE_SELECTED`/`AI_TEMPLATE_NO_MATCH` never happen for a real
-   inbound request. *Fix:* wire the dispatcher to `start_request` (or an explicit
-   classify-then-start step) from `backend/server.py`, or document trigger-first routing
-   and remove the unused entry point. Ingress is another module, so this needs its owner.
+1. **Resolved — inbound classification is wired.** `backend/server.py` passes
+   `start_request` into `build_ingress_runtime`; the dispatcher uses it when a channel has no
+   trigger template, so `AI_TEMPLATE_SELECTED`/`AI_TEMPLATE_NO_MATCH` are reachable for
+   free-form inbound requests. Trigger-first routing is preserved. See §0 and §2a.
 2. **`src/secure_api/` is a registered placeholder (P0).** `resources_router` is mounted at
-   `/api/resources` with a stub DB layer (`no-op connect`, its own `init_database` never
-   called) and no real tests. *Fix:* remove `resources_router` from `backend/server.py` and
-   the package, or port it to the shared `Database` with tests.
+   `/api/v1/resources` (not `/api/resources`) with a stub DB layer (`no-op connect`, its own
+   `init_database` never called) and only fixture tests. *Fix:* remove `resources_router` from
+   `backend/server.py` and the package, or port it to the shared `Database` with tests. See
+   `CLEANUP_INVENTORY.md`; no change without the owner's approval.
 3. **Dependency trees are tracked on `develop` (P0 for publishing).** `git ls-files` lists
    **4,537** files under `venv/` (3,767) and `.venv/` (770) of 4,851 tracked files. The merge
    did not add them, but they are in the branch history. *Fix:* `git rm -r --cached venv .venv`
@@ -365,19 +415,20 @@ reports no whitespace errors and `git diff --cached` is empty. Nothing is staged
 5. **The merge is committed but not pushed** (needs explicit approval to push).
 6. **Three audit actions are not in the Audit catalogue (P1).** `WORKFLOW_TRIGGER_SCOPE_SKIPPED`,
    `WORKFLOW_TRIGGER_NO_MATCH` and `ATTACHMENT_UPLOADED` fall back to `log_pending_mapping`.
-   *Fix:* request them from the Audit owner in `backend/src/audit/catalogue.py`; callers already
-   degrade safely.
+   Handoff prepared in [`AUDIT_HANDOFF.md`](AUDIT_HANDOFF.md) with proposed enum members and
+   strict details models; approval and the catalogue edit belong to the Audit owner. Callers
+   already degrade safely and need no change once the actions exist.
 7. **The dashboard cannot sign in without the external gateway (P1).** It sends `x-operator-id`,
    which `backend/src/security/deps.py` ignores (live 401); Google returns
    `GOOGLE_NOT_CONFIGURED` (503) and the dev-identity form is hidden. No authenticated screen
    was verified in TASK 4. *Fix:* ship/implement the gateway identity path, or restore a real
    legacy identity endpoint.
-8. **Dashboard gaps (P1/P2).** No reject action (`rejectTemplate()` unused),
-   no pending-review detail/version history/match preview (`…/versions`, `/templates/match`),
-   `provenance` missing from `InstanceDetail`, no delivery ledger, and dead duplicates
+8. **Dashboard gaps (P1/P2).** Rejection, pending-template review, version history and
+   provenance were added in Tasks 4–5. Still open: no dashboard panel for the delivery
+   ledger (`GET /api/instances/{id}/deliveries`), and the unreferenced duplicate closure
    (`dashboard/src/api/nodes.ts`, `lib/nodeCatalog.ts`, `StepNode.tsx`,
    `NodeSettingsFields.tsx`, `AIGeneratorChatModal.tsx`); `/api/nodes` and its health route
-   are unused.
+   remain unused by the UI. See `CLEANUP_INVENTORY.md`.
 9. **Duplicate `DocumentError` classes (P1).** `backend/src/workflow/document_engine.py` and
    `backend/src/workflow/documents.py`. *Fix:* unify on one class, keep failure codes stable.
 10. **Environment-only paths are unverified (P1).** WeasyPrint native libraries are absent
@@ -392,12 +443,15 @@ reports no whitespace errors and `git diff --cached` is empty. Nothing is staged
 
 - **P0** Get explicit approval to remove `venv/` and `.venv/` from tracking, then commit the removal
   with a `.gitignore` change in its own commit.
-- **P0** Wire ingress classification to `start_request`, or document trigger-first routing and retire
-  the unused entry point (with the Ingress owner).
-- **P1** Remove the `resources_router` placeholder or port `src/secure_api/` to the shared `Database`.
-- **P1** Decide and implement the dashboard sign-in path (gateway or a real legacy endpoint), then
-  add the reject, pending-review, version-history and provenance UI.
-- **P1** Unify `DocumentError`; remove or import the dead dashboard duplicates; use `/api/nodes`.
+- ~~**P0** Wire ingress classification to `start_request`~~ — done; trigger-first routing is
+  preserved and free-form channels are classified.
+- **P1** Remove the `/api/v1/resources` placeholder or port `src/secure_api/` to the shared
+  `Database` (owner approval required; see `CLEANUP_INVENTORY.md`).
+- **P1** Decide and implement the dashboard sign-in path (gateway or a real legacy endpoint);
+  then add the delivery-ledger panel.
+- **P1** Resolve the dead dashboard catalogue closure; use `GET /api/nodes` as the editor's
+  source or remove the duplicates after approval.
+- **P1** Unify `DocumentError` (still two classes).
 - **P1** Install GTK/Pango and Tesseract, or keep the fallbacks documented; prove one real Gmail and
   one real Telegram send behind an opt-in marker.
 - **P2** Record the `012` decision in `UNIFICATION_PLAN.md`; read provenance from Audit; commit or
@@ -409,9 +463,10 @@ reports no whitespace errors and `git diff --cached` is empty. Nothing is staged
 The Workflow Module **is integrated with the latest `develop` (`2970333`) through merge `12005be`**,
 which is committed on `feature/ai-intent` (4 commits ahead of `origin/develop`, 17 ahead of
 `origin/feature/ai-intent`, 0 behind either; parents `7d3e5dd` + `2970333` preserved). The backend
-suite is **970/970** on re-run, the dashboard typechecks and builds, and every Phase 2 rule of the
-specification is met (§4a). The AI lifecycle, gates, execution/recovery, documents, simulated
-delivery and audit paths are implemented and tested.
+suite is **1081/1081** on re-run, the dashboard typechecks and builds, and every Phase 2 rule of the
+specification is met (§4a). The AI lifecycle, gates, execution/recovery, documents, durable
+delivery ledger, simulated fallback and audit paths are implemented and tested; live provider
+sends remain unverified.
 
 It is **not ready to publish as finished**: publishing the branch would still expose the tracked
 dependency trees, inbound classification is never reached from ingress, `secure_api` is a live
@@ -422,7 +477,7 @@ WeasyPrint remain unexercised. See §6 for the ordered blockers.
 
 - [x] The merge with `develop` is reviewed and committed on `feature/ai-intent` (no force-push, no history rewrite; both parents preserved).
 - [x] `git status`/`git diff --check` are clean apart from intentionally uncommitted local files; nothing is staged.
-- [x] The full backend suite passes (971 passed / 0 failed / 0 skipped) on a fresh test database after the develop sync (§4b).
+- [x] The full backend suite passes (**1081 passed / 0 failed / 0 skipped**) on the isolated test database at the Task 8 state (§0).
 - [ ] The dashboard builds (yes) **and** the workflow/runs/documents screens are checked against the API (only the login screen was exercised; authenticated flows were not).
 - [x] No Workflow Module change modifies `backend/src/audit/` or `docs/audit/`. After the upstream develop sync (§4b, merge `06137a1`), `backend/src/audit/queries.py` and `backend/tests/audit/test_provenance.py` **do** differ from the base commit, but only because upstream `develop` `16bfd4f` changed them; both are flagged for audit-owner review and are not presented as module work.
 - [ ] One real Gmail and one real Telegram delivery are verified, and delivery is never claimed without evidence.
@@ -430,4 +485,4 @@ WeasyPrint remain unexercised. See §6 for the ordered blockers.
 - [x] The specification file has been read and the module checked against its Phase 2 rules (§4a).
 - [ ] `SAMANTHA PROMPT.txt` is committed (or deliberately left untracked).
 - [ ] No dependency trees are tracked (`venv/`, `.venv/` ≈ 4,537 files), and the legacy/log trees are ignored.
-- [x] This document matches the tested code and the final `06137a1` state.
+- [x] This document matches the tested code and the Task 8 state; §0 is the authoritative current-status section.

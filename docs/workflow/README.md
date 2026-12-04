@@ -3,7 +3,15 @@
 This page describes what the workflow engine does **today**, as implemented in
 `backend/src/workflow/` and `backend/src/ai_intent/`. The wider unification plan
 is in [`UNIFICATION_PLAN.md`](UNIFICATION_PLAN.md); the audit rules it relies on
-are in [`../audit/README.md`](../audit/README.md).
+are in [`../audit/README.md`](../audit/README.md). Current status, test counts and the
+verification matrix are in [`PROGRESS.md`](PROGRESS.md) §0; the audit request is in
+[`AUDIT_HANDOFF.md`](AUDIT_HANDOFF.md).
+
+**Ingress routing:** a channel with an active trigger template is routed trigger-first. If
+no trigger template accepts that channel, `backend/server.py` injects the shared
+`start_request` flow, which classifies the text and starts an active APPROVED template or
+records `AI_TEMPLATE_NO_MATCH` and starts nothing. Content matching never bypasses a
+scoped trigger.
 
 ## 1. Request matching (`ai_intent/request_flow.py`, `ai_intent/matcher.py`)
 
@@ -90,6 +98,13 @@ run before it moves.
   text layer (`pypdf`) and falls back to OCR (`pytesseract` + Tesseract) for
   images. Encrypted or unreadable PDFs, missing text layers and OCR problems
   raise a stable `FileReadError` code (`PDF_ENCRYPTED`, `OCR_UNAVAILABLE`, …).
+* `submit_intake` forwards the reader's **status and code** rather than flattening
+  everything to 422: invalid/unsupported/corrupt input is 4xx (`EMPTY_FILE`,
+  `UNSUPPORTED_FILE_TYPE`, `FILE_TYPE_NOT_ALLOWED`, `PDF_ENCRYPTED`, `PDF_UNREADABLE`),
+  oversized input is 413 (`FILE_TOO_LARGE`), and a missing capability is 503
+  (`PDF_READER_UNAVAILABLE`, `OCR_UNAVAILABLE`, `OCR_DISABLED`, and `NO_READABLE_TEXT`
+  for a scanned PDF with no text layer). The envelope carries the specific code, and
+  `details.code` is kept for older clients.
 * On success the run logs `ATTACHMENT_EXTRACTED` (file hash, byte and character
   counts) inside a row-locked transaction that also claims the paused status, so
   a second upload or a cancel cannot race it. When the step has an
@@ -131,13 +146,20 @@ run before it moves.
 
 ## 5. Simulated functionality, dependencies and limitations
 
-Simulated, on purpose:
+Delivery is **live when configured, simulated otherwise**:
 
-* **Delivery** (`gmail`, `telegram` steps) is sent as
-  `{"delivered": false, "mode": "simulated"}` and audited as `JOB_DELIVERED`
-  with `delivered: false`. Nothing leaves the server; the notification step is
-  likewise `SIMULATED`. The Vault credential is loaded just-in-time when it
-  exists, and only `credentialLoaded` is recorded.
+* Terminal `gmail`/`telegram` steps call the canonical
+  `backend/src/integrations/` `DeliveryService` (provider code stays in `gmail.py` /
+  `telegram.py`). With no integration credential the service returns
+  `{"delivered": false, "mode": "simulated"}` and no delivery row is written.
+* A live attempt is recorded in `workflow_deliveries` through
+  `workflow/delivery_outbox.py`: stable `uuid5` id per `(instance, step)`, one atomic
+  claim, bounded retries for failures that cannot have sent, and
+  PENDING/ATTEMPTING/DELIVERED/FAILED/UNCERTAIN states. A timeout or crash after
+  submission becomes `UNCERTAIN` and is **never resent automatically**; an operator
+  resolves it through the delivery API without sending. This is at-most-once for the
+  uncertain window because neither SMTP nor the Telegram Bot API supports a client
+  idempotency key.
 * `notification` steps never send a real message; `trigger_*` steps only record
   that they matched.
 * `db_query` is read-only, over a fixed table/column allowlist.
@@ -148,19 +170,39 @@ External dependencies:
   matching; every AI path degrades when it is unreachable.
 * PostgreSQL for checkpoints, instances and audit.
 * `pypdf` for PDF text, and `pytesseract` + Tesseract for image OCR (optional;
-  a scanned PDF without a text layer is refused with `PDF_NO_TEXT`).
+  a scanned PDF without a text layer is refused with `NO_READABLE_TEXT`, 503).
 
 Known limitations:
 
-* There is no outbound Gmail/Telegram client: the adapters in
-  `standardization/adapters/` only parse inbound messages, so delivery stays
-  simulated.
+* Outbound Gmail/Telegram clients live in `backend/src/integrations/`, not in
+  `standardization/adapters/` (those parse inbound messages). No live provider send is
+  part of the automated suite; the provider calls are mocked and no production
+  credentials are used.
 * The intake summary is kept in the LangGraph state and the step event, but it is
   not mirrored into `workflow_instances.input`; the run row still shows the
   input it was started with.
 * Reconciling a resumed run re-upserts every replayed event, so a completed
   step's `finished_at` is refreshed while `started_at` is preserved.
-* Template validation is exercised at the service layer in tests; the FastAPI
-  error mapping (422/403/409) is not covered by route-level tests.
+* Template validation is covered at both the service and route layers. HTTP contracts
+  for intake, attachments, node health, matching, template versions and document-template
+  deletion live in `backend/tests/workflow/integration/test_route_contracts.py`.
 * AI-drafting tests stub the drafter model; a live Ollama draft is not part of
-  the suite.
+  the suite. Live OCR, Gmail, Telegram and Google sign-in are likewise unverified.
+
+## 6. Verification status (Task 8, 2026-12-04)
+
+| Level | Examples |
+|---|---|
+| **Mocked** | Ollama (`StubLlm`), Gmail/Telegram providers in delivery tests, attachment storage in route tests |
+| **Simulated** | `notification` steps; delivery when no integration credential is configured (no ledger row) |
+| **Locally verified** | backend **1081 passed** (Audit subset **566**), dashboard `npm run build` exit 0, real PostgreSQL and real HTTP routes |
+| **Externally verified** | **None** — no live Gmail, Telegram, Ollama generation, Tesseract OCR or Google sign-in was exercised |
+
+## 7. Audit fallback
+
+Three routing/attachment actions are not yet in the Audit catalogue
+(`WORKFLOW_TRIGGER_SCOPE_SKIPPED`, `WORKFLOW_TRIGGER_NO_MATCH`, `ATTACHMENT_UPLOADED`).
+They emit a structured `audit.mapping_pending` warning through
+`src/security/whitelist.py::log_pending_mapping` and are **not** persisted or
+hash-chained. The proposed enum/details additions are in
+[`AUDIT_HANDOFF.md`](AUDIT_HANDOFF.md); no audit file is modified by Workflow.

@@ -1,22 +1,8 @@
 import React, { useEffect, useState } from "react";
-import {
-  FiAlertCircle,
-  FiArrowRight,
-  FiLock,
-  FiMail,
-  FiShield,
-} from "react-icons/fi";
+import { FiAlertCircle, FiLock } from "react-icons/fi";
 import { FcGoogle } from "react-icons/fc";
-import {
-  DEMO_IDENTITIES,
-  errorMessage,
-  getIdentity,
-  startGoogleSignIn,
-} from "../../api/client";
+import { startGoogleSignIn } from "../../api/client";
 import { useSession } from "../../context/SessionContext";
-
-/** Local demo identities only work with AUTH_ALLOW_LEGACY_IDENTITY=true. */
-const SHOW_DEV_IDENTITIES = import.meta.env.VITE_DEV_IDENTITIES === "true";
 
 const AUTH_FAILURE_COPY: Record<string, string> = {
   INVITATION_REQUIRED:
@@ -81,38 +67,17 @@ function clearAuthErrorFromUrl(): void {
 }
 
 /**
- * Google is the primary sign-in. The gateway handles OAuth, sets an HttpOnly
- * cookie, and redirects back here; the dashboard never receives the JWT.
- *
- * The legacy email/member-id form is kept behind VITE_DEV_IDENTITIES=true for
- * local demos that run the gateway with AUTH_ALLOW_LEGACY_IDENTITY=true.
+ * Google is the only sign-in. The gateway handles OAuth, sets HttpOnly session
+ * and refresh cookies, and redirects back here; the dashboard never receives
+ * the JWT and never sends an identity header.
  */
 export const Login: React.FC = () => {
-  const { signIn, error: sessionError } = useSession();
-  const [email, setEmail] = useState(() => getIdentity() ?? "");
-  const [busy, setBusy] = useState(false);
+  const { error: sessionError } = useSession();
   const [error, setError] = useState<string | null>(readAuthError);
 
   useEffect(() => {
     clearAuthErrorFromUrl();
   }, []);
-
-  const submit = async (identifier: string) => {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await signIn(identifier);
-    } catch (caught) {
-      setError(
-        errorMessage(caught) === "Request failed (403)."
-          ? "That address is not on this workspace's access list."
-          : errorMessage(caught),
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
 
   return (
     <div className="min-h-dvh w-full bg-background flex items-center justify-center p-4 select-none relative overflow-x-hidden">
@@ -154,76 +119,6 @@ export const Login: React.FC = () => {
         <p className="mt-3 text-center text-[11px] text-faint leading-relaxed">
           Invitation-only: sign in with the Google account an administrator invited.
         </p>
-
-        {SHOW_DEV_IDENTITIES && (
-          <>
-            <div className="mt-6 pt-5 border-t border-subtle">
-              <p className="text-[11px] font-medium text-muted uppercase tracking-wide mb-2">
-                Development identity
-              </p>
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void submit(email);
-                }}
-                className="space-y-3"
-              >
-                <label className="block">
-                  <span className="text-[11px] font-medium text-muted uppercase tracking-wide">
-                    Work email or member id
-                  </span>
-                  <div className="relative mt-1.5">
-                    <FiMail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-faint" />
-                    <input
-                      type="text"
-                      value={email}
-                      onChange={(event) => setEmail(event.target.value)}
-                      placeholder="you@agency.gov.my"
-                      autoComplete="username"
-                      className="w-full bg-background border border-subtle rounded-lg pl-9 pr-3 py-2.5 text-sm text-primary placeholder:text-faint focus:outline-none focus:border-accent-primary/60"
-                    />
-                  </div>
-                </label>
-
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="w-full min-h-11 inline-flex items-center justify-center gap-2 py-2.5 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast font-semibold text-sm transition-colors shadow-md shadow-accent-primary/30 disabled:opacity-60"
-                >
-                  {busy ? (
-                    <span className="w-4 h-4 border-2 border-accent-contrast/40 border-t-accent-contrast rounded-full animate-spin" />
-                  ) : (
-                    <FiArrowRight className="w-4 h-4" />
-                  )}
-                  <span>{busy ? "Checking access…" : "Continue"}</span>
-                </button>
-              </form>
-
-              <div className="mt-4 space-y-1.5">
-                {DEMO_IDENTITIES.map((identity) => (
-                  <button
-                    key={identity.identifier}
-                    type="button"
-                    onClick={() => {
-                      setEmail(identity.identifier);
-                      void submit(identity.identifier);
-                    }}
-                    disabled={busy}
-                    className="w-full min-h-11 flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-subtle bg-surface hover:bg-surface-hover text-xs text-secondary transition-colors disabled:opacity-60"
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <FiShield className="w-3.5 h-3.5 text-accent-primary" />
-                      <span className="truncate">{identity.label}</span>
-                    </span>
-                    <span className="max-w-[45%] truncate font-mono text-[10px] text-faint">
-                      {identity.identifier}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </>
-        )}
 
         <p className="mt-5 flex items-start gap-1.5 text-[11px] text-faint leading-relaxed">
           <FiLock className="w-3.5 h-3.5 shrink-0 mt-0.5" />

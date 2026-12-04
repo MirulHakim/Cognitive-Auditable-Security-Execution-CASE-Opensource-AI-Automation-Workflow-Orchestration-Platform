@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import pytest
 
-from src.ai_intent.drafter import CLARIFY_QUESTION, draft_template
+from src.ai_intent.drafter import CLARIFY_QUESTION, CLARIFY_QUESTION_MS, draft_template
 from src.ai_intent.llm import LlmUnavailable
 from src.audit.repository import InMemoryAuditRepository
 from src.audit.service import AuditService
@@ -377,6 +377,56 @@ async def test_ollama_unavailable_is_an_upstream_error_not_a_bad_draft():
     assert refused.value.status_code == 502
     assert refused.value.code == "UPSTREAM_UNAVAILABLE"
     assert refused.value.details["reason"] == "OLLAMA_UNAVAILABLE"
+    assert templates.created == []
+
+
+@pytest.mark.anyio
+async def test_a_short_malay_prompt_asks_in_malay_without_calling_the_model():
+    llm = _StubLlm(json_value=_draft(DRAFT_STEPS))
+    service, templates = _service(llm)
+
+    result = await service.generate("cuti", _user())
+
+    assert result == {"needsClarification": True, "question": CLARIFY_QUESTION_MS}
+    assert templates.created == []
+    assert llm.json_calls == 0
+
+
+@pytest.mark.anyio
+async def test_the_saved_steps_are_exactly_what_the_model_returned():
+    service, templates = _service(_StubLlm(json_value=_draft(DRAFT_STEPS)))
+
+    await service.generate(PROMPT, _user())
+
+    saved = templates.created[0]["steps"]
+    assert len(saved) == len(DRAFT_STEPS)
+    assert [(step["name"], step["type"]) for step in saved] == [
+        (step["name"], step["type"]) for step in DRAFT_STEPS
+    ]
+    # No gate or extra step is ever appended on the way in.
+    assert all(step["type"] not in {"approval", "gate_1", "gate_2"} for step in saved)
+
+
+@pytest.mark.anyio
+async def test_an_invalid_node_configuration_is_rejected():
+    steps = [
+        {"id": "s1", "name": "Review the request", "type": "review", "description": "", "config": {}},
+        {
+            "id": "s2",
+            "name": "Notify the officer",
+            "type": "notification",
+            "description": "",
+            "config": {"channel": "fax"},
+        },
+    ]
+    service, templates = _service(_StubLlm(json_value=_draft(steps)))
+
+    with pytest.raises(WorkflowError) as refused:
+        await service.generate(PROMPT, _user())
+
+    assert refused.value.status_code == 422
+    rules = {issue["rule"] for issue in refused.value.details["businessRules"]}
+    assert "notification-channel" in rules
     assert templates.created == []
 
 

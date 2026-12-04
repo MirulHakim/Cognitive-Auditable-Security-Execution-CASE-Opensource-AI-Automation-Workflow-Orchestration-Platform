@@ -8,15 +8,12 @@ import React, {
 } from "react";
 import {
   ApiError,
-  clearIdentity,
   errorMessage,
-  getIdentity,
   getMe,
   getProfile,
-  setIdentity,
   signOutSession,
 } from "../api/client";
-import type { Me, Member, Profile } from "../api/types";
+import type { Member, Profile } from "../api/types";
 import { useTheme, type ThemePreference } from "../contexts/ThemeContext";
 
 interface SessionValue {
@@ -26,7 +23,6 @@ interface SessionValue {
   profile: Profile | null;
   loading: boolean;
   error: string | null;
-  signIn: (identifier: string) => Promise<void>;
   signOut: () => void;
   refresh: () => Promise<void>;
   refreshProfile: () => Promise<void>;
@@ -39,12 +35,10 @@ const SessionContext = createContext<SessionValue | null>(null);
 /**
  * One source of truth for "who is signed in and what may they do".
  *
- * Two sign-in mechanisms converge here:
- *  - Google OAuth: the gateway sets an HttpOnly JWT cookie and GET /me resolves
- *    it; nothing is stored in localStorage.
- *  - Development identity switch: a member id/email in localStorage, kept for
- *    the old demo flow when AUTH_ALLOW_LEGACY_IDENTITY is enabled.
- * In both cases /me is the single source of truth for role and permissions.
+ * The only sign-in mechanism is the gateway's Google OAuth: it sets HttpOnly
+ * session and refresh cookies, and GET /me resolves them. Nothing is stored in
+ * JavaScript and no request carries an identity header, so /me is the single
+ * source of truth for the member, role and permissions.
  */
 export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [member, setMember] = useState<Member | null>(null);
@@ -53,21 +47,11 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async (identifier: string) => {
-    setIdentity(identifier);
-    const me: Me = await getMe();
-    setMember(me.operator);
-    setPermissions(me.permissions);
-    const loaded = await getProfile().catch(() => null);
-    setProfile(loaded?.profile ?? null);
-  }, []);
-
   useEffect(() => {
-    const identifier = getIdentity();
     let cancelled = false;
 
-    // Always ask /me once: with no localStorage identity this is the only way
-    // to discover an OAuth session from the HttpOnly cookie.
+    // Always ask /me once: the HttpOnly session cookie is the only identity
+    // source, so this is how a Google sign-in is discovered after the redirect.
     getMe()
       .then((me) => {
         if (cancelled) return;
@@ -84,18 +68,16 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       })
       .catch((caught: unknown) => {
         if (cancelled) return;
-        // Only the server rejecting this identity ends the session. A 5xx or an
-        // unreachable API is an outage, not a sign-out: keep the stored identity
-        // so signing in again (or a retry) works as soon as the API is back.
+        // Only the server rejecting the session ends it. A 5xx or an
+        // unreachable API is an outage, not a sign-out: a retry (or signing in
+        // again) works as soon as the API is back.
         const status = caught instanceof ApiError ? caught.status : 0;
         const rejected = status === 401 || status === 403;
-        if (rejected) clearIdentity();
         setMember(null);
         setPermissions([]);
         setProfile(null);
-        setError(
-          rejected && status === 401 && !identifier ? null : errorMessage(caught),
-        );
+        // A missing session (401) is the sign-in screen, not an outage banner.
+        setError(rejected && status === 401 ? null : errorMessage(caught));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -106,21 +88,10 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const signIn = useCallback(
-    async (identifier: string) => {
-      setError(null);
-      const trimmed = identifier.trim();
-      if (!trimmed) throw new Error("Enter your work email to continue.");
-      await load(trimmed);
-    },
-    [load],
-  );
-
   const signOut = useCallback(() => {
-    // Clear the server session (refresh token + JWT cookies) as well as the
-    // development identity. Fire-and-forget so the UI changes immediately.
+    // Clear the server session (refresh token + JWT cookies). Fire-and-forget
+    // so the UI changes immediately.
     void signOutSession();
-    clearIdentity();
     setMember(null);
     setPermissions([]);
     setProfile(null);
@@ -150,7 +121,6 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       profile,
       loading,
       error,
-      signIn,
       signOut,
       refresh,
       refreshProfile,
@@ -162,7 +132,6 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       profile,
       loading,
       error,
-      signIn,
       signOut,
       refresh,
       refreshProfile,

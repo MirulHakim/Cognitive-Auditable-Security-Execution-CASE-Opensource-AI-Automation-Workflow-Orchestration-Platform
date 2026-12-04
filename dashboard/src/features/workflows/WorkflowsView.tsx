@@ -1,9 +1,11 @@
 import React, { useMemo, useState } from "react";
-import { FiPlus, FiStar, FiX, FiCpu } from "react-icons/fi";
+import { FiPlus, FiStar, FiX, FiCpu, FiInbox } from "react-icons/fi";
 import WorkflowTable from "./components/list/WorkflowTable";
 import WorkflowStatsBar, { type StatusFilter } from "./components/list/WorkflowStatsBar";
 import WorkflowSearchBar, { type CategoryFilter } from "./components/list/WorkflowSearchBar";
 import ConfirmModal from "../../components/ConfirmModal";
+import TemplateReviewPanel from "./components/TemplateReviewPanel";
+import RequestDraftModal from "./components/RequestDraftModal";
 import { useWorkflowData } from "./useWorkflowData";
 import { useSession } from "../../context/SessionContext";
 import { errorMessage, generateTemplate } from "../../api/client";
@@ -33,7 +35,11 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) =
   const [selectedCategory, setSelectedCategory] = useState<CategoryFilter>("all");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [workflowToDelete, setWorkflowToDelete] = useState<string | null>(null);
+  // Template whose review detail + version history is open, or null.
+  const [reviewTemplateId, setReviewTemplateId] = useState<string | null>(null);
   const [isGenerateOpen, setIsGenerateOpen] = useState(false);
+  // Explicit operator action for one unmatched request; never automatic.
+  const [isRequestDraftOpen, setIsRequestDraftOpen] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [generating, setGenerating] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
@@ -144,6 +150,17 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) =
             </button>
           )}
 
+          {canGenerate && (
+            <button
+              type="button"
+              onClick={() => setIsRequestDraftOpen(true)}
+              className="inline-flex min-h-11 w-full items-center justify-center gap-2 px-4 py-2 rounded-lg border border-subtle bg-surface text-secondary hover:bg-surface-hover font-semibold text-xs transition-all active:scale-95 sm:w-auto"
+            >
+              <FiInbox className="w-4 h-4" />
+              Draft for a request
+            </button>
+          )}
+
           {canCreate && (
             <button
               type="button"
@@ -237,6 +254,7 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) =
             setSelectedCategory("all");
             setStatusFilter("all");
           }}
+          onReview={setReviewTemplateId}
           onSelectWorkflow={(workflowId) => onOpenBuilder?.(workflowId)}
         />
       )}
@@ -257,6 +275,33 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) =
         }}
         onCancel={() => setWorkflowToDelete(null)}
       />
+
+      {reviewTemplateId && (
+        <TemplateReviewPanel
+          templateId={reviewTemplateId}
+          canApprove={can("template:approve")}
+          canEdit={can("template:edit")}
+          onClose={() => setReviewTemplateId(null)}
+          onChanged={(message) => {
+            data.setNotice(message);
+            data.refresh();
+          }}
+        />
+      )}
+
+      {isRequestDraftOpen && (
+        <RequestDraftModal
+          onClose={() => setIsRequestDraftOpen(false)}
+          onDrafted={(template) => {
+            setIsRequestDraftOpen(false);
+            data.setNotice(
+              `${template.name} drafted — pending review, inactive, and runs once for that request.`,
+            );
+            data.refresh();
+            onOpenBuilder?.(template.templateId);
+          }}
+        />
+      )}
 
       {isGenerateOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">

@@ -19,7 +19,7 @@ import logging
 from typing import Any
 from uuid import UUID, uuid4
 
-from ..ai_intent.drafter import CLARIFY_QUESTION, draft_template
+from ..ai_intent.drafter import clarify_question, draft_template
 from ..ai_intent.llm import LlmClient, LlmUnavailable
 from ..ai_intent.matcher import MatchResult, match_template, match_templates
 from ..audit.catalogue import AuditAction
@@ -193,7 +193,7 @@ class TemplateService:
                 ) from None
 
         if len(prompt.strip()) < 20:
-            return {"needsClarification": True, "question": CLARIFY_QUESTION}
+            return {"needsClarification": True, "question": clarify_question(prompt)}
 
         # TEMPLATE_REQUESTED happens before any state exists, so it is its own
         # short transaction; the prompt itself is never stored, only its hash.

@@ -30,7 +30,7 @@ from ..storage.database import Database
 from .config import get_workflow_settings
 from .documents import resolve_document
 from .engine import WorkflowEngine
-from .errors import conflict, not_found, unprocessable
+from .errors import WorkflowError, conflict, not_found, unprocessable
 from .instance_repo import InstanceRepo, instance_to_json
 from .outbound import DeliveryError, latest_ai_text, resolve_plan
 from .schemas import (
@@ -220,6 +220,15 @@ class InstanceService:
 
     async def list(self, filters: dict[str, str]) -> list[dict[str, Any]]:
         return await self._instances.list(filters)
+
+    async def exists(self, instance_id: str) -> bool:
+        """True when this request already owns a run.
+
+        A request-specific draft uses the request's `execution_id` as its run-once
+        instance id (D2), so an existing row means the request was already
+        handled: no second draft may be generated for it.
+        """
+        return await self._instances.get(instance_id) is not None
 
     async def detail(self, instance_id: str) -> dict[str, Any]:
         instance = await self._instances.get(instance_id)
@@ -633,7 +642,12 @@ class InstanceService:
                 file_name=file_name, mime_type=mime_type, data=data, accepted=accepted
             )
         except FileReadError as exc:
-            raise unprocessable(exc.message, {"code": exc.code}) from None
+            # Keep the reader's status: a bad upload is 4xx, while a missing
+            # PDF/OCR dependency is 503. The specific code stays on the
+            # envelope as well as in details for existing clients.
+            raise WorkflowError(
+                exc.status_code, exc.code, exc.message, {"code": exc.code}
+            ) from None
 
         digest = file_hash(data)
         instruction = gate.get("instruction")

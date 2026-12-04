@@ -1,0 +1,193 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { InstanceDetail, PendingApproval, StepRun } from "../../api/types";
+import { RunDetail } from "./RunDetail";
+
+const api = vi.hoisted(() => ({
+  getInstance: vi.fn(),
+  respondInstance: vi.fn(),
+  cancelInstance: vi.fn(),
+  uploadIntake: vi.fn(),
+  openInstanceDocument: vi.fn(),
+}));
+
+vi.mock("../../api/client", () => ({
+  ...api,
+  errorMessage: (error: unknown) =>
+    error instanceof Error ? error.message : "Something went wrong.",
+}));
+
+const base: InstanceDetail = {
+  instance: {
+    instanceId: "i-1",
+    templateId: "t-1",
+    templateName: "Refund case",
+    templateVersion: 1,
+    steps: [
+      { id: "review-1", name: "Review the case", type: "review", description: "" },
+      {
+        id: "send-1",
+        name: "Send the outcome",
+        type: "gmail",
+        description: "",
+        config: { emailRecipient: "ops@example.com" },
+      },
+    ],
+    status: "PAUSED",
+    currentStep: "gate_1",
+    cursorIndex: 0,
+    input: { subject: "Refund" },
+    createdBy: "u-operator",
+    createdAt: "2026-12-04T10:00:00Z",
+    updatedAt: "2026-12-04T10:05:00Z",
+  },
+  stepRuns: [],
+  pendingApproval: {
+    kind: "approval",
+    instanceId: "i-1",
+    stepNumber: 2,
+    totalSteps: 4,
+    step: { id: "gate_1", name: "Gate 1 — approve the plan", type: "review", description: "" },
+  },
+  provenance: {
+    status: "SEALED",
+    provenanceId: "prov-1",
+    attempts: 1,
+  },
+};
+
+function withRuns(runs: StepRun[], overrides: Partial<InstanceDetail> = {}): InstanceDetail {
+  return { ...base, stepRuns: runs, ...overrides };
+}
+
+function renderDetail(detail: InstanceDetail, canRespond = true, onNotice = vi.fn()) {
+  api.getInstance.mockResolvedValue(detail);
+  return render(
+    <RunDetail
+      instanceId="i-1"
+      canRespond={canRespond}
+      canCancel={false}
+      onBack={vi.fn()}
+      onNotice={onNotice}
+    />,
+  );
+}
+
+beforeEach(() => {
+  api.respondInstance.mockResolvedValue({
+    ...base,
+    instance: { ...base.instance, status: "COMPLETED", currentStep: null },
+    pendingApproval: null,
+    provenance: { status: "SEALED", provenanceId: "prov-1" },
+  });
+});
+
+describe("RunDetail", () => {
+  it("shows the run detail and its audit provenance", async () => {
+    renderDetail(withRuns([]));
+
+    await screen.findByText("Refund case");
+    expect(screen.getByText("Sealed in the audit trail")).toBeInTheDocument();
+    expect(screen.getByText("prov-1")).toBeInTheDocument();
+    expect(screen.getByText(/Approval gate — step 2 of 4/)).toBeInTheDocument();
+  });
+
+  it("answers Gate 1 through the shared run endpoint", async () => {
+    const onNotice = vi.fn();
+    const user = userEvent.setup();
+    renderDetail(withRuns([]), true, onNotice);
+    await screen.findByText("Refund case");
+
+    await user.click(screen.getByRole("button", { name: /Approve & continue/ }));
+
+    expect(api.respondInstance).toHaveBeenCalledWith("i-1", {
+      approved: true,
+      comments: undefined,
+    });
+    await waitFor(() => expect(onNotice).toHaveBeenCalled());
+  });
+
+  it("previews the Gate 2 delivery and requires a rejection reason", async () => {
+    const gate2: PendingApproval = {
+      kind: "approval",
+      instanceId: "i-1",
+      stepNumber: 4,
+      totalSteps: 4,
+      step: { id: "gate_2", name: "Gate 2 — approve delivery", type: "review", description: "" },
+      deliveries: [
+        {
+          channel: "GMAIL",
+          mode: "manual",
+          resolved: true,
+          recipient: "ops@example.com",
+          subject: "Refund approved",
+          bodyPreview: "Your refund was approved.",
+        },
+      ],
+    };
+    const user = userEvent.setup();
+    renderDetail(withRuns([], { pendingApproval: gate2 }));
+
+    await screen.findByText("Refund case");
+    expect(screen.getByText("Will be sent")).toBeInTheDocument();
+    expect(screen.getByText("ops@example.com")).toBeInTheDocument();
+    expect(screen.getByText("GMAIL · chosen by you")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Reject run/ }));
+    expect(screen.getByText("A rejection needs a reason.")).toBeInTheDocument();
+    expect(api.respondInstance).not.toHaveBeenCalled();
+
+    await user.type(
+      screen.getByPlaceholderText("Comments (required to reject)"),
+      "Recipient is wrong.",
+    );
+    await user.click(screen.getByRole("button", { name: /Reject run/ }));
+
+    expect(api.respondInstance).toHaveBeenCalledWith("i-1", {
+      approved: false,
+      comments: "Recipient is wrong.",
+    });
+  });
+
+  it("reports a simulated terminal delivery without claiming a send", async () => {
+    const simulated: StepRun = {
+      runId: "r-send",
+      instanceId: "i-1",
+      stepId: "send-1",
+      stepType: "gmail",
+      status: "SIMULATED",
+      performedBy: null,
+      result: { delivered: false, mode: "simulated" },
+      startedAt: "2026-12-04T10:06:00Z",
+      finishedAt: "2026-12-04T10:06:01Z",
+    };
+    renderDetail(
+      withRuns([simulated], {
+        instance: {
+          ...base.instance,
+          status: "COMPLETED",
+          currentStep: null,
+          cursorIndex: 2,
+        },
+        pendingApproval: null,
+        provenance: { status: "UNKNOWN", detail: "No seal result in this process." },
+      }),
+    );
+
+    await screen.findByText("Refund case");
+    expect(screen.getByText("Simulated — nothing sent")).toBeInTheDocument();
+    expect(screen.getByText("Not sealed by this process")).toBeInTheDocument();
+    expect(screen.queryByText(/Approval gate/)).not.toBeInTheDocument();
+  });
+
+  it("keeps an auditor read-only at the gates", async () => {
+    renderDetail(withRuns([]), false);
+
+    await screen.findByText("Refund case");
+    expect(
+      screen.getByText(/Only an operator or admin can answer this gate/),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Approve & continue/ })).not.toBeInTheDocument();
+  });
+});

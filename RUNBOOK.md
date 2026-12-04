@@ -6,8 +6,10 @@ Zero-to-running for the unified CASE stack:
 - **One database** — PostgreSQL 16, shared by every module
 - **One dashboard** — React + Vite in `dashboard/`
 
-`template-module/` is gone: there is no Node API and no auth gateway. Every
-route lives under `/api` on the FastAPI app.
+The tracked stack has no Node API and no auth gateway. Every route lives under `/api` on
+the FastAPI app. An untracked `template-module/` copy remains as a legacy fallback only;
+it is not started and is not part of this runbook (see
+`docs/workflow/CLEANUP_INVENTORY.md`).
 
 | Component | Where | Address |
 |---|---|---|

@@ -117,6 +117,44 @@ async def start_request(
     }
 
 
+async def start_draft(
+    *,
+    instances: "InstanceService",
+    template_id: str,
+    case_input: dict[str, str],
+    user: CurrentUser,
+    execution_id: str,
+    source: str = "WEB_APP",
+) -> dict[str, Any]:
+    """Run an operator-requested draft once, for this request only (D2).
+
+    The run keeps the request's own `execution_id`: AI classification, the
+    prompt draft and the instantiated copy share one lineage, and the run-once
+    instance id is that same id, so a second request can never run this draft.
+    """
+    try:
+        run_id = str(UUID(str(execution_id)))
+    except (TypeError, ValueError):
+        raise ValueError("execution_id must be a UUID") from None
+
+    detail = await instances.start(
+        template_id=template_id,
+        case_input=case_input,
+        user=user,
+        run_once=True,
+        source=source,
+        ai_template_id=template_id,
+        instance_id=run_id,
+    )
+    return {
+        "status": "STARTED",
+        "executionId": run_id,
+        "templateId": template_id,
+        "runOnce": True,
+        "instance": detail,
+    }
+
+
 _REASON_CODE = re.compile(r"[^A-Z0-9_]")
 
 
@@ -193,6 +231,7 @@ async def reject_request(
 
 __all__ = [
     "start_request",
+    "start_draft",
     "reject_request",
     "audit_source",
     "request_text",

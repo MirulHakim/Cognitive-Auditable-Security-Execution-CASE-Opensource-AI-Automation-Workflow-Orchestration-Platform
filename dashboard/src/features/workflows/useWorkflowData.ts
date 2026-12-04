@@ -83,6 +83,7 @@ export function useWorkflowData() {
           lastRun: lastRun ? timeAgo(lastRun.updatedAt) : "Never",
           createdAt: template.createdAt,
           triggerType: template.origin === "AI_DRAFTED" ? "AI draft" : "Manual",
+          reviewStatus: template.reviewStatus,
         };
       }),
     [templates, lastRunByTemplate],
@@ -104,8 +105,17 @@ export function useWorkflowData() {
   );
 
   const toggleActive = useCallback(
-    (template: Template) =>
-      run(
+    (template: Template) => {
+      // A rejected template can never be approved: the server answers 409. Send
+      // the reviewer to the review panel instead of firing a doomed request.
+      if (!template.isActive && template.reviewStatus === "REJECTED") {
+        setNotice(null);
+        setError(
+          `${template.name} was rejected and cannot be approved. Open Review to read the reason; edit the draft so it returns to the queue, or create a new version from an approved template.`,
+        );
+        return;
+      }
+      return run(
         () =>
           template.isActive
             ? deactivateTemplate(template.templateId)
@@ -115,7 +125,8 @@ export function useWorkflowData() {
         template.isActive
           ? `${template.name} deactivated — its history is kept.`
           : `${template.name} is active.`,
-      ),
+      );
+    },
     [run],
   );
 
