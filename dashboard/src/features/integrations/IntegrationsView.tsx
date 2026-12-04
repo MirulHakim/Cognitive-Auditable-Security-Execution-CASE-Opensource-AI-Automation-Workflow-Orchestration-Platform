@@ -3,6 +3,8 @@ import { FiShield, FiLock, FiAlertCircle, FiRefreshCw } from "react-icons/fi";
 import TelegramIntegrationCard from "./components/TelegramIntegrationCard";
 import GmailIntegrationCard from "./components/GmailIntegrationCard";
 import ConfirmModal from "../../components/ConfirmModal";
+import { useSectionTour } from "../../components/tour/useTour";
+import { INTEGRATIONS_TOUR, TOUR_SECTIONS } from "../../components/tour/tourSteps";
 import {
   connectVaultSecret,
   disconnectVaultSecret,
@@ -25,6 +27,7 @@ const EMPTY_STATUS: VaultStatus = {
  * No secret is written to localStorage or kept in React state after submit.
  */
 export const IntegrationsView: React.FC = () => {
+  useSectionTour(TOUR_SECTIONS.integrations, INTEGRATIONS_TOUR);
   const [status, setStatus] = useState<VaultStatus | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -191,7 +194,7 @@ export const IntegrationsView: React.FC = () => {
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5" data-tour="integrations-vault">
           <TelegramIntegrationCard
             connected={status?.telegram.connected ?? false}
             label={status?.telegram.label ?? null}

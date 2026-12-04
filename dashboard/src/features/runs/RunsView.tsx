@@ -12,8 +12,9 @@ import { Select } from "../../components/Select";
 import RunDetail from "./RunDetail";
 
 interface RunsViewProps {
-  initialInstanceId?: string | null;
-  onConsumedInitial?: () => void;
+  /** Run detail to show. Owned by App so the URL and the view stay in sync. */
+  openInstanceId: string | null;
+  onOpenInstance: (instanceId: string | null) => void;
   canStart: boolean;
   canRespond: boolean;
   canCancel: boolean;
@@ -38,8 +39,8 @@ export const StatusBadge: React.FC<{ status: InstanceStatus }> = ({ status }) =>
 );
 
 export const RunsView: React.FC<RunsViewProps> = ({
-  initialInstanceId,
-  onConsumedInitial,
+  openInstanceId,
+  onOpenInstance,
   canStart,
   canRespond,
   canCancel,
@@ -49,8 +50,7 @@ export const RunsView: React.FC<RunsViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [openId, setOpenId] = useState<string | null>(initialInstanceId ?? null);
-  const [startOpen, setStartOpen] = useState(Boolean(initialInstanceId));
+  const [startOpen, setStartOpen] = useState(false);
   const [templateId, setTemplateId] = useState("");
   const [rows, setRows] = useState<{ key: string; value: string }[]>([
     { key: "", value: "" },
@@ -76,12 +76,6 @@ export const RunsView: React.FC<RunsViewProps> = ({
   useEffect(() => {
     refresh();
   }, [refresh]);
-
-  useEffect(() => {
-    if (!initialInstanceId) return;
-    setOpenId(initialInstanceId);
-    onConsumedInitial?.();
-  }, [initialInstanceId, onConsumedInitial]);
 
   const waitingLabel = useMemo(
     () => (instance: WorkflowInstance) => {
@@ -110,7 +104,7 @@ export const RunsView: React.FC<RunsViewProps> = ({
             : detail.instance.status.toLowerCase()
         }.`,
       );
-      setOpenId(detail.instance.instanceId);
+      onOpenInstance(detail.instance.instanceId);
       refresh();
     } catch (caught) {
       setError(errorMessage(caught));
@@ -119,14 +113,14 @@ export const RunsView: React.FC<RunsViewProps> = ({
     }
   };
 
-  if (openId) {
+  if (openInstanceId) {
     return (
       <RunDetail
-        instanceId={openId}
+        instanceId={openInstanceId}
         canRespond={canRespond}
         canCancel={canCancel}
         onBack={() => {
-          setOpenId(null);
+          onOpenInstance(null);
           refresh();
         }}
         onNotice={setNotice}
@@ -225,7 +219,7 @@ export const RunsView: React.FC<RunsViewProps> = ({
                       type="button"
                       onClick={() => {
                         setNotice(null);
-                        setOpenId(instance.instanceId);
+                        onOpenInstance(instance.instanceId);
                       }}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-subtle text-[11px] text-secondary hover:bg-surface-hover hover:text-primary"
                     >

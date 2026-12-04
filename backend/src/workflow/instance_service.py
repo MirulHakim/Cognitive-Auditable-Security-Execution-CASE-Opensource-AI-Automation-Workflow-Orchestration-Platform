@@ -30,6 +30,7 @@ from .documents import resolve_document
 from .engine import WorkflowEngine
 from .errors import conflict, not_found, unprocessable
 from .instance_repo import InstanceRepo, instance_to_json
+from .outbound import DeliveryError, latest_ai_text, resolve_plan
 from .schemas import (
     QUERYABLE_TABLES,
     QUERY_COLUMNS,
@@ -80,6 +81,7 @@ class InstanceService:
         details: dict[str, Any],
         session: Any = None,
         outcome: str = "SUCCESS",
+        source: str = "WEB_APP",
     ) -> None:
         await self._audit.log_event(
             workspace_id=str(self.settings.workspace_id),
@@ -87,7 +89,7 @@ class InstanceService:
             role=user.audit_role,
             action=action.value,
             target=f"instance:{instance_id}",
-            source="WEB_APP",
+            source=source,
             outcome=outcome,
             details=details,
             execution_id=instance_id,
@@ -111,6 +113,12 @@ class InstanceService:
 
     def _comment_hash(self, comments: str | None) -> str | None:
         return sha256_hex(comments.strip()) if comments and comments.strip() else None
+
+    @staticmethod
+    def _destination_mode(payload: dict[str, Any]) -> str:
+        """Audit vocabulary for who chose the destination."""
+        mode = str(payload.get("recipientMode") or "manual").strip().lower()
+        return "AI_DECIDED" if mode == "ai" else "MANUAL"
 
     async def _query_runner(self, table: str, column: str, value: str, limit: int) -> list[dict[str, Any]]:
         if table not in QUERYABLE_TABLES:
@@ -145,11 +153,76 @@ class InstanceService:
         instance = await self._instances.get(instance_id)
         if instance is None:
             raise not_found(f"Workflow instance {instance_id} not found.")
+        runs = await self._instances.step_runs(instance_id)
+        pending = self.pending_gate(instance)
+        if pending and pending.get("kind") == "approval" and pending["step"]["id"] == "gate_2":
+            # The reviewer must see exactly where the approved result will go.
+            pending["deliveries"] = self._delivery_preview(instance, runs)
         return {
             "instance": instance,
-            "stepRuns": await self._instances.step_runs(instance_id),
-            "pendingApproval": self.pending_gate(instance),
+            "stepRuns": runs,
+            "pendingApproval": pending,
         }
+
+    @staticmethod
+    def _delivery_preview(
+        instance: dict[str, Any], runs: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Resolve every terminal step the same way delivery will.
+
+        Pure: it reads the stored step config, the case input and the latest AI
+        answer, and never touches the vault or the network.
+        """
+        steps = [
+            step
+            for step in (instance.get("steps") or [])
+            if step.get("type") in TERMINAL_TYPES
+        ]
+        events = [
+            {
+                "stepType": run.get("stepType"),
+                "status": run.get("status"),
+                "result": run.get("result") or {},
+            }
+            for run in runs
+        ]
+        ai_text = latest_ai_text(events)
+        case_input = dict(instance.get("input") or {})
+
+        previews: list[dict[str, Any]] = []
+        for step in steps:
+            channel = "GMAIL" if step.get("type") == "gmail" else "TELEGRAM"
+            mode = str((step.get("config") or {}).get("recipientMode") or "manual")
+            try:
+                plan = resolve_plan(
+                    step,
+                    case_input=case_input,
+                    ai_text=ai_text,
+                    prior_events=events,
+                )
+            except DeliveryError as exc:
+                previews.append(
+                    {
+                        "channel": channel,
+                        "mode": mode,
+                        "resolved": False,
+                        "error": exc.message,
+                    }
+                )
+                continue
+            previews.append(
+                {
+                    "channel": plan.channel,
+                    "mode": plan.mode,
+                    "resolved": True,
+                    "recipient": plan.recipient,
+                    "subject": plan.subject,
+                    "bodyPreview": plan.body[:600],
+                    "attachments": [item.name for item in plan.attachments],
+                    "workflowDeliverables": [name for _, name, _, _ in plan.deliverables],
+                }
+            )
+        return previews
 
     def pending_gate(self, instance: dict[str, Any]) -> dict[str, Any] | None:
         if instance.get("status") != "PAUSED":
@@ -202,7 +275,12 @@ class InstanceService:
     # ------------------------------------------------------------------
 
     async def start(
-        self, *, template_id: str, case_input: dict[str, str] | None, user: CurrentUser
+        self,
+        *,
+        template_id: str,
+        case_input: dict[str, str] | None,
+        user: CurrentUser,
+        source: str = "WEB_APP",
     ) -> dict[str, Any]:
         template = await self._templates.get(template_id)
         if template is None:
@@ -227,7 +305,7 @@ class InstanceService:
                 created_by=user.user_id,
                 approved_template_hash=template_hash,
                 executed_template_hash=executed_hash,
-                source="WEB_APP",
+                source=source,
                 session=tx,
             )
             await self._log(
@@ -241,6 +319,7 @@ class InstanceService:
                     "source_template_hash": template_hash,
                 },
                 session=tx,
+                source=source,
             )
             await self._log(
                 user=user,
@@ -254,6 +333,7 @@ class InstanceService:
                     "content_hash": executed_hash,
                 },
                 session=tx,
+                source=source,
             )
 
         # Pattern B: Gate 1 is not "submitted" until the audit row exists.
@@ -266,11 +346,13 @@ class InstanceService:
                 "template_id": template["templateId"],
                 "template_version": template["version"],
             },
+            source=source,
         )
 
         state = {
             "instanceId": instance["instanceId"],
             "operatorId": user.user_id,
+            "operatorRole": user.audit_role,
             "templateName": instance["templateName"],
             "input": instance["input"],
             "steps": steps,
@@ -568,6 +650,9 @@ class InstanceService:
         interrupt = WorkflowEngine.interrupt_of(result)
         state = {key: value for key, value in result.items() if not key.startswith("__")}
         events = list(state.get("events") or [])
+        steps_by_id = {
+            str(step.get("id")): step for step in (state.get("steps") or [])
+        }
 
         for event in events:
             key = (str(event.get("stepId")), str(event.get("status")))
@@ -593,13 +678,23 @@ class InstanceService:
                     instance_id=instance_id,
                     details={
                         "step_id": event["stepId"],
+                        "document_id": payload.get("documentId")
+                        or payload.get("document_id"),
+                        "template_id": payload.get("templateId"),
+                        "scope": payload.get("scope"),
                         "document_hash": payload.get("documentHash"),
                         "format": payload.get("format"),
-                        "bytes": payload.get("bytes"),
+                        "bytes": payload.get("bytes")
+                        or payload.get("size_bytes"),
+                        "size_bytes": payload.get("size_bytes")
+                        or payload.get("bytes"),
+                        "placeholder_count": payload.get("placeholderCount"),
+                        "workflow_instance_id": instance_id,
                     },
                 )
             elif event.get("stepType") in TERMINAL_TYPES and event.get("status") == "COMPLETED":
                 payload = dict(event.get("result") or {})
+                recipient_hash = payload.get("recipientHash")
                 await self._log(
                     user=user,
                     action=AuditAction.JOB_DELIVERED,
@@ -608,14 +703,52 @@ class InstanceService:
                         "channel": payload.get("channel"),
                         "delivered": bool(payload.get("delivered")),
                         "mode": payload.get("mode", "simulated"),
+                        # Who chose the destination: a person or the AI.
+                        "destination_mode": self._destination_mode(payload),
+                        # `recipient_hash` is kept for provenance compatibility;
+                        # both keys carry the same SHA-256, never the address.
+                        "recipient_hash": recipient_hash,
+                        "identifier_hash": recipient_hash,
+                        "attachment_count": int(payload.get("attachmentCount") or 0),
+                        "attachment_ids": [
+                            str(item) for item in (payload.get("attachmentIds") or [])
+                        ],
                     },
                 )
             elif event.get("status") == "FAILED":
+                reason = str((event.get("result") or {}).get("reason") or "STEP_FAILED")
+                details: dict[str, Any] = {"reason_code": reason}
+                step_type = str(event.get("stepType"))
+                if step_type in TERMINAL_TYPES:
+                    step = steps_by_id.get(str(event.get("stepId"))) or {}
+                    config = dict(step.get("config") or {})
+                    details.update(
+                        {
+                            "channel": "GMAIL" if step_type == "gmail" else "TELEGRAM",
+                            "destination_mode": self._destination_mode(
+                                {"recipientMode": config.get("recipientMode")}
+                            ),
+                            "error_code": reason,
+                            "phase": "DELIVERY",
+                        }
+                    )
+                elif step_type == "document":
+                    step = steps_by_id.get(str(event.get("stepId"))) or {}
+                    config = dict(step.get("config") or {})
+                    details.update(
+                        {
+                            "template_id": config.get("templateId") or None,
+                            "scope": config.get("outputScope") or "PERSONAL",
+                            "format": config.get("outputFormat") or None,
+                            "error_code": reason,
+                            "phase": "DOCUMENT_GENERATION",
+                        }
+                    )
                 await self._log(
                     user=user,
                     action=AuditAction.EXECUTION_FAILED,
                     instance_id=instance_id,
-                    details={"reason_code": str((event.get("result") or {}).get("reason") or "STEP_FAILED")},
+                    details=details,
                     outcome="FAILURE",
                 )
 

@@ -1,0 +1,252 @@
+"""CASE — background ingress workers.
+
+Built once inside the FastAPI lifespan. Each cycle decrypts one operator's
+credential just in time, reads the next page from the saved cursor, and hands
+every message to `IngressDispatcher` (which enforces the whitelist gate).
+Cursors advance only after a message has been handled, and Gmail starts from the
+mailbox's current UID so a first start never replays the whole inbox.
+
+Fault isolation: one operator is processed inside its own timeout and try/except,
+so an expired token, a hung IMAP login or a poisoned message can only fail that
+operator for that cycle — the remaining operators and the other channel keep
+running.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from ..audit.port import AuditLogger
+from ..security.services import VaultService
+from ..security.whitelist import IngressGate, WhitelistStore
+from ..storage.database import Database
+from .config import IngressSettings
+from .dispatcher import IngressDispatcher, TemplateProvider
+from .sources import fetch_gmail_messages, fetch_telegram_updates, gmail_latest_uid
+from .state import CursorStore, IngressOperatorStore
+
+logger = logging.getLogger(__name__)
+
+# A single operator may not hold the cycle longer than this. IMAP runs in a
+# worker thread and cannot be interrupted, but the loop stops waiting for it.
+OPERATOR_TIMEOUT_SECONDS = 60
+
+
+@dataclass(frozen=True, slots=True)
+class IngressRuntime:
+    workspace_id: str
+    settings: IngressSettings
+    vault: VaultService
+    dispatcher: IngressDispatcher
+    templates: TemplateProvider
+    cursors: CursorStore
+    operators: IngressOperatorStore
+
+
+def build_ingress_runtime(
+    *,
+    database: Database,
+    vault: VaultService,
+    audit: AuditLogger,
+    templates: TemplateProvider,
+    start_workflow: Callable[..., Any],
+    workspace_id: str,
+    settings: IngressSettings,
+) -> IngressRuntime:
+    gate = IngressGate(WhitelistStore(database), audit=audit, workspace_id=workspace_id)
+    dispatcher = IngressDispatcher(
+        workspace_id=workspace_id,
+        gate=gate,
+        templates=templates,
+        start_workflow=start_workflow,
+        audit=audit,
+    )
+    return IngressRuntime(
+        workspace_id=workspace_id,
+        settings=settings,
+        vault=vault,
+        dispatcher=dispatcher,
+        templates=templates,
+        cursors=CursorStore(database),
+        operators=IngressOperatorStore(database),
+    )
+
+
+async def _telegram_operator(
+    runtime: IngressRuntime, operator: dict[str, Any], templates: list[dict[str, Any]]
+) -> None:
+    operator_id = str(operator["operator_id"])
+    try:
+        token = await runtime.vault.decrypt_secret(operator_id, "telegram")
+    except Exception:
+        logger.warning("telegram ingress credential unavailable operator=%s", operator_id)
+        return
+    if not token:
+        return
+
+    cursor = await runtime.cursors.get(operator_id, "TELEGRAM")
+    try:
+        updates = await fetch_telegram_updates(
+            token, offset=cursor, limit=runtime.settings.batch_size
+        )
+    except Exception:
+        logger.warning("telegram ingress poll failed operator=%s", operator_id)
+        return
+
+    for update in updates:
+        try:
+            await runtime.dispatcher.handle(
+                channel="TELEGRAM", raw=update, operator=operator, templates=templates
+            )
+        except Exception:
+            # A malformed update must not stop the rest of this operator's page.
+            logger.warning("telegram ingress message failed operator=%s", operator_id)
+        try:
+            next_cursor = max(cursor, int(update.get("update_id") or 0) + 1)
+        except (TypeError, ValueError):
+            continue
+        if next_cursor != cursor:
+            # Persist per message: a crash never re-triggers what was handled.
+            await runtime.cursors.set(operator_id, "TELEGRAM", next_cursor)
+            cursor = next_cursor
+
+
+async def _gmail_operator(
+    runtime: IngressRuntime, operator: dict[str, Any], templates: list[dict[str, Any]]
+) -> None:
+    operator_id = str(operator["operator_id"])
+    try:
+        secret = await runtime.vault.decrypt_secret(operator_id, "gmail")
+    except Exception:
+        logger.warning("gmail ingress credential unavailable operator=%s", operator_id)
+        return
+    if not secret:
+        return
+
+    settings = runtime.settings
+    cursor = await runtime.cursors.get(operator_id, "GMAIL")
+    if cursor <= 0:
+        # First start: adopt the mailbox as-is so old mail is never replayed.
+        try:
+            baseline = await gmail_latest_uid(
+                secret=secret, host=settings.imap_host, port=settings.imap_port
+            )
+        except Exception:
+            logger.warning("gmail ingress baseline failed operator=%s", operator_id)
+            return
+        if baseline:
+            await runtime.cursors.set(operator_id, "GMAIL", baseline)
+        return
+
+    try:
+        messages = await fetch_gmail_messages(
+            secret=secret,
+            last_uid=cursor,
+            host=settings.imap_host,
+            port=settings.imap_port,
+            limit=settings.batch_size,
+        )
+    except Exception:
+        logger.warning("gmail ingress poll failed operator=%s", operator_id)
+        return
+
+    for uid, raw in messages:
+        try:
+            await runtime.dispatcher.handle(
+                channel="GMAIL", raw=raw, operator=operator, templates=templates
+            )
+        except Exception:
+            logger.warning("gmail ingress message failed operator=%s", operator_id)
+        next_cursor = max(cursor, int(uid))
+        if next_cursor != cursor:
+            await runtime.cursors.set(operator_id, "GMAIL", next_cursor)
+            cursor = next_cursor
+
+
+async def _run_isolated(
+    runtime: IngressRuntime, channel: str, worker: Callable[..., Any]
+) -> None:
+    """Run one operator's cycle; never let it escape or stall the others."""
+    try:
+        operators = await runtime.operators.operators_for(channel)
+    except Exception:
+        logger.warning("%s ingress operator lookup failed", channel.lower())
+        return
+
+    if not operators:
+        return
+    # One lookup per cycle, not one per message: every operator reads the same
+    # workspace-wide active-template list.
+    try:
+        templates = await runtime.templates(operators[0])
+    except Exception:
+        logger.warning("%s ingress template lookup failed", channel.lower())
+        return
+
+    for operator in operators:
+        operator_id = str(operator.get("operator_id") or "unknown")
+        try:
+            await asyncio.wait_for(
+                worker(runtime, operator, templates), timeout=OPERATOR_TIMEOUT_SECONDS
+            )
+        except asyncio.CancelledError:
+            raise
+        except asyncio.TimeoutError:
+            logger.warning("%s ingress operator timed out operator=%s", channel.lower(), operator_id)
+        except Exception:
+            logger.warning("%s ingress operator failed operator=%s", channel.lower(), operator_id)
+
+
+async def _telegram_cycle(runtime: IngressRuntime) -> None:
+    await _run_isolated(runtime, "TELEGRAM", _telegram_operator)
+
+
+async def _gmail_cycle(runtime: IngressRuntime) -> None:
+    await _run_isolated(runtime, "GMAIL", _gmail_operator)
+
+
+async def _loop(runtime: IngressRuntime, channel: str, interval: int) -> None:
+    cycle = _telegram_cycle if channel == "TELEGRAM" else _gmail_cycle
+    while True:
+        try:
+            await cycle(runtime)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # Never kill the listener on one bad cycle; details stay in logs only.
+            logger.warning("%s ingress cycle failed", channel.lower())
+        await asyncio.sleep(interval)
+
+
+def start_ingress_workers(runtime: IngressRuntime) -> list[asyncio.Task[None]]:
+    if not runtime.settings.enabled:
+        return []
+    return [
+        asyncio.create_task(
+            _loop(runtime, "TELEGRAM", runtime.settings.telegram_interval_seconds),
+            name="ingress-telegram",
+        ),
+        asyncio.create_task(
+            _loop(runtime, "GMAIL", runtime.settings.gmail_interval_seconds),
+            name="ingress-gmail",
+        ),
+    ]
+
+
+async def stop_ingress_workers(tasks: list[asyncio.Task[None]]) -> None:
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+__all__ = [
+    "IngressRuntime",
+    "OPERATOR_TIMEOUT_SECONDS",
+    "build_ingress_runtime",
+    "start_ingress_workers",
+    "stop_ingress_workers",
+]

@@ -20,6 +20,8 @@ import {
 } from "../../lib/format";
 import { useSession } from "../../context/SessionContext";
 import { usePresence } from "../../hooks/usePresence";
+import { useSectionTour } from "../../components/tour/useTour";
+import { OPERATORS_TOUR, TOUR_SECTIONS } from "../../components/tour/tourSteps";
 
 /**
  * Team directory backed by the real membership whitelist.
@@ -34,6 +36,7 @@ import { usePresence } from "../../hooks/usePresence";
  * cannot be changed here — mirroring the server rules.
  */
 export const EmployeeView: React.FC = () => {
+  useSectionTour(TOUR_SECTIONS.operators, OPERATORS_TOUR);
   const { can, member: caller } = useSession();
   const [members, setMembers] = useState<Member[]>([]);
   const presence = usePresence();
@@ -254,6 +257,7 @@ export const EmployeeView: React.FC = () => {
             <button
               type="button"
               onClick={() => setInviteOpen(true)}
+              data-tour="operators-invite"
               className="inline-flex min-h-11 w-full items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast font-semibold text-xs transition-colors shadow-sm shadow-accent-primary/40 sm:w-auto"
             >
               <FiUserPlus className="w-4 h-4 stroke-[2.5]" />
@@ -279,7 +283,9 @@ export const EmployeeView: React.FC = () => {
         </div>
       )}
 
-      <EmployeeStats employees={employees} />
+      <div data-tour="operators-directory">
+        <EmployeeStats employees={employees} />
+      </div>
 
       <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-surface border border-subtle p-3 rounded-xl">
         <div className="relative w-full sm:w-80">

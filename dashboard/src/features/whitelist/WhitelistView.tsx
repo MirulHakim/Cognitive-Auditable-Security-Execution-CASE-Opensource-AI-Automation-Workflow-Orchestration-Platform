@@ -14,6 +14,8 @@ import {
 } from "react-icons/fi";
 import ConfirmModal from "../../components/ConfirmModal";
 import { Select } from "../../components/Select";
+import { useSectionTour } from "../../components/tour/useTour";
+import { TOUR_SECTIONS, WHITELIST_TOUR } from "../../components/tour/tourSteps";
 import {
   createWhitelistEntry,
   deleteWhitelistEntry,
@@ -52,6 +54,7 @@ function resultLabel(result: IngressTestResult): string {
 // dry-run simulator. Both layers render with the shared theme tokens; the
 // server is the authority on every rule change.
 const WhitelistView: React.FC = () => {
+  useSectionTour(TOUR_SECTIONS.whitelist, WHITELIST_TOUR);
   const [entries, setEntries] = useState<WhitelistEntry[]>([]);
   const [canManageWorkspace, setCanManageWorkspace] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -195,7 +198,10 @@ const WhitelistView: React.FC = () => {
       )}
 
       {/* Test Sender simulator */}
-      <section className="rounded-xl border border-subtle bg-surface p-4 shadow-sm sm:p-5">
+      <section
+        data-tour="whitelist-test"
+        className="rounded-xl border border-subtle bg-surface p-4 shadow-sm sm:p-5"
+      >
         <div className="flex items-center gap-2.5">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-accent-primary/20 bg-accent-primary/10 text-accent-primary">
             <FiFilter className="h-4 w-4" />
@@ -300,6 +306,7 @@ const WhitelistView: React.FC = () => {
       <div
         role="tablist"
         aria-label="Whitelist layer"
+        data-tour="whitelist-layers"
         className="grid grid-cols-1 gap-2 sm:grid-cols-2"
       >
         <button

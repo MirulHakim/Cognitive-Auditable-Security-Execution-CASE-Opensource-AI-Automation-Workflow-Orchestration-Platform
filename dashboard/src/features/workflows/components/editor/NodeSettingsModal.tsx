@@ -1,19 +1,39 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { FiX, FiSave, FiZap, FiTrash2, FiFolderPlus, FiFileText, FiStar, FiCheck } from "react-icons/fi";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { FiX, FiSave, FiZap, FiTrash2, FiFolderPlus, FiFileText, FiStar, FiCheck, FiShield, FiUploadCloud } from "react-icons/fi";
 import { NODE_REGISTRY, type ConnectorService, type FieldMapping } from "../../constants/NodeRegistry";
+import { Select } from "../../../../components/Select";
+import { SearchSelect } from "../../../../components/SearchSelect";
+import {
+  errorMessage,
+  listDocuments,
+  listWhitelist,
+  uploadWorkflowAttachment,
+} from "../../../../api/client";
+import type {
+  DocumentFormat,
+  DocumentScope,
+  DocumentTemplate,
+  WhitelistEntry,
+  WorkflowAttachment,
+} from "../../../../api/types";
 import type { CanvasNodeData } from "./nodes/TriggerNode";
 
 interface SettingsConfig {
   title?: string;
   description?: string;
   templateFormat?: "PDF" | "Word";
+  templateId?: string;
+  templateName?: string;
+  outputFormat?: DocumentFormat;
+  outputScope?: DocumentScope;
+  filenamePattern?: string;
+  instructions?: string;
   isSecret?: boolean;
   operation?: string;
   method?: string;
   endpoint?: string;
   service?: ConnectorService;
   mapping?: FieldMapping[];
-  senderWhitelist?: boolean;
   folderPath?: string;
   grantedFiles?: string[];
   aiSummary?: string;
@@ -23,11 +43,14 @@ interface SettingsConfig {
   body?: string;
   telegramChatId?: string;
   telegramMessage?: string;
+  recipientMode?: "manual" | "ai";
+  attachments?: WorkflowAttachment[];
+  attachGenerated?: boolean;
   webhookUrl?: string;
   cronExpression?: string;
   humanTime?: string;
-  inbox?: string;
-  telegramCommand?: string;
+  senderScope?: "ANY_WHITELISTED" | "SPECIFIC_WHITELISTED";
+  whitelistEntryId?: string;
 }
 
 interface NodeSettingsModalProps {
@@ -35,16 +58,6 @@ interface NodeSettingsModalProps {
   onClose: () => void;
   onUpdateConfig: (id: string, patch: Record<string, unknown>) => void;
 }
-
-// Plain-English field labels shown in the settings drawer
-const FIELD_LABELS: Record<string, string> = {
-  emailRecipient: "Recipient Email Address",
-  subject: "Email Subject",
-  body: "Email Body",
-  telegramChatId: "Chat ID",
-  telegramMessage: "Message Text",
-  senderWhitelist: "Enforce Sender Whitelist",
-};
 
 const SERVICE_DEFAULTS: Record<ConnectorService, { operation: string; fields: string[] }> = {
   gmail: {
@@ -65,6 +78,13 @@ const SERVICE_DEFAULTS: Record<ConnectorService, { operation: string; fields: st
   },
 };
 
+const MAX_ATTACHMENTS = 5;
+
+const formatBytes = (bytes: number): string =>
+  bytes >= 1024 * 1024
+    ? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+    : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+
 export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({ node, onClose, onUpdateConfig }) => {
   const [activeTab, setActiveTab] = useState<"general" | "advanced">("general");
   const config = (node.config ?? {}) as SettingsConfig;
@@ -83,8 +103,64 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({ node, onCl
   const isTrigger = node.type.startsWith("trigger-");
   const isAgent = node.type.startsWith("agent-");
   const isLogic = node.type.startsWith("logic-");
+  const isDocumentGenerator = node.type === "document-generator";
 
   const serviceDefaults = isConnector && config.service ? SERVICE_DEFAULTS[config.service] : null;
+
+  // A message trigger may accept anyone who passes the whitelist, or exactly
+  // one whitelisted contact. The contacts come from the existing
+  // GET /api/whitelist endpoint, filtered to this node's channel.
+  const isMessageTrigger = node.type === "trigger-email" || node.type === "trigger-telegram";
+  const whitelistChannel = node.type === "trigger-email" ? "GMAIL" : "TELEGRAM";
+  const senderScope = config.senderScope ?? "ANY_WHITELISTED";
+  const [whitelistEntries, setWhitelistEntries] = useState<WhitelistEntry[]>([]);
+  const [whitelistError, setWhitelistError] = useState<string | null>(null);
+  const [documentTemplates, setDocumentTemplates] = useState<DocumentTemplate[]>([]);
+  const [canManageWorkspaceDocs, setCanManageWorkspaceDocs] = useState(false);
+  const [documentTemplatesError, setDocumentTemplatesError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isDocumentGenerator) return;
+    let cancelled = false;
+    setDocumentTemplatesError(null);
+    listDocuments()
+      .then((payload) => {
+        if (cancelled) return;
+        setDocumentTemplates([...payload.workspaceTemplates, ...payload.personalTemplates]);
+        setCanManageWorkspaceDocs(payload.canManageWorkspace);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setDocumentTemplates([]);
+        setDocumentTemplatesError(errorMessage(error));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDocumentGenerator]);
+
+  useEffect(() => {
+    if (!isMessageTrigger || senderScope !== "SPECIFIC_WHITELISTED") return;
+    let cancelled = false;
+    setWhitelistError(null);
+    listWhitelist()
+      .then((payload) => {
+        if (cancelled) return;
+        setWhitelistEntries(
+          [...payload.workspaceEntries, ...payload.personalEntries].filter(
+            (entry) => entry.channel === whitelistChannel && entry.matchType === "EXACT",
+          ),
+        );
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setWhitelistEntries([]);
+        setWhitelistError(errorMessage(error));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isMessageTrigger, senderScope, whitelistChannel]);
 
   useEffect(() => {
     const escapeClose = (e: KeyboardEvent) => {
@@ -107,32 +183,41 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({ node, onCl
     onUpdateConfig(node.id, { [key]: value });
   };
 
-  const renderToggle = (key: string, label: string) => (
-    <div className="flex items-center justify-between p-3 rounded-lg border border-subtle bg-surface-sunken/50 mb-3">
-      <div className="flex-1">
-        <div className="text-xs font-medium text-secondary mb-0.5">{label}</div>
-        <div className="text-[11px] text-faint">
-          {key === "senderWhitelist" ? "Only allow messages from approved sender addresses." : "Enable this security control."}
-        </div>
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={Boolean(config[key as keyof SettingsConfig])}
-        onClick={() => updateFieldValue(key, !config[key as keyof SettingsConfig])}
-        className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
-          config[key as keyof SettingsConfig] ? "bg-success" : "bg-surface-hover"
-        }`}
-      >
-        <span
-          aria-hidden="true"
-          className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-lg ring-0 transition-transform ${
-            config[key as keyof SettingsConfig] ? "translate-x-4" : "translate-x-0"
-          }`}
-        />
-      </button>
-    </div>
-  );
+  // Documents uploaded for a terminal Gmail/Telegram node. The upload happens
+  // now (the file is stored server-side); only its metadata travels with the
+  // template, and delivery reads the bytes again just before sending.
+  const attachmentInputRef = useRef<HTMLInputElement>(null);
+  const [uploadingAttachments, setUploadingAttachments] = useState(false);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+
+  const handleAttachmentUpload = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const current = config.attachments || [];
+    const room = MAX_ATTACHMENTS - current.length;
+    if (room <= 0) {
+      setAttachmentError(`At most ${MAX_ATTACHMENTS} documents can be attached.`);
+      return;
+    }
+    setUploadingAttachments(true);
+    setAttachmentError(null);
+    const uploaded: WorkflowAttachment[] = [];
+    try {
+      for (const file of Array.from(files).slice(0, room)) {
+        uploaded.push(await uploadWorkflowAttachment(file));
+      }
+      if (files.length > room) {
+        setAttachmentError(`Only the first ${MAX_ATTACHMENTS} documents were kept.`);
+      }
+      if (uploaded.length > 0) {
+        updateFieldValue("attachments", [...current, ...uploaded]);
+      }
+    } catch (error) {
+      setAttachmentError(errorMessage(error));
+    } finally {
+      setUploadingAttachments(false);
+      if (attachmentInputRef.current) attachmentInputRef.current.value = "";
+    }
+  };
 
   const renderTextField = (key: string, label: string, value?: string, placeholder?: string, mono?: boolean) => (
     <div className="mb-3">
@@ -154,23 +239,150 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({ node, onCl
     if (!serviceDefaults) return null;
 
     if (config.service === "gmail" || config.service === "telegram") {
+      const isGmail = config.service === "gmail";
+      const recipientMode = config.recipientMode === "ai" ? "ai" : "manual";
+      const attachments = config.attachments || [];
+      const jsonContract = isGmail
+        ? '{"to": "name@example.com", "subject": "...", "body": "..."}'
+        : '{"chat_id": "-100123456", "text": "..."}';
+      const attachGenerated = config.attachGenerated !== false;
       return (
         <div>
-          {config.service === "gmail" ? (
-            <>
-              {renderTextField("emailRecipient", "Recipient Email Address", "", "recipient@example.com")}
-              {renderTextField("subject", "Email Subject", "", "Quarterly Report Ready")}
-              {renderTextField("body", "Email Body", "", "Hello,\n\nYour report is attached...")}
-            </>
+          <div className="mb-3">
+            <label className="block text-[11px] uppercase tracking-wider text-muted font-semibold mb-1.5">
+              Who picks the destination
+            </label>
+            <Select
+              value={recipientMode}
+              ariaLabel="Who picks the destination"
+              className="w-full"
+              options={[
+                { value: "manual", label: "I choose the recipient and message" },
+                { value: "ai", label: "The AI chooses both" },
+              ]}
+              onChange={(next) =>
+                updateFieldValue("recipientMode", next === "ai" ? "ai" : "manual")
+              }
+            />
+            <p className="text-[11px] text-faint mt-1.5">
+              {recipientMode === "manual"
+                ? "You set the destination below. The final approval shows it again before anything is sent."
+                : "The last AI step decides the destination and writes the message. It must end its answer with JSON. Final approval shows the recipient and files."}
+            </p>
+          </div>
+
+          {recipientMode === "manual" ? (
+            isGmail ? (
+              <>
+                {renderTextField("emailRecipient", "Recipient Email Address", "", "recipient@example.com")}
+                {renderTextField("subject", "Email Subject", "", "Quarterly Report Ready")}
+                {renderTextField("body", "Email Body", "", "Hello,\n\nYour report is attached...")}
+              </>
+            ) : (
+              <>
+                {renderTextField("telegramChatId", "Chat ID", "", "@channel or chat ID")}
+                {renderTextField("telegramMessage", "Message Text", "", "Alert: System status updated!")}
+              </>
+            )
           ) : (
-            <>
-              {renderTextField("telegramChatId", "Chat ID", "", "@channel or chat ID")}
-              {renderTextField("telegramMessage", "Message Text", "", "Alert: System status updated!")}
-            </>
+            <div className="mb-3 rounded-lg border border-accent-primary/25 bg-accent-primary/[0.06] p-2.5">
+              <p className="text-[11px] font-semibold text-accent-primary">
+                Ask the AI step to end with this JSON
+              </p>
+              <pre className="mt-1.5 overflow-x-auto whitespace-pre-wrap break-all font-mono text-[10px] text-secondary">
+                {jsonContract}
+              </pre>
+              <p className="mt-1.5 text-[10px] text-faint">
+                If the AI names no recipient the run fails at the send instead of guessing.
+              </p>
+            </div>
           )}
-          <p className="text-[11px] text-faint italic mt-1">
-            Data flowing from previous nodes will be inserted automatically where needed.
-          </p>
+
+          <label className="mt-4 flex min-h-11 cursor-pointer items-start gap-2.5 rounded-lg border border-subtle bg-surface-sunken/40 p-3">
+            <input
+              type="checkbox"
+              checked={attachGenerated}
+              onChange={(event) => updateFieldValue("attachGenerated", event.target.checked)}
+              className="mt-0.5 h-4 w-4 shrink-0 accent-accent-primary"
+            />
+            <span className="min-w-0">
+              <span className="block text-xs font-semibold text-primary">
+                Attach generated document from this workflow
+              </span>
+              <span className="mt-0.5 block text-[11px] text-muted">
+                Includes files produced by Document Generator nodes earlier in this run.
+                Static uploads below are always kept.
+              </span>
+            </span>
+          </label>
+
+          <div className="mt-4">
+            <label className="block text-[11px] uppercase tracking-wider text-muted font-semibold mb-1.5">
+              Additional uploaded files
+            </label>
+            <input
+              ref={attachmentInputRef}
+              type="file"
+              multiple
+              accept=".pdf,.doc,.docx,.xlsx,.csv,.txt,.png,.jpg,.jpeg"
+              className="hidden"
+              onChange={(event) => void handleAttachmentUpload(event.target.files)}
+            />
+            <button
+              type="button"
+              onClick={() => attachmentInputRef.current?.click()}
+              disabled={uploadingAttachments || attachments.length >= MAX_ATTACHMENTS}
+              className="flex min-h-11 w-full items-center justify-center gap-2 rounded-lg border border-dashed border-accent-primary/40 bg-accent-primary/[0.06] px-3 py-2.5 text-xs font-semibold text-accent-primary transition-colors hover:border-accent-primary hover:bg-accent-primary/10 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <FiUploadCloud className="h-4 w-4" />
+              {uploadingAttachments ? "Uploading…" : "Upload documents"}
+            </button>
+            <p className="mt-1.5 text-[11px] text-faint">
+              PDF, Word, Excel, CSV, text or images · up to {MAX_ATTACHMENTS} files, 10 MB each.
+            </p>
+            {attachmentError && (
+              <p className="mt-1.5 text-[11px] text-danger">{attachmentError}</p>
+            )}
+            {attachments.length > 0 && (
+              <ul className="mt-2 space-y-1.5">
+                {attachments.map((attachment) => (
+                  <li
+                    key={attachment.id}
+                    className="flex items-center gap-2 rounded-lg border border-subtle bg-surface-sunken/50 px-3 py-2"
+                  >
+                    <FiFileText className="h-3.5 w-3.5 shrink-0 text-success" />
+                    <span className="min-w-0 flex-1 truncate text-xs text-secondary">
+                      {attachment.name}
+                    </span>
+                    <span className="shrink-0 text-[10px] text-faint">
+                      {formatBytes(attachment.bytes)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateFieldValue(
+                          "attachments",
+                          attachments.filter((item) => item.id !== attachment.id),
+                        )
+                      }
+                      className="shrink-0 text-faint transition-colors hover:text-danger"
+                      title="Remove document"
+                    >
+                      <FiTrash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="mt-3 flex items-start gap-2 rounded-lg border border-success/25 bg-success/[0.06] p-2.5">
+            <FiShield className="w-3.5 h-3.5 text-success shrink-0 mt-0.5" />
+            <p className="text-[11px] text-secondary leading-relaxed">
+              Credentials are pulled automatically from your Integration Vault and
+              decrypted only for the send — they are never stored on this workflow.
+            </p>
+          </div>
         </div>
       );
     }
@@ -249,13 +461,85 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({ node, onCl
     );
   };
 
+  // Two sender-scope modes for a message trigger. The whitelist gate still
+  // runs first on the server; this only narrows which workflow may start.
+  const renderAllowedSenders = () => {
+    const scopeValue =
+      senderScope === "SPECIFIC_WHITELISTED" ? "SPECIFIC_WHITELISTED" : "ANY_WHITELISTED";
+    // The row shows the assigned name and, under it, the account it points at;
+    // both (plus the id) are searchable in the picker.
+    const contactOptions = whitelistEntries.map((entry) => {
+      const name = entry.label?.trim();
+      return {
+        value: entry.id,
+        label: name || entry.identifier,
+        detail: name ? entry.identifier : undefined,
+      };
+    });
+    return (
+      <div className="mb-4">
+        <label className="block text-[11px] uppercase tracking-wider text-muted font-semibold mb-1.5">
+          Allowed Senders
+        </label>
+        <Select
+          value={scopeValue}
+          ariaLabel="Allowed senders"
+          className="w-full"
+          options={[
+            { value: "ANY_WHITELISTED", label: "Anyone in Whitelist" },
+            { value: "SPECIFIC_WHITELISTED", label: "Specific Person in Whitelist" },
+          ]}
+          onChange={(next) => {
+            updateFieldValue("senderScope", next);
+            if (next === "ANY_WHITELISTED") updateFieldValue("whitelistEntryId", "");
+          }}
+        />
+        <p className="text-[11px] text-faint mt-1.5">
+          Every sender must still pass the workspace or personal whitelist before
+          this workflow can start.
+        </p>
+        {scopeValue === "SPECIFIC_WHITELISTED" && (
+          <div className="mt-3 space-y-2">
+            {contactOptions.length > 0 ? (
+              <SearchSelect
+                value={config.whitelistEntryId ?? ""}
+                ariaLabel="Whitelisted sender"
+                className="w-full"
+                placeholder="Choose a whitelisted contact"
+                searchPlaceholder="Search name, email, number or username"
+                emptyLabel="No whitelisted contact matches that search"
+                options={contactOptions}
+                onChange={(next) => updateFieldValue("whitelistEntryId", next)}
+              />
+            ) : (
+              <p className="text-[11px] text-faint">
+                No exact {whitelistChannel === "GMAIL" ? "Gmail" : "Telegram"} contacts
+                are on the whitelist yet. Domain rules allow anyone at that domain, so
+                they can only be used with “Anyone in Whitelist”.
+              </p>
+            )}
+            {whitelistError && <p className="text-[11px] text-danger">{whitelistError}</p>}
+            <a
+              href="/whitelist"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex min-h-11 items-center gap-1.5 text-[11px] font-semibold text-accent-primary hover:text-accent-primary-hover"
+            >
+              Add or review contacts on the Whitelist page
+            </a>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const renderGeneralTab = () => {
     if (isConnector) return renderConnectorFields();
 
     if (isTrigger) {
       return (
         <div>
-          {renderToggle("senderWhitelist", FIELD_LABELS.senderWhitelist)}
+          {isMessageTrigger && renderAllowedSenders()}
           {node.type === "trigger-webhook" && renderTextField("description", "Description", "Receives incoming HTTP POST data", "", false)}
           {node.type === "trigger-cron" && (
             <>
@@ -263,8 +547,6 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({ node, onCl
               {renderTextField("humanTime", "Plain-English Schedule", "", "Every weekday at 9:00 AM")}
             </>
           )}
-          {node.type === "trigger-email" && renderTextField("inbox", "Inbound Email Address", "", "inbound@example.com")}
-          {node.type === "trigger-telegram" && renderTextField("telegramCommand", "Trigger Commands", "", "/start, /alert, text", true)}
         </div>
       );
     }
@@ -312,30 +594,169 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({ node, onCl
       );
     }
 
-    if (node.type === "document-generator") {
+    if (isDocumentGenerator) {
+      const selectedTemplate = documentTemplates.find(
+        (template) => template.id === config.templateId,
+      );
+      const isCustomFormat = config.templateId === "CUSTOM_FORMAT";
+      const legacyFormat =
+        config.templateFormat === "Word" ? "DOCX" : config.templateFormat || "DOCX";
+      const templateOptions = [
+        {
+          value: "CUSTOM_FORMAT",
+          label: "Custom structured document",
+          detail: "AI writes the content; no template upload",
+        },
+        ...documentTemplates.map((template) => ({
+          value: template.id,
+          label: template.name,
+          detail: `${template.scope === "WORKSPACE" ? "Workspace" : "Personal"} · ${template.format} · ${template.placeholderCount} field${template.placeholderCount === 1 ? "" : "s"}`,
+        })),
+      ];
+      const detected = selectedTemplate?.placeholders ?? [];
       return (
         <div className="space-y-4">
-          <div className="mb-3">
-            <label className="block text-[11px] uppercase tracking-wider text-muted font-semibold mb-1.5">Template Format</label>
-            <div className="flex gap-2">
-              {["PDF", "Word"].map((format) => (
-                <button
-                  key={format}
-                  type="button"
-                  onClick={() => updateFieldValue("templateFormat", format)}
-                  className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
-                    (config.templateFormat || "PDF") === format
-                      ? "border-accent-primary bg-accent-primary/10 text-accent-primary"
-                      : "border-subtle bg-surface-sunken text-muted hover:text-secondary"
-                  }`}
-                >
-                  {format}
-                </button>
-              ))}
+          <div>
+            <label className="block text-[11px] uppercase tracking-wider text-muted font-semibold mb-1.5">
+              Template
+            </label>
+            <SearchSelect
+              value={config.templateId ?? ""}
+              ariaLabel="Document template"
+              className="w-full"
+              placeholder="Choose a template"
+              searchPlaceholder="Search templates by name or format"
+              emptyLabel="No template matches that search"
+              options={templateOptions}
+              onChange={(next) => {
+                const template = documentTemplates.find((item) => item.id === next);
+                onUpdateConfig(node.id, {
+                  templateId: next,
+                  templateName: template?.name ?? "",
+                  ...(template ? { outputFormat: template.format } : {}),
+                });
+              }}
+            />
+            {documentTemplatesError && (
+              <p className="mt-1.5 text-[11px] text-danger">{documentTemplatesError}</p>
+            )}
+            <a
+              href="/documents"
+              target="_blank"
+              rel="noreferrer"
+              className="mt-1.5 inline-flex min-h-11 items-center gap-1.5 text-[11px] font-semibold text-accent-primary hover:text-accent-primary-hover"
+            >
+              <FiFileText className="h-3.5 w-3.5" />
+              Upload a template in Documents
+            </a>
+          </div>
+
+          {selectedTemplate ? (
+            <div className="rounded-lg border border-info/25 bg-info/[0.06] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-info">
+                  Detected placeholders
+                </span>
+                <span className="rounded border border-info/20 px-1.5 py-0.5 font-mono text-[9px] text-info">
+                  {selectedTemplate.format} · {selectedTemplate.placeholderCount}
+                </span>
+              </div>
+              <div className="mt-2 flex max-h-28 flex-wrap gap-1 overflow-y-auto">
+                {detected.length === 0 ? (
+                  <span className="text-[11px] text-muted">
+                    No placeholders detected. The AI will fill the template body.
+                  </span>
+                ) : (
+                  detected.map((field) => (
+                    <span
+                      key={field.key}
+                      title={field.hint || field.label}
+                      className="max-w-full truncate rounded border border-info/20 bg-surface px-1.5 py-0.5 font-mono text-[9px] text-secondary"
+                    >
+                      {`{{${field.key}}}`}
+                    </span>
+                  ))
+                )}
+              </div>
+              {selectedTemplate.loops.length > 0 && (
+                <p className="mt-2 text-[10px] text-faint">
+                  Repeating blocks:{" "}
+                  {selectedTemplate.loops.map((loop) => loop.name).join(", ")}
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="text-[11px] text-faint">
+              {isCustomFormat
+                ? "No upload needed. The AI maps the case facts into structured content and the server assembles the selected file type."
+                : "This step still points at the older generated report. Choose a template or Custom structured document above."}
+            </p>
+          )}
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-[11px] uppercase tracking-wider text-muted font-semibold mb-1.5">
+                File type
+              </label>
+              <Select
+                value={
+                  selectedTemplate?.format ??
+                  (isCustomFormat ? config.outputFormat : legacyFormat) ??
+                  "DOCX"
+                }
+                ariaLabel="Output file type"
+                className="w-full"
+                disabled={Boolean(selectedTemplate) || !isCustomFormat}
+                options={["DOCX", "XLSX", "PDF", "JSON"].map((format) => ({
+                  value: format,
+                  label: format,
+                }))}
+                onChange={(next) => updateFieldValue("outputFormat", next as DocumentFormat)}
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] uppercase tracking-wider text-muted font-semibold mb-1.5">
+                Save to
+              </label>
+              <Select
+                value={config.outputScope ?? "PERSONAL"}
+                ariaLabel="Document output scope"
+                className="w-full"
+                options={[
+                  { value: "PERSONAL", label: "Personal" },
+                  {
+                    value: "WORKSPACE",
+                    label: canManageWorkspaceDocs ? "Workspace" : "Workspace (admin run)",
+                  },
+                ]}
+                onChange={(next) => updateFieldValue("outputScope", next as DocumentScope)}
+              />
             </div>
           </div>
-          {renderTextField("title", "Document Title", "AI Generated Report", "")}
-          <p className="text-[11px] text-faint">AI outputs will be filled into the selected template automatically.</p>
+
+          {renderTextField(
+            "filenamePattern",
+            "File name pattern",
+            "Document_{{name}}",
+            "Invoice_{{customer_name}}",
+          )}
+          <div>
+            <label className="block text-[11px] uppercase tracking-wider text-muted font-semibold mb-1.5">
+              AI mapping guidance
+            </label>
+            <textarea
+              value={config.instructions ?? ""}
+              onChange={(event) => updateFieldValue("instructions", event.target.value)}
+              rows={3}
+              maxLength={4000}
+              placeholder="Use the invoice number and line items from the email. Leave totals unchanged."
+              className="w-full rounded-lg border border-strong bg-background px-3 py-2 text-xs text-primary placeholder:text-faint focus:outline-none focus:border-accent-primary"
+            />
+            <p className="mt-1.5 text-[10px] text-faint">
+              The AI only returns JSON for these fields. Binary assembly, tables,
+              formulas and PDF rendering stay deterministic on the server.
+            </p>
+          </div>
         </div>
       );
     }
@@ -489,7 +910,10 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({ node, onCl
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-end sm:justify-center p-0 sm:p-4">
       <div className="fixed inset-0 bg-background/80 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative w-full sm:max-w-lg bg-surface border border-subtle rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col max-h-[90vh] z-10">
+      <div
+        data-tour="builder-node-settings"
+        className="relative w-full sm:max-w-lg bg-surface border border-subtle rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col max-h-[90vh] z-10"
+      >
         <div className="p-4 border-b border-subtle flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3">
             <div className={`h-10 w-10 rounded-xl border flex items-center justify-center shrink-0 ${definition.color}`}>

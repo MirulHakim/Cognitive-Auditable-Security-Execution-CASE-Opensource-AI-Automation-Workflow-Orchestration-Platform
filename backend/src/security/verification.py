@@ -80,6 +80,25 @@ def gmail_secret(email: str, app_password: str) -> str:
     return json.dumps(payload, separators=(",", ":"), sort_keys=True)
 
 
+def parse_gmail_secret(secret: str) -> tuple[str, str]:
+    """Read the plaintext sealed by :func:`gmail_secret`.
+
+    Raises ``ValueError`` with a message safe to show; callers translate it
+    into their own error type.
+    """
+    try:
+        payload = json.loads(secret or "")
+    except (TypeError, ValueError):
+        raise ValueError("The stored Gmail credential is unusable.") from None
+    if not isinstance(payload, dict):
+        raise ValueError("The stored Gmail credential is unusable.")
+    address = str(payload.get("email") or "").strip().lower()
+    password = normalize_app_password(str(payload.get("app_password") or ""))
+    if not address or not password:
+        raise ValueError("The stored Gmail credential is incomplete.")
+    return address, password
+
+
 async def verify_telegram_token(token: str) -> VerifiedCredential:
     token = (token or "").strip()
     if not _TELEGRAM_TOKEN_PATTERN.match(token):
@@ -156,6 +175,7 @@ __all__ = [
     "gmail_secret",
     "mask_email",
     "normalize_app_password",
+    "parse_gmail_secret",
     "verify_credential",
     "verify_gmail_app_password",
     "verify_telegram_token",

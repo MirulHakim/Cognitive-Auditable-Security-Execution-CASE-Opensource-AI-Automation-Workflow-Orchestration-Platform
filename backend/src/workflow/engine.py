@@ -18,7 +18,8 @@ from langgraph.types import Command, interrupt
 
 from ..ai_intent.llm import LlmClient
 from ..security.services import VaultService
-from ..security.vault import VaultError
+from .document_service import DocumentService
+from .outbound import DeliveryError, deliver_terminal
 from .steps import QueryRunner, StepFailure, attachment_event, execute_step, intake_payload
 from .schemas import TERMINAL_TYPES
 
@@ -28,6 +29,7 @@ logger = logging.getLogger(__name__)
 class ExecutionState(TypedDict, total=False):
     instanceId: str
     operatorId: str
+    operatorRole: str
     templateName: str
     input: dict[str, str]
     steps: list[dict[str, Any]]
@@ -76,6 +78,7 @@ def build_execution_graph(
     llm: LlmClient,
     vault: VaultService | None,
     query_runner: QueryRunner | None,
+    document_service: DocumentService | None = None,
 ):
     async def gate1(state: ExecutionState) -> dict[str, Any]:
         decision = interrupt(_gate_payload(state, 1))
@@ -124,7 +127,11 @@ def build_execution_graph(
 
         try:
             event = await execute_step(
-                step, state, llm=llm, query_runner=query_runner
+                step,
+                state,
+                llm=llm,
+                query_runner=query_runner,
+                document_service=document_service,
             )
         except StepFailure as exc:
             return {
@@ -178,7 +185,15 @@ def build_execution_graph(
         for step in steps[cursor:]:
             if step["type"] not in TERMINAL_TYPES:
                 try:
-                    events.append(await execute_step(step, state, llm=llm, query_runner=query_runner))
+                    events.append(
+                        await execute_step(
+                            step,
+                            state,
+                            llm=llm,
+                            query_runner=query_runner,
+                            document_service=document_service,
+                        )
+                    )
                 except StepFailure as exc:
                     return {
                         "outcome": "FAILED",
@@ -197,31 +212,51 @@ def build_execution_graph(
                     }
                 continue
 
-            provider = "gmail" if step["type"] == "gmail" else "telegram"
-            credential_loaded = False
-            if vault is not None and state.get("operatorId"):
-                try:
-                    # Just-in-time decryption: the plaintext lives only in this
-                    # call. Delivery is simulated in the MVP, so the value is
-                    # never used or logged; `credentialLoaded` is all that is
-                    # recorded.
-                    credential_loaded = bool(
-                        await vault.decrypt_secret(state["operatorId"], provider)
-                    )
-                except (VaultError, Exception):
-                    credential_loaded = False
+            # Gate 2 has already been approved. Credentials are decrypted just
+            # in time inside deliver_terminal and dropped after the send; the
+            # event carries only a recipient hash.
+            try:
+                result = await deliver_terminal(step, state=state, vault=vault)
+            except DeliveryError as exc:
+                return {
+                    "outcome": "FAILED",
+                    "finalStatus": "FAILED",
+                    "failureCode": exc.code,
+                    "events": events
+                    + [
+                        {
+                            "stepId": step["id"],
+                            "stepType": step["type"],
+                            "status": "FAILED",
+                            "performedBy": None,
+                            "result": {"reason": exc.code},
+                        }
+                    ],
+                }
+            except Exception:
+                logger.exception("workflow delivery failed step_type=%s", step.get("type"))
+                return {
+                    "outcome": "FAILED",
+                    "finalStatus": "FAILED",
+                    "failureCode": "STEP_FAILED",
+                    "events": events
+                    + [
+                        {
+                            "stepId": step["id"],
+                            "stepType": step["type"],
+                            "status": "FAILED",
+                            "performedBy": None,
+                            "result": {"reason": "STEP_FAILED"},
+                        }
+                    ],
+                }
             events.append(
                 {
                     "stepId": step["id"],
                     "stepType": step["type"],
                     "status": "COMPLETED",
                     "performedBy": None,
-                    "result": {
-                        "channel": provider.upper(),
-                        "delivered": False,
-                        "mode": "simulated",
-                        "credentialLoaded": credential_loaded,
-                    },
+                    "result": result,
                 }
             )
 
@@ -269,9 +304,13 @@ class WorkflowEngine:
         llm: LlmClient,
         vault: VaultService | None = None,
         query_runner: QueryRunner | None = None,
+        document_service: DocumentService | None = None,
     ) -> None:
         self._graph = build_execution_graph(
-            llm=llm, vault=vault, query_runner=query_runner
+            llm=llm,
+            vault=vault,
+            query_runner=query_runner,
+            document_service=document_service,
         ).compile(checkpointer=checkpointer)
 
     @staticmethod

@@ -15,6 +15,8 @@ import {
   verifyAudit,
 } from "../../../api/client";
 import { useSession } from "../../../context/SessionContext";
+import { useSectionTour } from "../../../components/tour/useTour";
+import { AUDIT_TOUR, TOUR_SECTIONS } from "../../../components/tour/tourSteps";
 import type {
   AuditEvent,
   AuditOutcome,
@@ -50,6 +52,7 @@ const OUTCOME_LABEL: Record<AuditOutcome, string> = {
  * the chain (prev_hash → hash) is what links them.
  */
 export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }) => {
+  useSectionTour(TOUR_SECTIONS.audit, AUDIT_TOUR);
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [total, setTotal] = useState(0);
   const [members, setMembers] = useState<Member[]>([]);
@@ -163,6 +166,7 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
       )}
 
       <div
+        data-tour="audit-hashes"
         className={`rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border shadow-sm ${
           verification === null
             ? "bg-surface border-subtle"
@@ -215,7 +219,10 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
         </button>
       </div>
 
-      <div className="flex flex-col md:flex-row items-stretch md:items-center gap-3">
+      <div
+        data-tour="audit-filters"
+        className="flex flex-col md:flex-row items-stretch md:items-center gap-3"
+      >
         <div className="relative flex-1 w-full min-w-0">
           <FiSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-faint w-4 h-4" />
           <input

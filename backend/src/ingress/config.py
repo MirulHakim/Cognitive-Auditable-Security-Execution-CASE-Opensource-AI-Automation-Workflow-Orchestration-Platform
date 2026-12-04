@@ -1,0 +1,45 @@
+"""CASE — Ingress listener configuration."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from functools import lru_cache
+
+
+def _int(name: str, default: int, *, minimum: int = 1, maximum: int = 86_400) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+    return value if minimum <= value <= maximum else default
+
+
+def _bool(name: str, default: bool) -> bool:
+    raw = (os.getenv(name) or ("true" if default else "false")).strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+@dataclass(frozen=True, slots=True)
+class IngressSettings:
+    enabled: bool
+    telegram_interval_seconds: int
+    gmail_interval_seconds: int
+    batch_size: int
+    imap_host: str
+    imap_port: int
+
+
+@lru_cache(maxsize=1)
+def get_ingress_settings() -> IngressSettings:
+    return IngressSettings(
+        enabled=_bool("INGRESS_LISTENERS_ENABLED", True),
+        telegram_interval_seconds=_int("TELEGRAM_POLL_INTERVAL_SECONDS", 3, minimum=1, maximum=300),
+        gmail_interval_seconds=_int("GMAIL_POLL_INTERVAL_SECONDS", 30, minimum=5, maximum=3600),
+        batch_size=_int("INGRESS_BATCH_SIZE", 20, minimum=1, maximum=100),
+        imap_host=os.getenv("GMAIL_IMAP_HOST", "imap.gmail.com"),
+        imap_port=_int("GMAIL_IMAP_PORT", 993, minimum=1, maximum=65_535),
+    )
+
+
+__all__ = ["IngressSettings", "get_ingress_settings"]
