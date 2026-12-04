@@ -9,10 +9,12 @@ import {
 } from "react-icons/fi";
 import {
   errorMessage,
+  exportAudit,
   listAuditEvents,
   listMembers,
   verifyAudit,
 } from "../../../api/client";
+import { useSession } from "../../../context/SessionContext";
 import type {
   AuditEvent,
   AuditOutcome,
@@ -57,6 +59,10 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
   const [outcome, setOutcome] = useState<"" | AuditOutcome>("");
   const [verification, setVerification] = useState<AuditVerification | null>(null);
   const [verifying, setVerifying] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  // Display only: the backend enforces audit:export (auditor) on its own.
+  const { can } = useSession();
+  const canExport = can("audit:export");
 
   const load = useCallback(() => {
     setLoading(true);
@@ -89,6 +95,25 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
     }
   };
 
+  // The file comes from the backend, which logs AUDIT_EXPORTED before sending it.
+  const exportFile = async () => {
+    setExporting(true);
+    try {
+      const { blob, fileName } = await exportAudit("JSON");
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = fileName;
+      anchor.click();
+      URL.revokeObjectURL(url);
+      setError(null);
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const resolveActor = (id: string): string =>
     members.find(
       (member) =>
@@ -118,22 +143,17 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
             so changing or deleting any record breaks the chain.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            const json = JSON.stringify(events, null, 2);
-            const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
-            const anchor = document.createElement("a");
-            anchor.href = url;
-            anchor.download = "case-audit-trail.json";
-            anchor.click();
-            URL.revokeObjectURL(url);
-          }}
-          className="inline-flex min-h-11 w-full items-center justify-center gap-2 px-3 py-2 rounded-lg border border-strong bg-surface hover:bg-surface-hover text-xs font-medium text-secondary transition-colors sm:w-auto shrink-0"
-        >
-          <FiLock className="w-3.5 h-3.5" />
-          <span>Export report (JSON)</span>
-        </button>
+        {canExport && (
+          <button
+            type="button"
+            onClick={() => void exportFile()}
+            disabled={exporting}
+            className="inline-flex min-h-11 w-full items-center justify-center gap-2 px-3 py-2 rounded-lg border border-strong bg-surface hover:bg-surface-hover text-xs font-medium text-secondary transition-colors disabled:opacity-60 sm:w-auto shrink-0"
+          >
+            <FiLock className="w-3.5 h-3.5" />
+            <span>{exporting ? "Exporting…" : "Export report (JSON)"}</span>
+          </button>
+        )}
       </div>
 
       {error && (
