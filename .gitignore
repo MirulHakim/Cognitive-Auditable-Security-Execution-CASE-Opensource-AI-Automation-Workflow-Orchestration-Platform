@@ -31,3 +31,13 @@ venv/
 # Local database dumps and generated documents
 backend/db/backups/
 backend/src/document_generators/**/case-*
+
+# --- Cleanup (Option A/B): generated, dependency & legacy artifacts ---
+node_modules/
+server/dist/
+template-module/
+_legacy/
+eng.traineddata
+logs/
+*.log
+.vscode/settings.json.local
