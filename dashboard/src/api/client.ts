@@ -900,3 +900,42 @@ export async function verifyAudit(): Promise<AuditVerification> {
     headHash: result.head_hash,
   };
 }
+
+/**
+ * Server-side audit export (auditor only). The backend checks the role, logs
+ * AUDIT_EXPORTED and stores the file hash BEFORE it returns the file, so every
+ * export is on the record. `request()` cannot be used: the answer is a file,
+ * not JSON.
+ */
+export async function exportAudit(
+  format: "JSON" | "PDF" = "JSON",
+  allowRefresh = true,
+): Promise<{ blob: Blob; fileName: string }> {
+  const response = await fetch(`${BASE}/api/v1/audit/export`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ format }),
+    credentials: "include",
+  });
+
+  if (response.status === 401 && allowRefresh && (await refreshSession())) {
+    return exportAudit(format, false);
+  }
+
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    const error = payload?.error;
+    throw new ApiError(
+      response.status,
+      error?.code ?? "UNKNOWN",
+      error?.message ?? `Export failed (${response.status}).`,
+      error?.details ?? {},
+    );
+  }
+
+  const disposition = response.headers.get("content-disposition") ?? "";
+  const fileName =
+    /filename="([^"]+)"/.exec(disposition)?.[1] ??
+    `case-audit-export.${format.toLowerCase()}`;
+  return { blob: await response.blob(), fileName };
+}
