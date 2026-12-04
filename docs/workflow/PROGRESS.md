@@ -238,6 +238,36 @@ authenticated flow could be run because no sign-in path succeeds here.
   document node default is now `outputFormat: DOCX`; the failed-delivery case now expects
   `FAILED` + `INTEGRATION_NOT_CONNECTED` and no `JOB_DELIVERED` row.
 
+### 4b. Upstream develop synchronisation (merge `06137a1`)
+
+After the merge in §4, the source repository's `develop` advanced to **`16bfd4f`** ("Merge pull
+request #40 from MirulHakim/feature/audit-summary-wording"), five commits past the shared base
+`2970333`. Its history was fetched from the local copy into `refs/tmp/develop-src` (no remote
+configuration changed, no GitHub fetch) and merged into `feature/ai-intent` as **`06137a1`**
+(parents `38ad72e` + `16bfd4f`). The merge had no conflicts.
+
+It changed **four files** (94 insertions, 17 deletions; no files added, deleted or renamed):
+
+| File | Upstream change |
+|---|---|
+| `backend/src/audit/queries.py` | summary wording when the operator picked a template with no AI suggestion |
+| `backend/tests/audit/test_provenance.py` | the matching test for that wording |
+| `dashboard/src/api/client.ts` | `exportAudit()` calls `POST /api/v1/audit/export` and keeps the 401 refresh |
+| `dashboard/src/features/audit/components/AuditTrailList.tsx` | the export button now uses that audited endpoint, behind `audit:export` |
+
+These four files were written **upstream on `develop`**, not by the Workflow Module. The Workflow
+Module neither designed nor implemented them: it only received them through the merge. The §4a
+conformance review was made **before** this sync, so its "`backend/src/audit/` is read-only" row no
+longer describes the current tree.
+
+**Flagged for the audit owner before the final PR is merged:** `backend/src/audit/queries.py` and
+`backend/tests/audit/test_provenance.py` (alongside `dashboard/src/api/client.ts` and
+`AuditTrailList.tsx`) changed inside the audit module. They are accepted only as an explicit
+exception because they originate from `develop`; the audit owner must review them.
+
+Verification after the merge: backend `pytest tests -q` → **971 passed / 0 failed / 0 skipped**
+(`tests/audit` alone: 566 passed); dashboard `npx tsc -b` and `npm run build` → exit 0.
+
 ## 5. Testing and Verification
 
 Commands (from `backend/`, PostgreSQL 16 on `127.0.0.1:5433`):
@@ -392,12 +422,12 @@ WeasyPrint remain unexercised. See §6 for the ordered blockers.
 
 - [x] The merge with `develop` is reviewed and committed on `feature/ai-intent` (no force-push, no history rewrite; both parents preserved).
 - [x] `git status`/`git diff --check` are clean apart from intentionally uncommitted local files; nothing is staged.
-- [x] The full backend suite passes (970 passed / 0 failed / 0 skipped) on a fresh test database.
+- [x] The full backend suite passes (971 passed / 0 failed / 0 skipped) on a fresh test database after the develop sync (§4b).
 - [ ] The dashboard builds (yes) **and** the workflow/runs/documents screens are checked against the API (only the login screen was exercised; authenticated flows were not).
-- [x] `backend/src/audit/` and `docs/audit/` are unmodified (empty diff against `origin/develop` and clean status).
+- [x] No Workflow Module change modifies `backend/src/audit/` or `docs/audit/`. After the upstream develop sync (§4b, merge `06137a1`), `backend/src/audit/queries.py` and `backend/tests/audit/test_provenance.py` **do** differ from the base commit, but only because upstream `develop` `16bfd4f` changed them; both are flagged for audit-owner review and are not presented as module work.
 - [ ] One real Gmail and one real Telegram delivery are verified, and delivery is never claimed without evidence.
 - [ ] OCR intake is verified with Tesseract, or the limitation is accepted in writing.
 - [x] The specification file has been read and the module checked against its Phase 2 rules (§4a).
 - [ ] `SAMANTHA PROMPT.txt` is committed (or deliberately left untracked).
 - [ ] No dependency trees are tracked (`venv/`, `.venv/` ≈ 4,537 files), and the legacy/log trees are ignored.
-- [x] This document matches the tested code and the final `12005be` state.
+- [x] This document matches the tested code and the final `06137a1` state.
