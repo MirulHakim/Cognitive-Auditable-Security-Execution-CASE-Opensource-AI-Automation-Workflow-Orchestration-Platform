@@ -1,9 +1,10 @@
 # Cleanup inventory — legacy, placeholder and unused surfaces
 
-**Status:** Option B is executed (commit `1c97408`). Rows marked *Done* were
-untracked, ignored and removed from disk; every other row is still a
-recommendation only.
-**Date:** 2026-12-04
+**Status:** Option B is executed (commit `1c97408`) and the Stage 2 cleanup is executed on
+`feature/ai-intent-2` (2026-12-05) as **unstaged changes**. Rows marked *Done* were
+untracked, ignored and removed from disk; rows marked *Removed* were tracked and deleted and
+remain unstaged; every other row is still a recommendation only.
+**Date:** 2026-12-04 · Stage 2 update: 2026-12-05
 
 Sizes are from the working tree on this machine. Git tracking was checked with
 `git ls-files`.
@@ -32,27 +33,42 @@ Sizes are from the working tree on this machine. Git tracking was checked with
 | `/api/nodes`, `/api/nodes/health` | Backend catalogue and model health routes | **Active API, currently unused by the dashboard** | No dashboard caller (comments only); route tests cover health | Keep as a public contract; use them when the editor moves to the server catalogue | Workflow owner |
 | `dashboard/src/components/tour/*`, `usePresence.ts`, `features/notifications/*` | Shared/other-module surfaces | **Other module / shared** | Used by `App`/`Sidebar`/security features | No action | Respective owners |
 
-## 3. Repository hygiene (no action taken)
+## 3. Repository hygiene
 
-| Item | Classification | Recommendation |
+Stage 2 cleanup (approved and executed after the final pre-merge review) removed the tracked
+demo assets and PR notes. Those removals are **unstaged deletions**: nothing was staged,
+committed or pushed.
+
+| Item | Classification | Current status |
 |---|---|---|
-| `venv/` + `.venv/` (4,537 tracked files) | **Tracked dependency trees** | Needs explicit approval for `git rm -r --cached`; the root `.gitignore` already covers new files. Do not rewrite history |
-| `output/`, `samples/`, `screenshots/`, root PDFs | **Tracked generated artifacts** | Committed by the `f4bd2632` add-all. Untrack them in a dedicated commit if they should not ship, otherwise keep them as demo assets |
-| `api-dev.log`, `preview.log`, `.vscode/settings.json.local` | **Untracked, now ignored** | Covered by `.gitignore` (`*.log`, line 43) and deleted from the index in `1c97408` |
-| `SAMANTHA PROMPT.txt` | **Untracked specification** | Decide whether to commit deliberately or ignore; currently read as the task boundary |
-| `DEMO-SCRIPT.md` | **Tracked demo guide (updated)** | Now starts the unified stack (`start-dev`, `backend/` on 8000, dashboard 5174, Google sign-in, `/health`), matching `RUNBOOK.md` |
-| `PR-workflow-engine.md`, `PR-ai-intent.md`, `COMMIT-PLAN.md` | **Tracked historical notes** | Describe the earlier `template-module` era and now say so; use `RUNBOOK.md` for current setup |
+| `PR-workflow-engine.md`, `PR-ai-intent.md` | **Removed (tracked deletion, Stage 2)** | Deleted from disk and still listed as `D` in `git status`. They described the retired `template-module` era; `RUNBOOK.md` is the current setup guide |
+| `output/` (5 generated HTML documents) | **Removed (tracked deletion, Stage 2)** | Runtime output of earlier live runs, not source. Deleted from disk and still `D` in `git status`; `/output/` is now in `.gitignore`, so the HTML document path cannot re-add it |
+| `samples/` (1 demo PDF) | **Removed (tracked deletion, Stage 2)** | Demo input only, unreferenced by code or tests. Deleted and still `D` in `git status`, with `/samples/` ignored |
+| `screenshots/` (3 captures) | **Removed (tracked deletion, Stage 2)** | Demo captures, unreferenced by code or tests. Deleted and still `D` in `git status`, with `/screenshots/` ignored |
+| `CODE-GUIDE.pdf`, `COMMIT-PLAN.md`, `DEMO-SCRIPT.md`, `RUNNING-THE-SOFTWARE.pdf` | **Deleted on disk, not committed** | Already missing before this cleanup and still missing; they remain **tracked in the branch** and appear as `D` in `git status`. Decide whether to commit the deletion or restore the files; nothing restores them automatically |
+| `SAMANTHA PROMPT.txt` | **Tracked specification** | Tracked in this branch (committed by `f4bd2632`, absent from `develop`), not untracked. Kept as the task boundary |
+| `backend/src/document_generators/managed/generated/` | **Ignored runtime data (new files)** | `.gitignore` now ignores this directory for new files, so a later `git add -A` cannot stage generated documents. The 13 Phase 7 documents stay on disk (they are the live-run evidence, not source), and the one upstream-tracked sample PDF inside it remains tracked because an ignore rule never untracks a file |
+| `backend/src/document_generators/managed/templates/` | **Preserved** | Untouched and **not** ignored; its upstream-tracked sample template remains tracked. Uploaded templates keep working |
+| `backend/tests/ai_file_writer.py` | **Removed (approved cleanup, 2026-12-05)** | Unreferenced interactive Ollama scratch script inside the test tree, never collected by pytest, with a hardcoded LAN IP. Deleted from disk and left as an unstaged `D`; it exists in `develop`, so its removal is an intentional divergence. The generated sample PDF under `managed/generated/` stays tracked by decision |
+| `venv/` + `.venv/` (4,537 tracked files) | **Tracked dependency trees** | Present in official `develop` too. Needs explicit approval for `git rm -r --cached`; the root `.gitignore` already covers new files. Do not rewrite history |
+| `api-dev.log`, `preview.log`, `.vscode/settings.json.local` | **Untracked, ignored** | Covered by `.gitignore` (`*.log`, line 43) and deleted from the index in `1c97408` |
 | `backend/migrations/001`–`014` | **Active schema** | `014_workflow_deliveries.sql` is the current Workflow ledger; never edit applied migrations |
 
 ## 4. Suggested order (after approval)
 
-**Done** — `template-module/` and `_legacy/` retirement, plus the root ignore
-rules (commit `1c97408`).
+**Done** — `template-module/` and `_legacy/` retirement, the root ignore rules (commit
+`1c97408`), and the Stage 2 cleanup above (PR notes, `samples/`, `screenshots/`, `output/`
+and the runtime-document ignore rule). The Stage 2 deletions are unstaged, pending a commit,
+and so is the approved `backend/tests/ai_file_writer.py` removal.
 
 Still open, each needing its owner's approval:
 
 1. Remove or port `secure_api` (avoids a mounted mock-auth API).
 2. Resolve the dead dashboard catalogue closure, keeping one source of truth.
 3. Untrack dependency trees (`venv/`, `.venv/`) in a dedicated commit.
+4. Decide the four root-document deletions: commit them, or restore the files.
+   `SAMANTHA PROMPT.txt` is already tracked; whether it should ship is a separate decision.
+5. Commit the 16 approved deletions and add the five untracked Phase 7 test files once the
+   commit plan is approved. The generated sample under `managed/generated/` stays tracked.
 
 None of these is required for the Workflow Module to function today.

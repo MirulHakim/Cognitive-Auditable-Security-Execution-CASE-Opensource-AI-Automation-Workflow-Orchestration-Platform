@@ -4,18 +4,24 @@
 > was read in full. The merged module was checked against its Phase 2 rules; the conformance table
 > is in §4a, next to the repository's own documents (`docs/workflow/UNIFICATION_PLAN.md`,
 > `docs/audit/AUDIT_MODULE_PLAN.md`, `docs/audit/README.md`,
-> `backend/src/audit/port.py|catalogue.py|errors.py`). The file is **untracked**
-> (`?? SAMANTHA PROMPT.txt`): staging it is your decision.
+> `backend/src/audit/port.py|catalogue.py|errors.py`). The file is **tracked** in this
+> branch (committed by `f4bd2632`, absent from `develop`); it is kept as the task boundary.
 
-## 0. Task 8 status (2026-12-04) — authoritative
+## 0. Current status (post-develop-merge review, 2026-12-05) — authoritative
 
-This section supersedes the older counts and status claims elsewhere in this document.
+The `origin/develop` merge (`6fe62e52`) is staged and uncommitted on `feature/ai-intent-2`,
+and the counts below were run on that merged working tree. Task 8 (2026-12-04) established
+the module state. This section supersedes the older counts and status claims elsewhere in
+this document.
 
 - **Schema:** migrations `001`–`014`; `014_workflow_deliveries.sql` adds the durable
   delivery ledger. The Workflow tables are `005`–`006` and `011`–`014`.
-- **Backend suite:** **1081 passed, 0 failed, 0 skipped** (`pytest tests -q`, real isolated
-  PostgreSQL, 3 warnings: the pre-existing `fitz` deprecation and two Pydantic deprecations).
-  The Audit subset is **566 passed**.
+- **Backend suite:** **1158 passed, 0 failed, 0 skipped, 3 warnings** (`pytest tests -q`, real
+  isolated PostgreSQL, including the 132 PostgreSQL-backed integration tests; 3 warnings: the
+  pre-existing `fitz` deprecation and two Pydantic deprecations).
+  The Audit subset is **566 passed**; `pytest tests -m "not integration" -q` is
+  **1026 passed, 132 deselected**. The combined AI-intent + workflow suite is **300 passed**.
+  No live Gmail, Telegram, Ollama or OCR call was made.
 - **Dashboard:** `npm run build` (`tsc -b && vite build`) exits 0; the oversized-chunk
   warning remains (612.42 kB). No Python linter/type checker is configured.
 - **Delivery:** terminal Gmail/Telegram sends now go through the canonical
@@ -42,7 +48,7 @@ This section supersedes the older counts and status claims elsewhere in this doc
 |---|---|---|
 | **Mocked** | A test double replaces the dependency | Ollama (`StubLlm`), Gmail/Telegram providers in delivery tests, attachment storage in route tests |
 | **Simulated** | Production code intentionally does not send | `notification` steps; delivery when no integration is configured (`mode: simulated`, no ledger row) |
-| **Locally verified** | Ran on this machine against real PostgreSQL/routes | backend 1081 tests, audit 566 tests, dashboard build, HTTP contracts for intake/attachments/health/match/versions/document deletion |
+| **Locally verified** | Ran on this machine against real PostgreSQL/routes | backend 1158 tests (132 PostgreSQL-backed integration tests), audit 566 tests, dashboard build, HTTP contracts for intake/attachments/health/match/versions/document deletion |
 | **Externally verified** | A real third party accepted the action | **None.** No live Gmail, Telegram, Ollama generation, Tesseract OCR or Google sign-in was performed |
 
 ## 1. Module Overview
@@ -276,7 +282,7 @@ authenticated flow could be run because no sign-in path succeeds here.
 | Match only `is_active = True` | `template_service.py:352-353` (`_candidates` = active + `APPROVED`) | ✅ |
 | No `approval` step type in a template | `rules.py` (`FORBIDDEN_STEP_TYPES`) and the `drafter.py:34-35` prompt | ✅ |
 | AI-drafted templates stay `PENDING` and run once | `initial_review` + `template_executable(..., run_once=True)` | ✅ |
-| Async contract tests with mocked Ollama and real audit validation | `tests/ai_intent/`, delivery/outbox suites and the current 1081-test run | ✅ |
+| Async contract tests with mocked Ollama and real audit validation | `tests/ai_intent/`, delivery/outbox suites and the current 1158-test run | ✅ |
 
 - **Tests adapted to the merged contracts** (no assertion weakened or deleted): fixtures
   `create → activate`; manual-create expectations now APPROVED+inactive; rejection/versioning cases
@@ -313,7 +319,7 @@ exception because they originate from `develop`; the audit owner must review the
 
 Verification after the merge at that time (historical): backend `pytest tests -q` →
 **971 passed / 0 failed / 0 skipped** (`tests/audit` alone: 566 passed); dashboard
-`npx tsc -b` and `npm run build` → exit 0. Current count: **1081 passed** (see §0).
+`npx tsc -b` and `npm run build` → exit 0. Current count: **1158 passed** (see §0).
 
 ## 5. Testing and Verification
 
@@ -322,7 +328,7 @@ Commands (from `backend/`, PostgreSQL 16 on `127.0.0.1:5433`):
 ```
 export CASE_TEST_ADMIN_URL='postgresql://postgres:postgres@127.0.0.1:5433/postgres'
 .venv/Scripts/python.exe -m pytest tests -q
-→ 1081 passed, 0 failed, 0 skipped, 3 warnings in 51.20s  (exit 0)
+→ 1158 passed, 0 failed, 0 skipped, 3 warnings in 59.46s  (exit 0)
 ```
 
 The 970/971 results quoted later in this document are historical snapshots from earlier
@@ -336,7 +342,7 @@ tasks, not the current suite.
 - **No Python linter/type checker is configured** (`backend/` has `pytest.ini` only), so no lint
   run was claimed.
 - The full suite was 881 passed before the merge, 970 after that reconciliation, and is
-  **1081 passed** at the current Task 8 state (see §0).
+  **1158 passed** at the current state (see §0).
 - Spec conformance was checked by reading `SAMANTHA PROMPT.txt` and grepping the merged code for
   each Phase 2 rule (§4a); it needed no live service.
 - Environment limitations: WeasyPrint imports only with the native GTK/Pango libraries (absent here, so
@@ -408,10 +414,14 @@ reports no whitespace errors and `git diff --cached` is empty. Nothing is staged
    **4,537** files under `venv/` (3,767) and `.venv/` (770) of 4,851 tracked files. The merge
    did not add them, but they are in the branch history. *Fix:* `git rm -r --cached venv .venv`
    (after owner approval), add them to `.gitignore`, and commit the removal separately.
-4. **Legacy and log trees are untracked and not ignored at the root (P1).** `_legacy/` (166 MB),
-   `template-module/` (520 MB, its `api/.env` is ignored only by its own nested `.gitignore`),
-   `api-dev.log`, `preview.log`, `output/`, `samples/`, `screenshots/`, and the PDFs are one
-   `git add -A` away from being staged. *Fix:* add root `.gitignore`/`.git/info/exclude` entries.
+4. **Root generated artifacts and logs (P1).** `output/` (5 generated HTML documents),
+   `samples/` (1 demo PDF) and `screenshots/` (3 captures) were **tracked** in this branch by
+   the `f4bd2632` add-all; they are being removed as part of this cleanup, and `/output/`,
+   `/samples/` and `/screenshots/` are added to `.gitignore` so a later `git add -A` cannot
+   re-add them. `_legacy/` and `template-module/` are retired (untracked, removed from disk),
+   and `api-dev.log`, `preview.log` are covered by `*.log`. The four root guides
+   (`CODE-GUIDE.pdf`, `COMMIT-PLAN.md`, `DEMO-SCRIPT.md`, `RUNNING-THE-SOFTWARE.pdf`) are
+   tracked but already deleted on disk; that deletion stays unstaged until it is committed.
 5. **The merge is committed but not pushed** (needs explicit approval to push).
 6. **Three audit actions are not in the Audit catalogue (P1).** `WORKFLOW_TRIGGER_SCOPE_SKIPPED`,
    `WORKFLOW_TRIGGER_NO_MATCH` and `ATTACHMENT_UPLOADED` fall back to `log_pending_mapping`.
@@ -437,7 +447,7 @@ reports no whitespace errors and `git diff --cached` is empty. Nothing is staged
 11. **Provenance is an in-process mirror (P2).** It reports `UNKNOWN` after a restart; Audit
     remains the durable source. *Fix:* read the seal status back from Audit.
 12. **`UNIFICATION_PLAN.md` D1 is stale** for develop's `012` manual auto-approval decision
-    (P2), and **`SAMANTHA PROMPT.txt` is untracked** (spec checked in §4a, file not in Git).
+    (P2); `SAMANTHA PROMPT.txt` is **tracked** in this branch (spec checked in §4a).
 
 ## 7. Next Development Steps
 
@@ -454,16 +464,16 @@ reports no whitespace errors and `git diff --cached` is empty. Nothing is staged
 - **P1** Unify `DocumentError` (still two classes).
 - **P1** Install GTK/Pango and Tesseract, or keep the fallbacks documented; prove one real Gmail and
   one real Telegram send behind an opt-in marker.
-- **P2** Record the `012` decision in `UNIFICATION_PLAN.md`; read provenance from Audit; commit or
-  deliberately ignore `SAMANTHA PROMPT.txt`.
+- **P2** Record the `012` decision in `UNIFICATION_PLAN.md`; read provenance from Audit.
+  (`SAMANTHA PROMPT.txt` is already tracked and kept as the task boundary.)
 - **P3** Split the dashboard bundle (588 kB chunk warning).
 
 ## 8. Overall Completion Assessment
 
-The Workflow Module **is integrated with the latest `develop` (`2970333`) through merge `12005be`**,
-which is committed on `feature/ai-intent` (4 commits ahead of `origin/develop`, 17 ahead of
-`origin/feature/ai-intent`, 0 behind either; parents `7d3e5dd` + `2970333` preserved). The backend
-suite is **1081/1081** on re-run, the dashboard typechecks and builds, and every Phase 2 rule of the
+The Workflow Module **is integrated with the latest `origin/develop` (`6fe62e52`) through the
+staged merge on `feature/ai-intent-2`** (resolved, not yet committed; parents `1ea4f60` +
+`6fe62e52` preserved, no force-push or history rewrite). The backend suite is **1158/1158** and
+the dashboard typechecks and builds, and every Phase 2 rule of the
 specification is met (§4a). The AI lifecycle, gates, execution/recovery, documents, durable
 delivery ledger, simulated fallback and audit paths are implemented and tested; live provider
 sends remain unverified.
@@ -475,14 +485,14 @@ WeasyPrint remain unexercised. See §6 for the ordered blockers.
 
 ## 9. Definition of Done
 
-- [x] The merge with `develop` is reviewed and committed on `feature/ai-intent` (no force-push, no history rewrite; both parents preserved).
-- [x] `git status`/`git diff --check` are clean apart from intentionally uncommitted local files; nothing is staged.
-- [x] The full backend suite passes (**1081 passed / 0 failed / 0 skipped**) on the isolated test database at the Task 8 state (§0).
+- [x] The merge with `origin/develop` (`6fe62e52`) is resolved and staged on `feature/ai-intent-2` (not committed yet; no force-push, no history rewrite; both parents preserved).
+- [x] `git status`/`git diff --check` are clean apart from intentionally uncommitted local files; the develop merge is staged (7 files, uncommitted).
+- [x] The full backend suite passes (**1158 passed / 0 failed / 0 skipped**) on the isolated test database at the current state (§0).
 - [ ] The dashboard builds (yes) **and** the workflow/runs/documents screens are checked against the API (only the login screen was exercised; authenticated flows were not).
 - [x] No Workflow Module change modifies `backend/src/audit/` or `docs/audit/`. After the upstream develop sync (§4b, merge `06137a1`), `backend/src/audit/queries.py` and `backend/tests/audit/test_provenance.py` **do** differ from the base commit, but only because upstream `develop` `16bfd4f` changed them; both are flagged for audit-owner review and are not presented as module work.
 - [ ] One real Gmail and one real Telegram delivery are verified, and delivery is never claimed without evidence.
 - [ ] OCR intake is verified with Tesseract, or the limitation is accepted in writing.
 - [x] The specification file has been read and the module checked against its Phase 2 rules (§4a).
-- [ ] `SAMANTHA PROMPT.txt` is committed (or deliberately left untracked).
+- [x] `SAMANTHA PROMPT.txt` is tracked in the branch (committed by `f4bd2632`, absent from `develop`) and kept as the specification.
 - [ ] No dependency trees are tracked (`venv/`, `.venv/` ≈ 4,537 files), and the legacy/log trees are ignored.
-- [x] This document matches the tested code and the Task 8 state; §0 is the authoritative current-status section.
+- [x] This document matches the tested code and the current state; §0 is the authoritative current-status section.

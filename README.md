@@ -138,8 +138,9 @@ python -m pytest tests -q
 
 The suite runs against the isolated PostgreSQL test database (set
 `CASE_TEST_ADMIN_URL`); Ollama and external delivery are mocked, while audit writes are
-real. At the Task 8 state the backend suite has **1081 passing tests** (Audit subset:
-566). A live provider send, live Ollama generation and OCR are not part of the suite.
+real. After the `origin/develop` merge (`6fe62e52`) the backend suite has **1158 passing
+tests** (Audit subset: 566), including the 132 PostgreSQL-backed integration tests. A live
+provider send, live Ollama generation and OCR are still not part of the suite.
 
 Dashboard typecheck and build:
 

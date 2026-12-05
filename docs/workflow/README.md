@@ -189,13 +189,13 @@ Known limitations:
 * AI-drafting tests stub the drafter model; a live Ollama draft is not part of
   the suite. Live OCR, Gmail, Telegram and Google sign-in are likewise unverified.
 
-## 6. Verification status (Task 8, 2026-12-04)
+## 6. Verification status (post-develop-merge review, 2026-12-05)
 
 | Level | Examples |
 |---|---|
 | **Mocked** | Ollama (`StubLlm`), Gmail/Telegram providers in delivery tests, attachment storage in route tests |
 | **Simulated** | `notification` steps; delivery when no integration credential is configured (no ledger row) |
-| **Locally verified** | backend **1081 passed** (Audit subset **566**), dashboard `npm run build` exit 0, real PostgreSQL and real HTTP routes |
+| **Locally verified** | backend **1158 passed** (Audit subset **566**), including 132 PostgreSQL-backed integration tests; dashboard `npm run build` exit 0, real PostgreSQL and real HTTP routes |
 | **Externally verified** | **None** — no live Gmail, Telegram, Ollama generation, Tesseract OCR or Google sign-in was exercised |
 
 ## 7. Audit fallback

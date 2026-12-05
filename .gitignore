@@ -41,3 +41,11 @@ eng.traineddata
 logs/
 *.log
 .vscode/settings.json.local
+
+# Runtime-generated documents
+/backend/src/document_generators/managed/generated/
+
+# Local demo and generated output
+/output/
+/samples/
+/screenshots/

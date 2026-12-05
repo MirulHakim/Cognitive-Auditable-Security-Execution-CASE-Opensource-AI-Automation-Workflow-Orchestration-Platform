@@ -336,7 +336,8 @@ npm run preview                              # http://localhost:4174
 
 ```bash
 cd backend
-python -m pytest tests -q                    # 1024 passed, 57 skipped without the Postgres test DB
+python -m pytest tests -q                    # 1158 passed, 3 warnings (Postgres test DB)
+python -m pytest tests -m "not integration" -q  # 1026 passed, 132 deselected
 python -m pytest tests/security -q           # one suite
 
 cd dashboard
