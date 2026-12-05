@@ -1102,7 +1102,8 @@ class _StartInstances:
     async def update(self, instance_id: str, **kwargs: Any) -> None:
         self.row["status"] = kwargs.get("status", self.row["status"])
 
-    async def get(self, instance_id: str) -> dict[str, Any]:
+    async def get(self, instance_id: str, **_: Any) -> dict[str, Any]:
+        # The failure path re-reads the row with session=/for_update=.
         return dict(self.row)
 
     async def step_runs(self, instance_id: str) -> list[dict[str, Any]]:
@@ -1357,6 +1358,26 @@ async def test_an_inbound_request_reaches_the_ai_intent_flow():
     assert (selected.target_type, selected.target_id) == ("template", "tpl-ai")
     assert selected.execution_id == call["instance_id"]
     assert selected.details["template_id"] == "tpl-ai"
+
+
+async def test_an_ai_started_run_carries_the_ingress_request_reference():
+    dispatcher, starter, instances, repository = _ai_dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[_ai_template()],
+        llm=_AiLlm("tpl-ai"),
+    )
+    await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+
+    events = await repository.list_events(UUID(WS))
+    received = next(e for e in events if e.action == "JOB_RECEIVED")
+    standardized = next(e for e in events if e.action == "MESSAGE_STANDARDIZED")
+    call = instances.calls[0]
+    # Exactly the values the ingress and standardization events already carry:
+    # the run is not given new content to hash.
+    assert call["request_ref"] == received.details["request_ref"]
+    assert call["std_message_output_hash"] == standardized.details["output_hash"]
 
 
 async def test_ai_matching_never_selects_an_inactive_or_pending_template():

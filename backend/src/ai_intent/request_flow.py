@@ -68,11 +68,19 @@ async def start_request(
     execution_id: str | None = None,
     draft_template_id: str | None = None,
     input_override: dict[str, str] | None = None,
+    request_ref: str | None = None,
+    std_message_output_hash: str | None = None,
 ) -> dict[str, Any]:
     """Classify the request, then start the matching (or drafted) template.
 
     Returns ``{"status": "NO_MATCH" | "STARTED", ...}``. The audit decision is
     written before a run exists, so a NO_MATCH leaves no instance behind.
+
+    `request_ref` and `std_message_output_hash` are the ingress request's hashed
+    reference and the hash Standardization logged for this message. They are
+    forwarded to the run, whose own JOB_RECEIVED carries them, so the sealed
+    provenance objective resolves to the originating request. A web-app call
+    passes neither; nothing is hashed here to fill them in.
     """
     # Validate the id before any audit write: an AI decision recorded under an
     # id that cannot be an execution id would be an orphan in the chain.
@@ -107,6 +115,8 @@ async def start_request(
         source=source,
         ai_template_id=decision.get("templateId") if decision.get("matched") else None,
         instance_id=run_id,
+        request_ref=request_ref,
+        std_message_output_hash=std_message_output_hash,
     )
     return {
         "status": "STARTED",
@@ -131,6 +141,10 @@ async def start_draft(
     The run keeps the request's own `execution_id`: AI classification, the
     prompt draft and the instantiated copy share one lineage, and the run-once
     instance id is that same id, so a second request can never run this draft.
+
+    This path is dashboard-originated (`WEB_APP`): it has no ingress request_ref
+    and no standardized-message hash to pass, and neither is invented here. The
+    run's provenance objective resolves its source from the run's own events.
     """
     try:
         run_id = str(UUID(str(execution_id)))

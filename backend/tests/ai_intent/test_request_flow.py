@@ -230,6 +230,8 @@ async def test_start_request_starts_the_matched_template_under_one_execution_id(
     )
     instances = _FakeInstances()
     run_id = str(uuid4())
+    request_ref = "b" * 64
+    std_hash = "c" * 64
 
     result = await start_request(
         templates=service,
@@ -237,12 +239,17 @@ async def test_start_request_starts_the_matched_template_under_one_execution_id(
         message=_message(),
         user=_user(),
         execution_id=run_id,
+        request_ref=request_ref,
+        std_message_output_hash=std_hash,
     )
 
     assert result["status"] == "STARTED"
     assert result["executionId"] == run_id
     call = instances.calls[0]
     assert call["template_id"] == "t-1"
+    # The run carries the ingress request and the standardized-message hash.
+    assert call["request_ref"] == request_ref
+    assert call["std_message_output_hash"] == std_hash
     assert call["instance_id"] == run_id
     assert call["source"] == "GMAIL"
     assert call["run_once"] is False

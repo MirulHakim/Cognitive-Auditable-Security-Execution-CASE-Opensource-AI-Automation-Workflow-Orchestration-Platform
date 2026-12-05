@@ -235,6 +235,11 @@ class IngressDispatcher:
                     message=message,
                     user=self._current_user(operator),
                     execution_id=str(uuid4()),
+                    # The run records its own JOB_RECEIVED with this ref and the
+                    # hash Standardization already logged, so the sealed
+                    # provenance objective resolves to this request.
+                    request_ref=request_ref,
+                    std_message_output_hash=message_content_hash(message),
                 )
             except Exception:
                 logger.warning("ingress AI request flow failed channel=%s", channel)
