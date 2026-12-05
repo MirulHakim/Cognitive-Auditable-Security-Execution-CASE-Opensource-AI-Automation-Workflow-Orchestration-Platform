@@ -3,18 +3,40 @@
 Every AI call in the unified backend goes through this module, so the endpoint
 and model are configured once. A failure is raised as `LlmUnavailable` with a
 stable reason code; callers decide whether to degrade or return 503.
+
+The document generators ask for a Pydantic-shaped answer through
+`generate_structured`, which sends the schema as Ollama's JSON format. They use
+this same client, so they have no endpoint, model or key of their own.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import Any, TypeVar
+
+from pydantic import BaseModel
 
 from .config import AiSettings, get_ai_settings
 from ..security.workspace import get_runtime
 
 logger = logging.getLogger(__name__)
+
+_ModelT = TypeVar("_ModelT", bound=BaseModel)
+
+
+def _loads(raw: str) -> Any:
+    """Parse the model's JSON, tolerating prose wrapped around one object."""
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        start, end = raw.find("{"), raw.rfind("}")
+        if start != -1 and end > start:
+            try:
+                return json.loads(raw[start : end + 1])
+            except json.JSONDecodeError:
+                pass
+        raise LlmUnavailable("OLLAMA_INVALID_JSON") from None
 
 
 class LlmUnavailable(Exception):
@@ -72,6 +94,7 @@ class LlmClient:
         *,
         temperature: float | None = None,
         json_mode: bool = False,
+        format_schema: dict[str, Any] | None = None,
         model: str | None = None,
     ) -> str:
         try:
@@ -93,7 +116,12 @@ class LlmClient:
                 model=model or runtime_model,
                 messages=messages,
                 options=options,
-                format="json" if json_mode else None,
+                format=format_schema or ("json" if json_mode else None),
+                # A thinking model (qwen3.5:9b) can spend the whole request budget
+                # reasoning and answer with empty content: extraction measured
+                # 14k reasoning characters and 0 content after 92s, against 5s
+                # and valid JSON with thinking off. Non-thinking models ignore it.
+                think=False,
             )
             message = response.get("message") if isinstance(response, dict) else response.message
             content = message.get("content") if isinstance(message, dict) else message.content
@@ -135,16 +163,32 @@ class LlmClient:
             json_mode=True,
             model=model,
         )
-        try:
-            return json.loads(raw)
-        except json.JSONDecodeError:
-            start, end = raw.find("{"), raw.rfind("}")
-            if start != -1 and end > start:
-                try:
-                    return json.loads(raw[start : end + 1])
-                except json.JSONDecodeError:
-                    pass
-            raise LlmUnavailable("OLLAMA_INVALID_JSON") from None
+        return _loads(raw)
+
+    async def generate_structured(
+        self,
+        prompt: str,
+        schema: type[_ModelT],
+        *,
+        system: str | None = None,
+        temperature: float | None = None,
+        model: str | None = None,
+    ) -> _ModelT:
+        """Ask for one object shaped by a Pydantic schema (document generators).
+
+        Only Ollama's `format` differs from `generate_json`: it carries the
+        schema, so the model is constrained to the fields the builder needs. An
+        unreachable model raises `LlmUnavailable`; an answer that does not fit
+        the schema raises the validation error, which the caller reports.
+        """
+        raw = await self._chat(
+            ([{"role": "system", "content": system}] if system else [])
+            + [{"role": "user", "content": prompt}],
+            temperature=temperature,
+            format_schema=schema.model_json_schema(),
+            model=model,
+        )
+        return schema.model_validate(_loads(raw))
 
 
 _default_client: LlmClient | None = None
