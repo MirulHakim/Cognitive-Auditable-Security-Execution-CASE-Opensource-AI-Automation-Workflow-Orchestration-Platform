@@ -40,7 +40,7 @@ from ..security.whitelist import (
 )
 from ..standardization.adapters.base import StandardizationError
 from ..standardization.adapters.gmail import parse_gmail
-from ..standardization.service import standardize_message
+from ..standardization.service import message_content_hash, standardize_message
 from ..standardization.utils import sha256_hex
 from ..workflow.schemas import NODE_BY_TYPE, WorkflowStep
 
@@ -212,6 +212,10 @@ class IngressDispatcher:
                     case_input=case_input,
                     user=self._current_user(operator),
                     source=channel,
+                    request_ref=request_ref,
+                    # Same value as MESSAGE_STANDARDIZED.output_hash, so the run
+                    # can record which standardized message it acted on.
+                    std_message_output_hash=message_content_hash(message),
                 )
             except Exception:
                 logger.warning("ingress workflow start failed template=%s", template_id)

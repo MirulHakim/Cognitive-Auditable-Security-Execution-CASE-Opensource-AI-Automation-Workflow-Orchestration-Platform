@@ -12,6 +12,7 @@ import base64
 import io
 import json
 import logging
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from pathlib import Path
@@ -1040,6 +1041,137 @@ async def test_blocked_sender_events_share_a_request_ref():
     assert starter.calls == []
     assert received.details["request_ref"] == rejected.details["request_ref"]
     assert "999" not in str(rejected.details)
+
+
+# ---------------------------------------------------------------------------
+# Provenance link: the run carries its own JOB_RECEIVED
+# ---------------------------------------------------------------------------
+
+
+async def test_dispatcher_passes_the_request_ref_to_the_run():
+    repo = InMemoryAuditRepository()
+    dispatcher, starter, _ = _dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[_template()],
+        audit=AuditService(repo),
+    )
+    await dispatcher.handle(channel="TELEGRAM", raw=_telegram_update(555), operator=_operator())
+    events = await repo.list_events(UUID(WS))
+    received = next(e for e in events if e.action == "JOB_RECEIVED")
+    standardized = next(e for e in events if e.action == "MESSAGE_STANDARDIZED")
+    assert starter.calls[0]["request_ref"] == received.details["request_ref"]
+    # The copy the run will record is exactly the hash Standardization logged.
+    assert starter.calls[0]["std_message_output_hash"] == standardized.details["output_hash"]
+
+
+class _FakeDb:
+    @asynccontextmanager
+    async def transaction(self):
+        yield None  # InMemoryAuditRepository ignores the session
+
+
+class _StartTemplates:
+    async def get(self, template_id: str, **_: Any) -> dict[str, Any]:
+        return {
+            "templateId": template_id,
+            "name": "Invoice workflow",
+            "version": 1,
+            "reviewStatus": "APPROVED",
+            "isActive": True,
+            "templateHash": "d" * 64,
+            "steps": [{"id": "step-2", "name": "Review", "type": "review", "description": "", "config": {}}],
+        }
+
+
+class _StartInstances:
+    def __init__(self) -> None:
+        self.row: dict[str, Any] = {}
+
+    async def create(self, **kwargs: Any) -> dict[str, Any]:
+        self.row = {
+            "instanceId": "run-ingress",
+            "templateName": kwargs["template_name"],
+            "input": kwargs["input_data"],
+            "steps": kwargs["steps"],
+            "status": "RUNNING",
+            "cursorIndex": 0,
+            "currentStep": None,
+        }
+        return dict(self.row)
+
+    async def update(self, instance_id: str, **kwargs: Any) -> None:
+        self.row["status"] = kwargs.get("status", self.row["status"])
+
+    async def get(self, instance_id: str) -> dict[str, Any]:
+        return dict(self.row)
+
+    async def step_runs(self, instance_id: str) -> list[dict[str, Any]]:
+        return []
+
+
+class _EngineThatFailsToStart:
+    async def start(self, state: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("engine down")  # the run closes FAILED and is sealed right away
+
+
+def _start_service(audit: AuditService) -> InstanceService:
+    return InstanceService(
+        _FakeDb(), _StartTemplates(), _StartInstances(), _EngineThatFailsToStart(), _StubLlm(), audit=audit
+    )
+
+
+def _start_user() -> CurrentUser:
+    return CurrentUser(
+        user_id=OPERATOR_ID,
+        role=Role.OPERATOR,
+        workspace_id=UUID(WS),
+        email="operator@example.com",
+        display_name="Operator",
+    )
+
+
+async def test_ingress_run_logs_its_own_job_received_and_fills_the_objective():
+    repo = InMemoryAuditRepository()
+    audit = AuditService(repo)
+    service = _start_service(audit)
+    ref = sha256_hex("update-100")
+    std_hash = sha256_hex("standardized-message")
+
+    await service.start(
+        template_id="tpl-1", case_input={"subject": "x"}, user=_start_user(),
+        source="TELEGRAM", request_ref=ref, std_message_output_hash=std_hash,
+    )
+
+    workspace = UUID(str(service.settings.workspace_id))
+    run_events = await repo.list_execution_events(workspace, "run-ingress")
+    assert run_events, "the run logged no events"
+    received = [e for e in run_events if e.action == "JOB_RECEIVED"]
+    assert len(received) == 1
+    assert received[0].source.value == "TELEGRAM"
+    assert received[0].details == {
+        "channel": "TELEGRAM", "request_ref": ref, "std_message_output_hash": std_hash,
+    }
+    # Logged before the template choice, so it is the first event of the run.
+    assert run_events[0].action == "JOB_RECEIVED"
+
+    record = await repo.get_provenance(workspace, "run-ingress")
+    assert record is not None
+    assert record.objective.source.value == "TELEGRAM"
+    assert record.objective.request_ref == ref
+    assert record.objective.std_message_output_hash == std_hash
+
+
+async def test_web_run_does_not_log_job_received():
+    repo = InMemoryAuditRepository()
+    service = _start_service(AuditService(repo))
+    await service.start(template_id="tpl-1", case_input={}, user=_start_user())
+    workspace = UUID(str(service.settings.workspace_id))
+    run_events = await repo.list_execution_events(workspace, "run-ingress")
+    assert run_events, "the run logged no events"
+    assert "JOB_RECEIVED" not in [e.action for e in run_events]
+    record = await repo.get_provenance(workspace, "run-ingress")
+    assert record is not None
+    assert record.objective.request_ref is None
 
 
 class _ReconcileInstances:

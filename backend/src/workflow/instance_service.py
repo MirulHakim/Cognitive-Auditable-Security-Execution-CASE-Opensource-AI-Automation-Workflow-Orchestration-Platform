@@ -369,6 +369,8 @@ class InstanceService:
         source: str = "WEB_APP",
         ai_template_id: str | None = None,
         instance_id: str | None = None,
+        request_ref: str | None = None,
+        std_message_output_hash: str | None = None
     ) -> dict[str, Any]:
         template = await self._templates.get(template_id)
         if template is None:
@@ -413,6 +415,22 @@ class InstanceService:
                 instance_id=instance_id,
                 session=tx,
             )
+            if source != "WEB_APP" and request_ref:
+                # Ingress already logged JOB_RECEIVED before the run existed
+                # (execution_id=None). This copy carries the run's id, so the
+                # sealed provenance record gets its Objective (source, request_ref
+                # and the standardized message's hash).
+                received: dict[str, Any] = {"channel": source, "request_ref": request_ref}
+                if std_message_output_hash:
+                    received["std_message_output_hash"] = std_message_output_hash
+                await self._log(
+                    user=user,
+                    action=AuditAction.JOB_RECEIVED,
+                    instance_id=instance["instanceId"],
+                    details=received,
+                    session=tx,
+                    source=source,
+                )
             # Provenance: an operator picking a template is OPERATOR_SWITCHED.
             # When the AI selected it (or this is a request's own draft), the AI
             # events already carry that decision, so logging a manual selection

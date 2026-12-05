@@ -107,11 +107,18 @@ def _objective(events: Sequence[AuditEvent]) -> ProvenanceObjective:
     received = _last(events, A.JOB_RECEIVED)
     standardized = _last(events, A.MESSAGE_STANDARDIZED)
     classified = _last(events, A.AI_TEMPLATE_SELECTED, A.AI_TEMPLATE_NO_MATCH)
+    # The standardized message's hash comes from MESSAGE_STANDARDIZED when it is in
+    # this request's lineage. A run started by ingress is created after that event
+    # (logged with no execution_id), so its own JOB_RECEIVED carries a copy instead.
+    if standardized:
+        std_hash = standardized.details["output_hash"]
+    else:
+        std_hash = _hash(received.details, "std_message_output_hash") if received else None
     return ProvenanceObjective(
         source=(received or events[0]).source,
         request_ref=_text(received.details, "request_ref", 256) if received else None,
         intent_label=_text(classified.details, "intent_label", 128) if classified else None,
-        std_message_output_hash=standardized.details["output_hash"] if standardized else None,
+        std_message_output_hash=std_hash,
     )
 
 
