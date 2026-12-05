@@ -4,7 +4,9 @@ The model may read either language, but its answer is untrusted. The schema
 below is validated for real, and every "fact" is checked against the request
 text: a value the model inferred or translated is demoted to an assumption
 instead of being stored as fact. Nothing is ever filled in for a missing field —
-the operator gets a question first.
+the operator gets a question first. Only an *essential* missing detail blocks a
+draft (Phase 5 fix B): optional and later-step details never do, and a question
+about them is dropped.
 
 No prompt, document body or personal data from here is written to the audit
 trail; the draft that uses a fact only ever records hashes.
@@ -33,6 +35,70 @@ MISSING_DETAILS = "case details"
 
 _WORDS = re.compile(r"[a-z]+")
 _SPACE = re.compile(r"\s+")
+
+# ---------------------------------------------------------------------------
+# Phase 5 fix B: only an essential missing detail may block drafting
+# ---------------------------------------------------------------------------
+
+# A detail that names one of these is optional, or belongs to a later run step.
+# Never list one of them in missingFields, and never ask for it.
+_OPTIONAL_TOKENS = {
+    "weather", "witness", "witnesses", "timestamp", "timestamps", "time",
+    "times", "date", "dates", "deadline", "duration", "image", "images",
+    "photo", "photos", "picture", "pictures", "attachment", "attachments",
+    "file", "files", "reference", "references", "id", "contact", "contacts",
+    "phone", "telephone", "email", "mail", "signature", "location",
+    "locations", "address", "addresses", "details",
+    # Malay
+    "cuaca", "saksi", "masa", "tarikh", "gambar", "imej", "lampiran",
+    "lokasi", "alamat", "telefon", "hubungi", "emel",
+}
+
+# What is essential to understand and design the workflow: what the case is
+# about, what must be checked or approved (and by whom), and what comes out.
+_ESSENTIAL_TOKENS = {
+    "case", "casetype", "subject", "issue", "problem", "matter", "purpose",
+    "intent", "complaint", "application", "claim", "request", "action",
+    "approve", "approval", "approver", "review", "reviewer", "check",
+    "checker", "decision", "process", "step", "steps", "validate",
+    "validation", "respond", "response", "document", "documents", "letter",
+    "report", "message", "reply", "notification", "output", "outcome",
+    # Malay
+    "kes", "lulus", "meluluskan", "kelulusan", "semak", "menyemak",
+    "disemak", "semakan", "dokumen", "laporan", "mesej", "tindakan",
+    "tugas", "proses", "aliran",
+}
+
+_TOKEN = re.compile(r"[a-z0-9]+")
+
+
+def _tokens(value: str) -> set[str]:
+    return set(_TOKEN.findall(str(value or "").casefold()))
+
+
+def _is_essential_missing(value: str) -> bool:
+    tokens = _tokens(value)
+    if not tokens:
+        return False
+    if tokens & _OPTIONAL_TOKENS:
+        return False
+    return bool(tokens & _ESSENTIAL_TOKENS)
+
+
+def _question_is_essential(value: str) -> bool:
+    # An untrusted question may only be kept when it asks something essential.
+    tokens = _tokens(value)
+    if not tokens or tokens & _OPTIONAL_TOKENS:
+        return False
+    return bool(tokens & _ESSENTIAL_TOKENS)
+
+
+def _already_known(value: str, facts: list[ExtractedFact]) -> bool:
+    # A detail the facts already cover must never be asked for again.
+    if not facts:
+        return False
+    tokens = _tokens(value)
+    return any(tokens & _tokens(fact.field) for fact in facts)
 
 # Deterministic language fallback: the model's answer is preferred; these are
 # the function words and case nouns that make a request plainly Malay.
@@ -133,8 +199,15 @@ Rules:
 - Every fact value must appear word-for-word in the request. Never invent,
   guess or translate a value into a fact.
 - Put anything inferred into assumptions, never into facts.
-- If a detail a workflow needs is missing, list it in missingFields and ask one
-  clarificationQuestion. Do not fill it in yourself.
+- List a detail in missingFields only when it is essential to understand and
+  design the workflow: what the case is about, what must be checked or approved
+  (and by whom), or what document or message comes out of it.
+- Never list optional or later-step details: weather, witnesses, dates, times,
+  images, photos, attachments, contacts, addresses, phone numbers, reference
+  numbers, staff ids or similar.
+- Only when missingFields is non-empty, ask one clarificationQuestion about
+  those essentials. Otherwise set clarificationQuestion to null. Never ask for a
+  detail the request already states, and do not fill a missing value yourself.
 - Values are plain strings; never output numbers with decimal points.
 
 Request:
@@ -200,16 +273,33 @@ def _normalise(raw: dict[str, Any], text: str) -> RequestExtraction:
     missing: list[str] = []
     for item in extraction.missingFields:
         cleaned = _clean(item)
-        if cleaned and cleaned not in missing:
+        # Phase 5 fix B: only an essential detail may block drafting, and a
+        # detail the facts already cover is never asked for again.
+        if (
+            cleaned
+            and cleaned not in missing
+            and _is_essential_missing(cleaned)
+            and not _already_known(cleaned, facts)
+        ):
             missing.append(cleaned)
 
     question = _clean(extraction.clarificationQuestion, 500) or None
-    if missing and question is None:
-        question = (
-            "Before I draft this workflow, please provide: "
-            + ", ".join(missing)
-            + "."
-        )
+    if missing:
+        if question is None:
+            question = (
+                "Before I draft this workflow, please provide: "
+                + ", ".join(missing)
+                + "."
+            )
+    else:
+        # No essential detail is missing. A question about optional details is
+        # dropped, so a sufficiently specified request is never asked again. A
+        # request the model understood nothing about may still be asked about.
+        understood = bool(facts or extraction.intent or extraction.caseType)
+        if question and not understood and _question_is_essential(question):
+            missing = [MISSING_DETAILS]
+        else:
+            question = None
 
     return RequestExtraction(
         language=_language(extraction.language, text),

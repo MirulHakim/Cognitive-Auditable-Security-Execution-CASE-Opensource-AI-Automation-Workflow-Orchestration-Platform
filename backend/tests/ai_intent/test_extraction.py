@@ -85,8 +85,8 @@ def _template(name: str = "Road damage complaint handling") -> dict:
 async def test_a_malay_request_keeps_only_grounded_facts_and_asks_for_the_rest():
     llm = _StubLlm(
         _extraction(
-            missingFields=["staff_id"],
-            clarificationQuestion="Apakah nombor pekerja pemohon?",
+            missingFields=["approval role"],
+            clarificationQuestion="Siapakah pegawai yang perlu meluluskan permohonan ini?",
         )
     )
 
@@ -94,8 +94,9 @@ async def test_a_malay_request_keeps_only_grounded_facts_and_asks_for_the_rest()
 
     assert isinstance(extraction, RequestExtraction)
     assert extraction.language == "ms"
+    assert extraction.missingFields == ["approval role"]
     assert extraction.needs_clarification is True
-    assert extraction.question() == "Apakah nombor pekerja pemohon?"
+    assert extraction.question() == "Siapakah pegawai yang perlu meluluskan permohonan ini?"
     assert extraction.fields() == {
         "leave_type": "cuti tahunan",
         "start_date": "12 Disember 2026",
@@ -162,15 +163,119 @@ async def test_model_assumptions_are_delivered_separately_from_facts():
 
 
 @pytest.mark.anyio
-async def test_missing_fields_produce_a_question_without_inventing_them():
-    llm = _StubLlm(_extraction(missingFields=["staff_id", "date"]))
+async def test_only_essential_missing_fields_are_listed_and_asked_for():
+    llm = _StubLlm(
+        _extraction(
+            missingFields=[
+                "approval role",
+                "weather",
+                "witnesses",
+                "date_of_incident",
+                "image reference",
+                "approval role",
+            ]
+        )
+    )
 
     extraction = await extract_request(MALAY_REQUEST, llm)
 
+    assert extraction.missingFields == ["approval role"]
     assert extraction.needs_clarification is True
-    assert "staff_id" in extraction.question()
-    assert "date" in extraction.question()
-    assert "staff_id" not in extraction.fields()
+    assert "approval role" in extraction.question()
+    for optional in ("weather", "witnesses", "date", "image", "reference"):
+        assert optional not in extraction.question()
+    assert extraction.fields() == {
+        "leave_type": "cuti tahunan",
+        "start_date": "12 Disember 2026",
+        "approver": "Ketua jabatan",
+    }
+
+
+@pytest.mark.anyio
+async def test_optional_omissions_never_block_a_sufficient_request():
+    llm = _StubLlm(
+        _extraction(
+            missingFields=[
+                "weather",
+                "witnesses",
+                "incident time",
+                "image reference",
+                "contact details",
+            ],
+            clarificationQuestion=(
+                "Please provide the weather, any witnesses, the time and photos."
+            ),
+        )
+    )
+
+    extraction = await extract_request(MALAY_REQUEST, llm)
+
+    assert extraction.missingFields == []
+    assert extraction.clarificationQuestion is None
+    assert extraction.needs_clarification is False
+    assert extraction.fields()["leave_type"] == "cuti tahunan"
+
+
+@pytest.mark.anyio
+async def test_the_model_is_never_asked_again_for_optional_details():
+    llm = _StubLlm(
+        _extraction(
+            missingFields=[],
+            clarificationQuestion="Which image and location should be attached?",
+        )
+    )
+
+    extraction = await extract_request(MALAY_REQUEST, llm)
+
+    assert extraction.clarificationQuestion is None
+    assert extraction.needs_clarification is False
+
+
+@pytest.mark.anyio
+async def test_a_vague_request_may_still_ask_an_essential_question():
+    raw = _extraction(
+        facts=[],
+        intent=None,
+        caseType=None,
+        missingFields=[],
+        clarificationQuestion="What should this workflow check or approve?",
+    )
+
+    extraction = await extract_request(
+        "Tolong sediakan sesuatu untuk urusan ini.", _StubLlm(raw)
+    )
+
+    assert extraction.needs_clarification is True
+    assert extraction.question() == "What should this workflow check or approve?"
+    assert extraction.fields() == {}
+
+
+@pytest.mark.anyio
+async def test_a_missing_detail_already_covered_by_a_fact_is_not_asked_again():
+    llm = _StubLlm(_extraction(missingFields=["approver", "staff_id"]))
+
+    extraction = await extract_request(MALAY_REQUEST, llm)
+
+    assert extraction.missingFields == []
+    assert extraction.needs_clarification is False
+
+
+@pytest.mark.anyio
+async def test_optional_omissions_keep_assumptions_separate_from_facts():
+    llm = _StubLlm(
+        _extraction(
+            assumptions=["The leave is probably urgent."],
+            missingFields=["weather", "witnesses"],
+        )
+    )
+
+    extraction = await extract_request(MALAY_REQUEST, llm)
+
+    assert extraction.assumptions == ["The leave is probably urgent."]
+    assert extraction.needs_clarification is False
+    assert "The leave is probably urgent." not in [
+        fact["value"] for fact in extraction.public()["facts"]
+    ]
 
 
 @pytest.mark.anyio
