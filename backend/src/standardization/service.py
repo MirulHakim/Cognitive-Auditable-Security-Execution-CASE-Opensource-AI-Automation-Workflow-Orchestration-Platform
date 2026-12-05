@@ -50,7 +50,7 @@ _FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 _MAX_ERROR_FIELDS = 20
 
 
-def _message_content_hash(msg: StandardMessage) -> str:
+def message_content_hash(msg: StandardMessage) -> str:
     """Hash of a StandardMessage's content, for audit provenance.
 
     Excludes message_id (a fresh random UUID per call) and standardized_at
@@ -62,7 +62,7 @@ def _message_content_hash(msg: StandardMessage) -> str:
 
 
 def _record_set_content_hash(rs: StandardRecordSet) -> str:
-    """Same reasoning as _message_content_hash, for StandardRecordSet's
+    """Same reasoning as message_content_hash, for StandardRecordSet's
     record_set_id and fetched_at."""
     return sha256_hex(rs.model_dump(mode="json", exclude={"record_set_id", "fetched_at"}))
 
@@ -188,7 +188,7 @@ async def standardize_message(
         "adapter": _ADAPTER_NAME[channel],
         "schema": f"StandardMessage {SCHEMA_VERSION}",
         "input_hash": msg.raw_hash,
-        "output_hash": _message_content_hash(msg),
+        "output_hash": message_content_hash(msg),
         "body_truncated": msg.body_truncated,
         "attachment_count": len(msg.attachments),
     }
@@ -303,4 +303,4 @@ async def standardize_resource(
     return record_set
 
 
-__all__ = ["standardize_message", "standardize_resource"]
+__all__ = ["standardize_message", "standardize_resource", "message_content_hash"]
