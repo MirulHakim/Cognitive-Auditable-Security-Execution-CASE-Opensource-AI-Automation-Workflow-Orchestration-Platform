@@ -271,6 +271,9 @@ async def test_pdf_and_json_compilation(tmp_path: Path) -> None:
         ("invoice.pdf", _pdf_template(), "PDF"),
         ("invoice.json", _json_template(), "JSON"),
     ],
+    # Short ids: the default id embeds the file bytes, which exceeds Windows'
+    # environment-variable limit when pytest sets PYTEST_CURRENT_TEST.
+    ids=["docx", "xlsx", "pdf", "json"],
 )
 async def test_upload_detects_placeholders_for_every_format(
     managed: Path, filename: str, data: bytes, fmt: str
