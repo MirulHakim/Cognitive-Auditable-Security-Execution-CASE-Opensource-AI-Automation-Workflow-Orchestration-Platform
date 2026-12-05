@@ -11,14 +11,17 @@ import {
   errorMessage,
   exportAudit,
   listAuditEvents,
+  listAuditExecutions,
   listMembers,
   verifyAudit,
 } from "../../../api/client";
+import { AuditGroupedList } from "./AuditGroupedList";
 import { useSession } from "../../../context/SessionContext";
 import { useSectionTour } from "../../../components/tour/useTour";
 import { AUDIT_TOUR, TOUR_SECTIONS } from "../../../components/tour/tourSteps";
 import type {
   AuditEvent,
+  AuditExecution,
   AuditOutcome,
   AuditVerification,
   Member,
@@ -62,20 +65,27 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
   const [outcome, setOutcome] = useState<"" | AuditOutcome>("");
   const [verification, setVerification] = useState<AuditVerification | null>(null);
   const [verifying, setVerifying] = useState(false);
-  const [exporting, setExporting] = useState(false);
-  // Display only: the backend enforces audit:export (auditor) on its own.
+  const [exporting, setExporting] = useState<"JSON" | "PDF" | null>(null);
+  const [executions, setExecutions] = useState<AuditExecution[]>([]);
+  const [view, setView] = useState<"grouped" | "records">("grouped");
+  // Display only: the backend enforces each permission on its own.
   const { can } = useSession();
   const canExport = can("audit:export");
+  const canVerify = can("audit:verify");
 
   const load = useCallback(() => {
     setLoading(true);
     Promise.all([
-      listAuditEvents({ limit: 100 }),
+      // 500 is the audit API's page limit; the grouped view needs the single
+      // events (no execution_id) from this page.
+      listAuditEvents({ limit: 500 }),
+      listAuditExecutions({ limit: 100 }),
       listMembers().catch(() => []),
     ])
-      .then(([page, memberList]) => {
+      .then(([page, jobs, memberList]) => {
         setEvents(page.events);
         setTotal(page.total);
+        setExecutions(jobs.executions);
         setMembers(memberList);
         setError(null);
       })
@@ -99,10 +109,10 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
   };
 
   // The file comes from the backend, which logs AUDIT_EXPORTED before sending it.
-  const exportFile = async () => {
-    setExporting(true);
+  const exportFile = async (format: "JSON" | "PDF") => {
+    setExporting(format);
     try {
-      const { blob, fileName } = await exportAudit("JSON");
+      const { blob, fileName } = await exportAudit(format);
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;
@@ -113,7 +123,7 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {
-      setExporting(false);
+      setExporting(null);
     }
   };
 
@@ -147,15 +157,20 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
           </p>
         </div>
         {canExport && (
-          <button
-            type="button"
-            onClick={() => void exportFile()}
-            disabled={exporting}
-            className="inline-flex min-h-11 w-full items-center justify-center gap-2 px-3 py-2 rounded-lg border border-strong bg-surface hover:bg-surface-hover text-xs font-medium text-secondary transition-colors disabled:opacity-60 sm:w-auto shrink-0"
-          >
-            <FiLock className="w-3.5 h-3.5" />
-            <span>{exporting ? "Exporting…" : "Export report (JSON)"}</span>
-          </button>
+          <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto shrink-0">
+            {(["JSON", "PDF"] as const).map((format) => (
+              <button
+                key={format}
+                type="button"
+                onClick={() => void exportFile(format)}
+                disabled={exporting !== null}
+                className="inline-flex min-h-11 w-full items-center justify-center gap-2 px-3 py-2 rounded-lg border border-strong bg-surface hover:bg-surface-hover text-xs font-medium text-secondary transition-colors disabled:opacity-60 sm:w-auto"
+              >
+                <FiLock className="w-3.5 h-3.5" />
+                <span>{exporting === format ? "Exporting…" : `Export report (${format})`}</span>
+              </button>
+            ))}
+          </div>
         )}
       </div>
 
@@ -223,6 +238,32 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
         data-tour="audit-filters"
         className="flex flex-col md:flex-row items-stretch md:items-center gap-3"
       >
+        <div
+          role="group"
+          aria-label="Audit view"
+          className="inline-flex shrink-0 rounded-lg border border-strong bg-surface overflow-hidden"
+        >
+          {(
+            [
+              ["grouped", "Group by request"],
+              ["records", "Show every record"],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={view === value}
+              onClick={() => setView(value)}
+              className={`min-h-11 px-3 text-xs font-medium whitespace-nowrap transition-colors ${
+                view === value
+                  ? "bg-accent-primary text-accent-contrast"
+                  : "text-secondary hover:bg-surface-hover"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         <div className="relative flex-1 w-full min-w-0">
           <FiSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-faint w-4 h-4" />
           <input
@@ -255,6 +296,18 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
         </button>
       </div>
 
+      {view === "grouped" ? (
+        <AuditGroupedList
+          events={events}
+          executions={executions}
+          searchQuery={searchQuery}
+          outcome={outcome}
+          canVerify={canVerify}
+          resolveActor={resolveActor}
+          onSelectRecord={onSelectRecord}
+        />
+      ) : (
+      <>
       <div className="text-[11px] text-faint px-1">
         Showing {filtered.length} of {total} recorded event{total === 1 ? "" : "s"}
       </div>
@@ -341,6 +394,8 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
         </table>
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 };

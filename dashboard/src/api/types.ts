@@ -447,6 +447,65 @@ export interface AuditEvent {
   details: Record<string, unknown>;
   prevHash: string;
   hash: string;
+  /** The job (workflow run) this event belongs to; null for a single event. */
+  executionId: string | null;
+  /** Channel the event came from, e.g. WEB_APP, TELEGRAM, GMAIL, SYSTEM. */
+  source: string;
+}
+
+/** Lineage status of one job, from the last verify-lineage run recorded in the chain. */
+export type AuditIntegrity = "NOT_SEALED" | "NOT_VERIFIED" | "LINEAGE_VALID" | "LINEAGE_INVALID";
+
+/** Objective → Decision → Approval → Result, read from the job's sealed provenance record. */
+export interface AuditLineageSummary {
+  objective: string;
+  decision: string;
+  approvals: string[];
+  result: string;
+}
+
+/** One job (one execution_id) in the audit trail: GET /api/v1/audit/executions. */
+export interface AuditExecution {
+  executionId: string;
+  eventCount: number;
+  firstEventAt: string;
+  lastEventAt: string;
+  lastAction: string;
+  provenanceId: string | null;
+  /** Null until the job is closed and sealed. */
+  summary: AuditLineageSummary | null;
+  integrity: AuditIntegrity;
+  lastLineageCheckAt: string | null;
+}
+
+/** The seal of a closed job: the two hashes that protect its provenance record. */
+export interface AuditSeal {
+  provenanceId: string;
+  lineageHash: string;
+  recordHash: string;
+  sealedAt: string;
+  eventCount: number;
+}
+
+export interface AuditExecutionDetail {
+  execution: AuditExecution;
+  /** Every event of the job, oldest first. */
+  events: AuditEvent[];
+  seal: AuditSeal | null;
+}
+
+export interface AuditLineageProblem {
+  reason: string;
+  seq: number | null;
+  detail: string | null;
+}
+
+/** Result of POST /api/v1/audit/executions/{id}/verify-lineage. */
+export interface AuditLineageResult {
+  valid: boolean;
+  eventsChecked: number;
+  problems: AuditLineageProblem[];
+  verifiedAt: string;
 }
 
 export interface AuditPage {
