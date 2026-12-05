@@ -57,6 +57,17 @@ DRAFT = {
         },
         {
             "id": "step-2",
+            "name": "Summarise the complaint",
+            "type": "llm_agent",
+            "description": "The AI summarises the complaint.",
+            "config": {
+                "instruction": (
+                    "Summarise the damage complaint and list what an approver must check."
+                )
+            },
+        },
+        {
+            "id": "step-3",
             "name": "Generate the report",
             "type": "document",
             "description": "Write the damage report.",
@@ -195,8 +206,16 @@ async def test_an_operator_can_draft_a_malay_request_once_as_pending(
     assert template["reviewStatus"] == "PENDING"
     assert template["isActive"] is False
     # The draft is exactly the model's steps: nothing is added on the way in.
-    assert [step["type"] for step in template["steps"]] == ["review", "document"]
-    assert len(template["steps"]) == 2
+    assert [step["type"] for step in template["steps"]] == [
+        "review",
+        "llm_agent",
+        "document",
+    ]
+    assert len(template["steps"]) == 3
+    # Every step keeps an executable config: the engine reads these, not defaults.
+    ai_step = template["steps"][1]
+    assert ai_step["config"]["instruction"] == DRAFT["steps"][1]["config"]["instruction"]
+    assert template["steps"][2]["config"] == {"title": "Damage report"}
 
     extraction = payload["extraction"]
     assert extraction["language"] == "ms"
@@ -278,8 +297,8 @@ async def test_missing_details_ask_a_question_and_create_nothing(
 ) -> None:
     extraction = dict(
         EXTRACTION,
-        missingFields=["staff_id"],
-        clarificationQuestion="Apakah nombor pekerja anda?",
+        missingFields=["approval role"],
+        clarificationQuestion="Siapakah pegawai yang perlu meluluskan permohonan ini?",
     )
     application = app_factory(extraction)
     execution_id = str(uuid4())
@@ -297,10 +316,38 @@ async def test_missing_details_ask_a_question_and_create_nothing(
     payload = response.json()
     assert payload["status"] == "CLARIFICATION"
     assert payload["runOnce"] is False
-    assert payload["question"] == "Apakah nombor pekerja anda?"
-    assert payload["extraction"]["missingFields"] == ["staff_id"]
+    assert payload["question"] == "Siapakah pegawai yang perlu meluluskan permohonan ini?"
+    assert payload["extraction"]["missingFields"] == ["approval role"]
     assert len(after.json()["templates"]) == len(before.json()["templates"])
     assert missing_instance.status_code == 404
+
+
+async def test_optional_missing_details_never_block_a_sufficient_request(
+    app_factory,
+) -> None:
+    extraction = dict(
+        EXTRACTION,
+        missingFields=["weather", "witnesses", "incident time", "image reference"],
+        clarificationQuestion="Please provide the weather, witnesses and photos.",
+    )
+    application = app_factory(extraction)
+    execution_id = str(uuid4())
+
+    transport = httpx.ASGITransport(app=application)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            f"/api/ai/requests/{execution_id}/draft", json={"text": MALAY_REQUEST}
+        )
+
+    assert response.status_code == 201, response.text
+    payload = response.json()
+    assert payload["status"] == "STARTED"
+    assert payload["extraction"]["missingFields"] == []
+    assert payload["extraction"]["clarificationQuestion"] is None
+    # Grounding is unchanged: assumptions stay separate from facts.
+    assert payload["extraction"]["assumptions"] == ["The pothole is on the main road."]
+    assert payload["template"]["reviewStatus"] == "PENDING"
+    assert payload["template"]["isActive"] is False
 
 
 async def test_an_invalid_model_extraction_is_refused_without_a_draft(

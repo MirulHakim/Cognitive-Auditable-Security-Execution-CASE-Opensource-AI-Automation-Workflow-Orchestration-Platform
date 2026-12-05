@@ -74,6 +74,8 @@ async def reject_unsupported_request(
         audit=audit,
         sealer=audit,
         reason_code=(body.reasonCode if body else None) or "NO_TEMPLATE",
+        ledger=getattr(audit, "repository", None),
+        db=getattr(request.app.state, "database", None),
     )
     return JSONResponse(result, headers={"cache-control": "private, no-store"})
 

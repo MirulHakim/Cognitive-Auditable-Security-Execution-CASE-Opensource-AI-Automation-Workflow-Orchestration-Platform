@@ -20,8 +20,9 @@ from src.standardization.utils import sha256_hex
 from src.workflow.config import get_workflow_settings
 from src.workflow.errors import WorkflowError
 from src.workflow.instance_service import template_executable
-from src.workflow.rules import validate_business_rules
+from src.workflow.rules import validate_ai_draft, validate_business_rules
 from src.workflow.schemas import NODE_BY_TYPE, WorkflowStep
+from src.workflow.steps import execute_step
 from src.workflow.template_service import TemplateService
 
 WS = get_workflow_settings().workspace_id
@@ -143,6 +144,10 @@ async def test_drafter_prompt_offers_no_approval_step_and_bans_one_explicitly():
 
     assert "never add an approval" in prompt.lower()
     assert '"type": "approval"' not in prompt
+    # Every step must carry the settings the engine will execute (fix A).
+    assert '"config"' in prompt
+    assert "instruction" in prompt.lower()
+    assert "never invent" in prompt.lower()
 
 
 # ---------------------------------------------------------------------------
@@ -435,3 +440,199 @@ def test_a_catalogue_step_type_survives_schema_validation():
 
     assert [step.type for step in steps] == ["review", "intake", "document"]
     assert validate_business_rules("Leave reply", steps) == []
+
+
+# ---------------------------------------------------------------------------
+# Phase 5 fix A: generated steps must carry the settings execution will read
+# ---------------------------------------------------------------------------
+
+AI_STEP_DRAFT = {
+    "name": "Leave reply",
+    "steps": [
+        {
+            "id": "step-1",
+            "name": "Check the request",
+            "type": "review",
+            "description": "An officer checks the request.",
+            "config": {},
+        },
+        {
+            "id": "step-2",
+            "name": "Summarise the request",
+            "type": "llm_agent",
+            "description": "The AI summarises the request.",
+            "config": {
+                "instruction": (
+                    "Summarise the leave request and list what an approver must check."
+                ),
+                "dataSource": "case_input",
+            },
+        },
+        {
+            "id": "step-3",
+            "name": "Write the reply",
+            "type": "document",
+            "description": "Generate the reply letter.",
+            "config": {"title": "Leave decision", "outputFormat": "PDF"},
+        },
+    ],
+}
+
+NO_INSTRUCTION_DRAFT = {
+    "name": "Leave reply",
+    "steps": [
+        AI_STEP_DRAFT["steps"][0],
+        {
+            "id": "step-2",
+            "name": "Summarise the request",
+            "type": "llm_agent",
+            "description": "The AI summarises the request.",
+            "config": {"dataSource": "case_input"},
+        },
+    ],
+}
+
+
+class _SequencedLlm(_StubLlm):
+    """Answers with each queued JSON value in turn (draft, then repair)."""
+
+    def __init__(self, answers: list[dict]) -> None:
+        super().__init__(json_value=None)
+        self._answers = list(answers)
+
+    async def generate_json(self, *args, **kwargs):
+        self.json_calls += 1
+        return self._answers.pop(0) if self._answers else None
+
+
+@pytest.mark.anyio
+async def test_a_generated_draft_is_stored_with_executable_step_configs():
+    service, templates = _service(_StubLlm(json_value=AI_STEP_DRAFT))
+
+    result = await service.generate(PROMPT, _user())
+
+    saved = templates.created[0]["steps"]
+    assert [step["type"] for step in saved] == ["review", "llm_agent", "document"]
+    ai_config = saved[1]["config"]
+    assert ai_config["instruction"] == AI_STEP_DRAFT["steps"][1]["config"]["instruction"]
+    # The model's own settings are stored: nothing is filled in on its behalf.
+    assert set(ai_config) == {"instruction", "dataSource"}
+    assert saved[2]["config"] == {"title": "Leave decision", "outputFormat": "PDF"}
+
+    steps = [WorkflowStep.model_validate(step) for step in saved]
+    assert validate_ai_draft(result["template"]["name"], steps, PROMPT) == []
+    assert validate_business_rules(result["template"]["name"], steps) == []
+
+
+@pytest.mark.anyio
+async def test_the_saved_ai_step_runs_without_llm_instruction_missing():
+    service, templates = _service(_StubLlm(json_value=AI_STEP_DRAFT))
+    await service.generate(PROMPT, _user())
+
+    saved = [WorkflowStep.model_validate(step) for step in templates.created[0]["steps"]]
+    state = {
+        "instanceId": "i-1",
+        "steps": [step.model_dump() for step in saved],
+        "cursor": 1,
+        "input": {"subject": "Annual leave"},
+        "events": [],
+    }
+
+    event = await execute_step(saved[1].model_dump(), state, llm=_StubLlm(json_value=None))
+
+    assert event["status"] == "COMPLETED"
+    assert event["result"]["usedAi"] is True
+
+
+@pytest.mark.anyio
+async def test_an_ai_step_left_without_an_instruction_is_rejected():
+    service, templates = _service(_StubLlm(json_value=NO_INSTRUCTION_DRAFT))
+
+    with pytest.raises(WorkflowError) as refused:
+        await service.generate(PROMPT, _user())
+
+    assert refused.value.status_code == 422
+    rules = {issue["rule"] for issue in refused.value.details["businessRules"]}
+    assert "llm-instruction" in rules
+    assert templates.created == []
+
+
+@pytest.mark.anyio
+async def test_the_model_may_complete_its_own_incomplete_draft_once():
+    llm = _SequencedLlm([NO_INSTRUCTION_DRAFT, AI_STEP_DRAFT])
+    service, templates = _service(llm)
+
+    result = await service.generate(PROMPT, _user())
+
+    assert llm.json_calls == 2
+    assert templates.created != []
+    assert templates.created[0]["steps"][1]["config"]["instruction"] == (
+        AI_STEP_DRAFT["steps"][1]["config"]["instruction"]
+    )
+    assert result["template"]["reviewStatus"] == "PENDING"
+    assert result["template"]["isActive"] is False
+
+
+@pytest.mark.parametrize(
+    ("step", "rule"),
+    [
+        (
+            {
+                "id": "step-2",
+                "name": "Send the reply",
+                "type": "gmail",
+                "description": "Send the letter.",
+                "config": {
+                    "recipientMode": "manual",
+                    "emailRecipient": "supplier@example.com",
+                },
+            },
+            "recipient-invented",
+        ),
+        (
+            {
+                "id": "step-2",
+                "name": "Write the letter",
+                "type": "document",
+                "description": "Generate the letter.",
+                "config": {"title": "Letter", "templateId": "tpl-from-somewhere"},
+            },
+            "document-template",
+        ),
+        (
+            {
+                "id": "step-2",
+                "name": "Send to the website",
+                "type": "http_request",
+                "description": "Send the case out.",
+                "config": {"endpoint": "https://api.example.com/v1/orders"},
+            },
+            "http-endpoint",
+        ),
+    ],
+)
+@pytest.mark.anyio
+async def test_an_invented_operational_value_is_rejected(step, rule):
+    steps = [AI_STEP_DRAFT["steps"][0], step]
+    service, templates = _service(_StubLlm(json_value=_draft(steps)))
+
+    with pytest.raises(WorkflowError) as refused:
+        await service.generate(PROMPT, _user())
+
+    assert refused.value.status_code == 422
+    rules = {issue["rule"] for issue in refused.value.details["businessRules"]}
+    assert rule in rules
+    assert templates.created == []
+
+
+@pytest.mark.anyio
+async def test_an_ai_draft_is_never_approved_or_activated_by_the_model():
+    service, templates = _service(_StubLlm(json_value=AI_STEP_DRAFT))
+
+    result = await service.generate(PROMPT, _user())
+
+    assert result["template"]["origin"] == "AI_DRAFTED"
+    assert result["template"]["reviewStatus"] == "PENDING"
+    assert result["template"]["isActive"] is False
+    assert templates.created[0]["review_status"] == "PENDING"
+    assert "is_active" not in templates.created[0]

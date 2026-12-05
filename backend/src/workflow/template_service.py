@@ -19,7 +19,7 @@ import logging
 from typing import Any
 from uuid import UUID, uuid4
 
-from ..ai_intent.drafter import clarify_question, draft_template
+from ..ai_intent.drafter import clarify_question, draft_template, repair_draft
 from ..ai_intent.llm import LlmClient, LlmUnavailable
 from ..ai_intent.matcher import MatchResult, match_template, match_templates
 from ..audit.catalogue import AuditAction
@@ -29,7 +29,7 @@ from ..standardization.utils import sha256_hex
 from ..storage.database import Database
 from .config import get_workflow_settings
 from .errors import conflict, not_found, unprocessable, upstream
-from .rules import validate_business_rules
+from .rules import validate_ai_draft, validate_business_rules
 from .schemas import (
     NODE_BY_TYPE,
     NODE_CATALOGUE,
@@ -214,6 +214,7 @@ class TemplateService:
                 "title": node.title,
                 "category": node.category,
                 "description": node.description,
+                "settings": {field.key: field.default for field in node.fields},
             }
             for node in NODE_CATALOGUE
         ]
@@ -247,6 +248,29 @@ class TemplateService:
                 },
             )
 
+        issues = validate_ai_draft(request.name, request.steps, prompt)
+        if issues:
+            # The model may complete its own draft once; the server never
+            # fills in an instruction, recipient or endpoint itself.
+            repaired = await repair_draft(prompt, draft, issues, self._llm)
+            if repaired is not None:
+                try:
+                    candidate = CreateTemplateRequest.model_validate(repaired)
+                except Exception:
+                    candidate = None
+                if candidate is not None and all(
+                    step.type in NODE_BY_TYPE for step in candidate.steps
+                ):
+                    request = candidate
+                    issues = validate_ai_draft(request.name, request.steps, prompt)
+        if issues:
+            raise unprocessable(
+                "The AI draft did not contain executable step configurations.",
+                {"structural": [], "businessRules": issues},
+            )
+
+        # The engine reads the stored config, so the model's own settings were
+        # validated above; nothing is filled in on its behalf.
         self.assert_valid(request.name, request.steps)
         normalised = normalise_steps(request.steps)
         template_hash = compute_template_hash(normalised)
