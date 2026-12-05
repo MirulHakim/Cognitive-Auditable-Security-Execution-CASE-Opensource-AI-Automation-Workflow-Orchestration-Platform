@@ -281,6 +281,7 @@ class InstanceService:
         case_input: dict[str, str] | None,
         user: CurrentUser,
         source: str = "WEB_APP",
+        request_ref: str | None = None,
     ) -> dict[str, Any]:
         template = await self._templates.get(template_id)
         if template is None:
@@ -308,6 +309,18 @@ class InstanceService:
                 source=source,
                 session=tx,
             )
+            if source != "WEB_APP" and request_ref:
+                # Ingress already logged JOB_RECEIVED before the run existed
+                # (execution_id=None). This copy carries the run's id, so the
+                # sealed provenance record gets its Objective (source, request_ref).
+                await self._log(
+                    user=user,
+                    action=AuditAction.JOB_RECEIVED,
+                    instance_id=instance["instanceId"],
+                    details={"channel": source, "request_ref": request_ref},
+                    session=tx,
+                    source=source,
+                )
             await self._log(
                 user=user,
                 action=AuditAction.TEMPLATE_MANUALLY_SELECTED,

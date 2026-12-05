@@ -200,6 +200,7 @@ class IngressDispatcher:
                     case_input=case_input,
                     user=self._current_user(operator),
                     source=channel,
+                    request_ref=request_ref,
                 )
             except Exception:
                 logger.warning("ingress workflow start failed template=%s", template_id)
