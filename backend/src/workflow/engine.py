@@ -17,6 +17,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from ..ai_intent.llm import LlmClient
+from ..integrations import DeliveryService
 from ..security.services import VaultService
 from .document_service import DocumentService
 from .outbound import DeliveryError, deliver_terminal
@@ -79,6 +80,8 @@ def build_execution_graph(
     vault: VaultService | None,
     query_runner: QueryRunner | None,
     document_service: DocumentService | None = None,
+    delivery: DeliveryService | None = None,
+    outbox: Any = None,
 ):
     async def gate1(state: ExecutionState) -> dict[str, Any]:
         decision = interrupt(_gate_payload(state, 1))
@@ -216,7 +219,9 @@ def build_execution_graph(
             # in time inside deliver_terminal and dropped after the send; the
             # event carries only a recipient hash.
             try:
-                result = await deliver_terminal(step, state=state, vault=vault)
+                result = await deliver_terminal(
+                    step, state=state, vault=vault, delivery=delivery, outbox=outbox
+                )
             except DeliveryError as exc:
                 return {
                     "outcome": "FAILED",
@@ -305,13 +310,22 @@ class WorkflowEngine:
         vault: VaultService | None = None,
         query_runner: QueryRunner | None = None,
         document_service: DocumentService | None = None,
+        delivery: DeliveryService | None = None,
+        outbox: Any = None,
     ) -> None:
+        self._outbox = outbox
         self._graph = build_execution_graph(
             llm=llm,
             vault=vault,
             query_runner=query_runner,
             document_service=document_service,
+            delivery=delivery,
+            outbox=outbox,
         ).compile(checkpointer=checkpointer)
+
+    @property
+    def outbox(self) -> Any:
+        return self._outbox
 
     @staticmethod
     def _config(instance_id: str) -> dict[str, Any]:

@@ -1,8 +1,10 @@
-"""CASE — real outbound delivery for terminal Gmail/Telegram steps.
+"""CASE — delivery planning for terminal Gmail/Telegram steps.
 
 The workflow engine calls `deliver_terminal` only after Gate 2 has been
-approved. Credentials are decrypted just in time by the existing
-`VaultService.decrypt_secret` (never here), used for one send, and dropped.
+approved. Provider communication (Gmail SMTP, Telegram Bot API) lives in
+`src/integrations`; this module only resolves who and what to send, then hands
+the plan to `DeliveryService`. That service decrypts the credential just in
+time through the existing `VaultService`, sends, and drops it.
 
 A terminal node either names its destination itself (`recipientMode=manual`) or
 takes the destination and the message from the last AI step's answer
@@ -25,14 +27,16 @@ import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
 
-import aiosmtplib
-import httpx
+# Existing tests patch `src.workflow.outbound.aiosmtplib` / `.httpx`; both
+# resolve to the shared client modules the integrations package uses, so they
+# still intercept the real client. New code imports nothing provider-specific.
+import aiosmtplib  # noqa: F401
+import httpx  # noqa: F401
 
-from ..security.verification import parse_gmail_secret
+from ..integrations import DeliveryError, DeliveryService
 from ..security.whitelist import identifier_hash
 from ..standardization.utils import sha256_hex
 from .attachments import (
@@ -43,11 +47,6 @@ from .attachments import (
 )
 from .documents import MIME_BY_FORMAT, resolve_document
 
-GMAIL_SMTP_HOST = "smtp.gmail.com"
-GMAIL_SMTP_PORT = 587
-TELEGRAM_API_ROOT = "https://api.telegram.org"
-DELIVERY_TIMEOUT_SECONDS = 20
-
 AI_STEP_TYPES = {"llm_agent", "agent_react"}
 _FENCED_JSON = re.compile(r"```(?:json)?\s*([\[{].*?[\]}])\s*```", re.S | re.I)
 
@@ -55,15 +54,6 @@ AI_JSON_HELP = {
     "gmail": '{"to": "name@example.com", "subject": "...", "body": "..."}',
     "telegram": '{"chat_id": "-100123456", "text": "..."}',
 }
-
-
-class DeliveryError(Exception):
-    """A terminal step could not deliver; `code` is safe to expose."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,156 +233,24 @@ def resolve_plan(
     )
 
 
-async def send_gmail(
-    *,
-    secret: str,
-    recipient: str,
-    subject: str,
-    body: str,
-    attachments: Sequence[tuple[str, str, bytes]] = (),
-) -> None:
-    """Send one message through smtp.gmail.com:587 with STARTTLS."""
-    try:
-        address, password = parse_gmail_secret(secret)
-    except ValueError:
-        raise DeliveryError(
-            "GMAIL_CREDENTIAL_INVALID", "The stored Gmail credential is unusable."
-        ) from None
-    target = (recipient or "").strip()
-    if not target:
-        raise DeliveryError("GMAIL_RECIPIENT_MISSING", "This Gmail step needs a recipient.")
-
-    message = EmailMessage()
-    message["From"] = address
-    message["To"] = target
-    message["Subject"] = subject or "CASE workflow result"
-    message.set_content(body or "")
-    for name, mime_type, data in attachments:
-        maintype, _, subtype = (mime_type or "application/octet-stream").partition("/")
-        message.add_attachment(
-            data,
-            maintype=maintype or "application",
-            subtype=subtype or "octet-stream",
-            filename=name,
-        )
-
-    client = aiosmtplib.SMTP(
-        hostname=GMAIL_SMTP_HOST,
-        port=GMAIL_SMTP_PORT,
-        start_tls=True,
-        timeout=DELIVERY_TIMEOUT_SECONDS,
-    )
-    try:
-        await client.connect()
-        await client.login(address, password)
-        await client.send_message(message)
-    except Exception:
-        raise DeliveryError("GMAIL_DELIVERY_FAILED", "The email could not be sent.") from None
-    finally:
-        try:
-            await client.quit()
-        except Exception:
-            pass
-
-
-def _telegram_failed() -> DeliveryError:
-    return DeliveryError("TELEGRAM_DELIVERY_FAILED", "Telegram refused the message.")
-
-
-async def _telegram_ok(response: Any) -> None:
-    try:
-        payload = response.json()
-    except ValueError:
-        payload = {}
-    if response.status_code != 200 or not isinstance(payload, dict) or payload.get("ok") is not True:
-        raise _telegram_failed()
-
-
-async def send_telegram(
-    *,
-    secret: str,
-    chat_id: str,
-    text: str,
-    attachments: Sequence[tuple[str, str, bytes]] = (),
-) -> None:
-    """Send one message, then any documents, through the operator's bot."""
-    token = (secret or "").strip()
-    if not token:
-        raise DeliveryError("TELEGRAM_CREDENTIAL_MISSING", "No Telegram bot token is connected.")
-    target = (chat_id or "").strip()
-    if not target:
-        raise DeliveryError("TELEGRAM_CHAT_MISSING", "This Telegram step needs a chat id.")
-
-    try:
-        async with httpx.AsyncClient(timeout=DELIVERY_TIMEOUT_SECONDS) as client:
-            response = await client.post(
-                f"{TELEGRAM_API_ROOT}/bot{token}/sendMessage",
-                json={"chat_id": target, "text": text or ""},
-            )
-            await _telegram_ok(response)
-            for name, mime_type, data in attachments:
-                response = await client.post(
-                    f"{TELEGRAM_API_ROOT}/bot{token}/sendDocument",
-                    data={"chat_id": target},
-                    files={"document": (name, data, mime_type)},
-                )
-                await _telegram_ok(response)
-    except DeliveryError:
-        raise
-    except Exception:
-        raise DeliveryError("TELEGRAM_DELIVERY_FAILED", "The Telegram message could not be sent.") from None
-
-
-async def deliver_terminal(step: dict[str, Any], *, state: dict[str, Any], vault: Any) -> dict[str, Any]:
-    """Decrypt the operator's credential and deliver one terminal step.
-
-    Without a configured vault the step stays simulated (development and unit
-    tests). With a vault, a missing or unusable credential is a real failure so
-    a run never reports a delivery that did not happen.
-    """
-    plan = resolve_plan(
-        step,
-        case_input=dict(state.get("input") or {}),
-        ai_text=latest_ai_text(state.get("events")),
-        prior_events=state.get("events"),
-    )
-
-    attachment_ids = [item.id for item in plan.attachments] + [
+def _attachment_ids(plan: DeliveryPlan) -> list[str]:
+    return [item.id for item in plan.attachments] + [
         doc_id for _, _, _, doc_id in plan.deliverables
     ]
-    if vault is None:
-        return {
-            "channel": plan.channel,
-            "delivered": False,
-            "mode": "simulated",
-            "recipientMode": plan.mode,
-            "credentialLoaded": False,
-            "attachmentCount": len(attachment_ids),
-            "attachmentIds": attachment_ids,
-            "recipientHash": (
-                identifier_hash(plan.provider, plan.recipient) if plan.recipient else None
-            ),
-        }
 
-    operator_id = str(state.get("operatorId") or "")
-    if not operator_id:
-        raise DeliveryError("OPERATOR_MISSING", "This step has no operator to deliver as.")
-    try:
-        secret = await vault.decrypt_secret(operator_id, plan.provider)
-    except Exception:
-        secret = None
-    if not secret:
-        raise DeliveryError(
-            "INTEGRATION_NOT_CONNECTED",
-            f"Connect {plan.provider.title()} in the Integration Vault before this step can send.",
-        )
 
+def _files(plan: DeliveryPlan) -> list[tuple[str, str, bytes]]:
+    """Read the bytes once per attempt; a missing file is a definite failure."""
     try:
-        files = [(item.name, item.mime_type, read_attachment(item)) for item in plan.attachments]
+        files = [
+            (item.name, item.mime_type, read_attachment(item))
+            for item in plan.attachments
+        ]
         files.extend(
             (name, mime_type, path.read_bytes())
             for path, name, mime_type, _doc_id in plan.deliverables
         )
+        return files
     except AttachmentError as exc:
         raise DeliveryError(exc.code, exc.message) from None
     except OSError:
@@ -401,23 +259,29 @@ async def deliver_terminal(step: dict[str, Any], *, state: dict[str, Any], vault
             "A document generated by this workflow is no longer available on disk.",
         ) from None
 
-    if plan.provider == "gmail":
-        await send_gmail(
-            secret=secret,
-            recipient=plan.recipient,
-            subject=plan.subject,
-            body=plan.body,
-            attachments=files,
-        )
-    else:
-        await send_telegram(
-            secret=secret,
-            chat_id=plan.recipient,
-            text=plan.body,
-            attachments=files,
-        )
 
+def _simulated_result(plan: DeliveryPlan, attachment_ids: list[str]) -> dict[str, Any]:
     return {
+        "channel": plan.channel,
+        "delivered": False,
+        "mode": "simulated",
+        "recipientMode": plan.mode,
+        "credentialLoaded": False,
+        "attachmentCount": len(attachment_ids),
+        "attachmentIds": attachment_ids,
+        "recipientHash": (
+            identifier_hash(plan.provider, plan.recipient) if plan.recipient else None
+        ),
+    }
+
+
+def _live_result(
+    plan: DeliveryPlan,
+    attachment_ids: list[str],
+    record: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """The recorded outcome of a live delivery; replaying it never resends."""
+    payload: dict[str, Any] = {
         "channel": plan.channel,
         "delivered": True,
         "mode": "live",
@@ -426,22 +290,186 @@ async def deliver_terminal(step: dict[str, Any], *, state: dict[str, Any], vault
         "attachmentCount": len(attachment_ids),
         "attachmentIds": attachment_ids,
         "recipientHash": identifier_hash(plan.provider, plan.recipient),
+        "durable": True,
     }
+    if record is not None:
+        payload.update(
+            {
+                "deliveryId": record["delivery_id"],
+                "attempts": int(record.get("attempts") or 0),
+                "deliveryStatus": record.get("status"),
+            }
+        )
+    return payload
+
+
+def _uncertain() -> DeliveryError:
+    return DeliveryError(
+        "DELIVERY_UNCERTAIN",
+        "The provider may already have accepted this delivery, so it is not resent "
+        "automatically. An operator must confirm it in the delivery ledger.",
+    )
+
+
+async def _after_lost_claim(
+    outbox: Any,
+    instance_id: str,
+    step_id: str,
+    plan: DeliveryPlan,
+    attachment_ids: list[str],
+) -> dict[str, Any]:
+    """The claim was lost to another worker (or an expired lease)."""
+    fresh = await outbox.get(instance_id, step_id)
+    if fresh is None:
+        raise DeliveryError(
+            "DELIVERY_IN_PROGRESS", "Another worker owns this delivery."
+        )
+    if fresh["status"] == "DELIVERED":
+        return _live_result(plan, attachment_ids, fresh)
+    if fresh["status"] == "UNCERTAIN":
+        raise _uncertain()
+    if fresh["status"] == "FAILED":
+        raise DeliveryError(
+            "DELIVERY_FAILED",
+            "This delivery is already recorded as failed; an operator can retry it.",
+        )
+    raise DeliveryError(
+        "DELIVERY_IN_PROGRESS", "Another worker is delivering this step."
+    )
+
+
+async def deliver_terminal(
+    step: dict[str, Any],
+    *,
+    state: dict[str, Any],
+    vault: Any = None,
+    delivery: DeliveryService | None = None,
+    outbox: Any = None,
+) -> dict[str, Any]:
+    """Resolve one terminal step and deliver it through `DeliveryService`.
+
+    Without a configured vault the step stays simulated (development and unit
+    tests): nothing is sent and no ledger row is created, so the simulated
+    outcome remains visibly different from a live one.
+
+    A live delivery goes through the durable outbox (Task 6): the intended
+    delivery is recorded first, then claimed atomically, then sent. A provider
+    error that may have been accepted is recorded UNCERTAIN and never resent;
+    a definite error is retried at most `max_attempts` times. This module never
+    talks to SMTP or the Bot API: the integration service decrypts, sends and
+    drops the credential.
+    """
+    plan = resolve_plan(
+        step,
+        case_input=dict(state.get("input") or {}),
+        ai_text=latest_ai_text(state.get("events")),
+        prior_events=state.get("events"),
+    )
+
+    attachment_ids = _attachment_ids(plan)
+    service = delivery if delivery is not None else DeliveryService(vault)
+    if not service.configured:
+        return _simulated_result(plan, attachment_ids)
+
+    files = _files(plan)
+    operator_id = str(state.get("operatorId") or "")
+    if outbox is None:
+        # An engine built without a database (unit tests) still sends, but
+        # without a durable record; production always wires the outbox.
+        await service.deliver(
+            provider=plan.provider,
+            operator_id=operator_id,
+            recipient=plan.recipient,
+            subject=plan.subject,
+            body=plan.body,
+            attachments=files,
+        )
+        return _live_result(plan, attachment_ids)
+
+    instance_id = str(state.get("instanceId") or "")
+    if not instance_id:
+        raise DeliveryError(
+            "DELIVERY_RECORD_MISSING",
+            "This run has no instance id, so its delivery cannot be recorded.",
+        )
+
+    record = await outbox.prepare(
+        instance_id=instance_id,
+        step_id=str(step["id"]),
+        plan=plan,
+        attachment_ids=attachment_ids,
+    )
+    if record["status"] == "DELIVERED":
+        return _live_result(plan, attachment_ids, record)
+    if record["status"] == "FAILED":
+        raise DeliveryError(
+            "DELIVERY_FAILED",
+            "This delivery is recorded as failed; an operator can review it "
+            "in the delivery ledger.",
+        )
+    if record["status"] == "UNCERTAIN":
+        raise _uncertain()
+
+    claimed = await outbox.claim(instance_id, str(step["id"]))
+    if claimed is None:
+        return await _after_lost_claim(
+            outbox, instance_id, str(step["id"]), plan, attachment_ids
+        )
+    record = claimed
+
+    while True:
+        try:
+            await service.deliver(
+                provider=plan.provider,
+                operator_id=operator_id,
+                recipient=plan.recipient,
+                subject=plan.subject,
+                body=plan.body,
+                attachments=files,
+            )
+        except DeliveryError as exc:
+            if getattr(exc, "may_have_sent", False):
+                await outbox.mark_uncertain(
+                    instance_id, str(step["id"]), int(record["attempts"]), exc.code
+                )
+                raise _uncertain() from None
+            if not getattr(exc, "retryable", False):
+                await outbox.mark_failed(
+                    instance_id, str(step["id"]), int(record["attempts"]), exc.code
+                )
+                raise
+            if int(record["attempts"]) >= int(record["max_attempts"]):
+                await outbox.mark_failed(
+                    instance_id, str(step["id"]), int(record["attempts"]), exc.code
+                )
+                raise DeliveryError(
+                    "DELIVERY_ATTEMPTS_EXHAUSTED",
+                    "Delivery failed after the maximum number of attempts; an "
+                    "operator can review it in the delivery ledger.",
+                ) from None
+            await outbox.mark_retryable(
+                instance_id, str(step["id"]), int(record["attempts"]), exc.code
+            )
+            retry = await outbox.claim(instance_id, str(step["id"]))
+            if retry is None:
+                return await _after_lost_claim(
+                    outbox, instance_id, str(step["id"]), plan, attachment_ids
+                )
+            record = retry
+            continue
+        delivered = await outbox.mark_delivered(
+            instance_id, str(step["id"]), int(record["attempts"])
+        )
+        return _live_result(plan, attachment_ids, delivered)
 
 
 __all__ = [
     "AI_JSON_HELP",
-    "DELIVERY_TIMEOUT_SECONDS",
     "DeliveryError",
     "DeliveryPlan",
-    "GMAIL_SMTP_HOST",
-    "GMAIL_SMTP_PORT",
-    "TELEGRAM_API_ROOT",
     "deliver_terminal",
     "latest_ai_text",
     "_workflow_deliverables",
     "render",
     "resolve_plan",
-    "send_gmail",
-    "send_telegram",
 ]

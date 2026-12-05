@@ -11,11 +11,18 @@ dashboard already renders.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from typing import Any
 
 from .config import get_workflow_settings
-from .schemas import NODE_BY_TYPE, TERMINAL_TYPES, TRIGGER_TYPES, WorkflowStep
+from .schemas import (
+    FORBIDDEN_STEP_TYPES,
+    NODE_BY_TYPE,
+    TERMINAL_TYPES,
+    TRIGGER_TYPES,
+    WorkflowStep,
+)
 
 
 def _violation(rule: str, message: str, step_id: str | None = None) -> dict[str, Any]:
@@ -75,6 +82,17 @@ def validate_business_rules(
         return merged
 
     types = [step_type(step) for step in steps]
+
+    # --- D7: gates are engine steps, never template steps ------------------
+    for index, kind in enumerate(types):
+        if kind in FORBIDDEN_STEP_TYPES:
+            issues.append(
+                _violation(
+                    "gate-step-forbidden",
+                    "The approval gates are part of the engine and cannot be a step. Remove it.",
+                    step_id(steps[index]),
+                )
+            )
 
     # --- where triggers may sit -------------------------------------------
     trigger_positions = [index for index, kind in enumerate(types) if kind in TRIGGER_TYPES]
@@ -232,4 +250,96 @@ def validate_business_rules(
                     )
                 )
 
+    return issues
+
+
+_SPACE = re.compile(r"\s+")
+
+
+def _norm(value: str) -> str:
+    return _SPACE.sub(" ", str(value or "").casefold()).strip()
+
+
+def validate_ai_draft(
+    name: str,
+    steps: list[WorkflowStep],
+    request_text: str = "",
+) -> list[dict[str, Any]]:
+    """Business rules plus the settings execution will actually read (fix A).
+
+    The model's steps are untrusted: each one must carry the settings its node
+    needs in its own config (a catalogue default is not a decision the model
+    made), and it may only name a destination the request itself states.
+    """
+    issues = validate_business_rules(name, steps)
+    request = _norm(request_text)
+    for step in steps:
+        own = dict(step.config or {})
+        if step.type in {"llm_agent", "agent_react"}:
+            instruction = str(own.get("instruction") or step.instruction or "").strip()
+            if not instruction:
+                issues.append(
+                    _violation("llm-instruction", "This AI step needs an instruction.", step.id)
+                )
+        if step.type == "document":
+            template_id = str(own.get("templateId") or "").strip()
+            title = str(own.get("title") or "").strip()
+            if not template_id and not title:
+                issues.append(
+                    _violation("document-title", "The document needs a title.", step.id)
+                )
+            if template_id and template_id != "CUSTOM_FORMAT":
+                issues.append(
+                    _violation(
+                        "document-template",
+                        "The AI cannot reference a document template it was not given.",
+                        step.id,
+                    )
+                )
+        if step.type == "logic_condition" and not str(
+            own.get("expression") or ""
+        ).strip():
+            issues.append(
+                _violation("logic-expression", "This branch needs a condition.", step.id)
+            )
+        if step.type == "db_query":
+            table = str(own.get("table") or "").strip()
+            column = str(own.get("filterColumn") or "").strip()
+            if not table:
+                issues.append(
+                    _violation("query-table", "This lookup needs a table.", step.id)
+                )
+            elif not column:
+                issues.append(
+                    _violation(
+                        "query-column", "This lookup needs a column to check.", step.id
+                    )
+                )
+        if step.type == "document_reader" and not [
+            name for name in (own.get("grantedFiles") or []) if str(name).strip()
+        ]:
+            issues.append(
+                _violation("reader-files", "This reader needs at least one file.", step.id)
+            )
+        if step.type == "http_request":
+            endpoint = str(own.get("endpoint") or "").strip()
+            if not endpoint.startswith("https://") or _norm(endpoint) not in request:
+                issues.append(
+                    _violation(
+                        "http-endpoint",
+                        "The endpoint must be an https address stated in the request.",
+                        step.id,
+                    )
+                )
+        if step.type in {"gmail", "telegram"}:
+            key = "emailRecipient" if step.type == "gmail" else "telegramChatId"
+            destination = str(own.get(key) or "").strip()
+            if destination and _norm(destination) not in request:
+                issues.append(
+                    _violation(
+                        "recipient-invented",
+                        "The AI cannot invent a recipient; leave it blank or use one the request states.",
+                        step.id,
+                    )
+                )
     return issues

@@ -15,7 +15,7 @@ When this plan is done, the CASE repository contains **one system**:
 - **One database:** one PostgreSQL database, reached through `DATABASE_URL` and the shared pool in `backend/src/storage/database.py`. No `template_module` database.
 - **One audit trail:** every module records through `src/audit` (the `AuditLogger` port). No second `audit_events` table.
 - **One UI:** `dashboard/` (it stays, and keeps working without a rewrite).
-- `template-module/` is **deleted** as the last step. Until then it stays untouched, as the working fallback.
+- `template-module/` was the legacy Node/Express server plus its FastAPI replacement. Its behaviour now lives in `backend/src/workflow` and `backend/src/ai_intent`; §9 step 6 is complete and the directory has been retired (see `CLEANUP_INVENTORY.md`).
 
 ### Why
 
@@ -75,7 +75,7 @@ backend/
 
 | # | Decision | Why |
 |---|---|---|
-| D1 | **Operators and admins can approve templates, including their own.** Every new template (manual or AI-drafted) starts `PENDING` + inactive. Approval makes it `APPROVED` + active. `TEMPLATE_APPROVED` records `self_approved: true` when approver = creator. | No waiting for a second person. Gate 1 and Gate 2 are the security controls; template approval marks a template as ready. The audit trail still shows self-approvals. |
+| D1 | **Operators and admins can approve templates, including their own.** Since migration `012`, a manual dashboard template is saved `APPROVED` but inactive; an AI-drafted template starts `PENDING` + inactive. Activation is still required, and approving a PENDING draft makes it `APPROVED` + active. `TEMPLATE_APPROVED` records `self_approved: true` when approver = creator. | No waiting for a second person. Gate 1 and Gate 2 are the security controls; template approval marks a template as ready. The audit trail still shows self-approvals. |
 | D2 | **A template drafted during a request runs once under Gate 1.** After `NO_MATCH`, an operator can request a new template. It runs for that request once Gate 1 approves it, and it's saved as `PENDING`. The AI only suggests it for future requests after it's approved (D1). | Gate 1 already approves that exact content for that run, so the request doesn't wait. |
 | D3 | **Any operator or admin can approve Gate 1 and Gate 2**, including the person who requested the template. | No extra rules. Audit records the actor of every step, so same-person approvals are visible in provenance. |
 | D4 | **Gate 1 rejection closes the request** (`REJECTED_GATE1`). No re-edit. | Matches template-module today. Re-edit is future work. |
@@ -320,7 +320,7 @@ Do these in order. Each step has a check; don't start the next step until it pas
    *Check:* `match_template` returns a match or NO_MATCH from a `StandardMessage` (Ollama mocked in tests); NO_MATCH → request new template → it runs once under Gate 1 and stays PENDING (D2).
 5. **End-to-end.**
    *Check:* one request goes all the way and its provenance verifies; changing one audit row makes verification fail. Ingress (Gmail/Telegram) is Amirul's and may not exist yet: build the `StandardMessage` with `standardize_message(...)` from a test payload (see `backend/tests/standardization/fixtures/`) and call `start_request` directly. **Don't build Ingress.**
-6. **Remove the old server.** Delete `template-module/` and update the root README. **Only after** Amirul's `src/security` serves the `/api/operators` routes (members, roles); otherwise the dashboard's Employees and Settings pages break.
+6. **Remove the old server.** ✅ **Done.** `backend/src/security` now serves the `/api/operators` routes (members, roles), so the precondition is met: `template-module/` was untracked, deleted and the root README updated.
    *Check:* the dashboard still works with only FastAPI running on `127.0.0.1:8000`.
 
 ### Tests

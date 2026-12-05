@@ -82,6 +82,10 @@ ORIGINS = ("MANUAL", "AI_DRAFTED")
 REVIEW_STATUSES = ("PENDING", "APPROVED", "REJECTED")
 INSTANCE_STATUSES = ("RUNNING", "PAUSED", "COMPLETED", "REJECTED", "CANCELLED", "FAILED")
 STEP_RUN_STATUSES = ("COMPLETED", "APPROVED", "REJECTED", "SIMULATED", "FAILED")
+# D7: the two approval gates are fixed engine pauses, never template steps. They are
+# also absent from STEP_TYPES/NODE_CATALOGUE; this constant lets the business rules
+# refuse one explicitly (and keeps the rule visible if the vocabulary ever changes).
+FORBIDDEN_STEP_TYPES: tuple[str, ...] = ("approval",)
 GATE_STEP_TYPES = ("gate_1", "gate_2")
 AUDIT_OUTCOMES = ("SUCCESS", "FAILURE", "PENDING")
 ROLES = ("admin", "operator", "auditor")
@@ -724,6 +728,9 @@ class GenerateTemplateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     prompt: str = Field(min_length=1, max_length=4000)
+    # When the template is being requested for an incoming request, its execution id
+    # ties TEMPLATE_REQUESTED / AI_TEMPLATE_DRAFTED / TEMPLATE_CREATED to that lineage.
+    executionId: str | None = Field(default=None, max_length=64)
 
 
 class StartInstanceRequest(BaseModel):
@@ -731,6 +738,11 @@ class StartInstanceRequest(BaseModel):
 
     templateId: str
     input: dict[str, str] | None = None
+    # D2: run this request's own AI draft once under Gate 1 (it stays PENDING).
+    runOnce: bool = False
+    # The incoming request's id: it becomes the instance and LangGraph thread id.
+    # Required when runOnce is set, so the single run stays attributable.
+    executionId: str | None = Field(default=None, max_length=64)
 
     @field_validator("input")
     @classmethod

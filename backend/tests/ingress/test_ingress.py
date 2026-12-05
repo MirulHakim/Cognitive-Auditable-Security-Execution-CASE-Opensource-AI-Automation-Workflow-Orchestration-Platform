@@ -23,6 +23,7 @@ import pytest
 from langgraph.checkpoint.memory import MemorySaver
 from starlette.datastructures import UploadFile
 
+from src.ai_intent.request_flow import start_request
 from src.audit.port import MemoryAuditLogger
 from src.audit.repository import InMemoryAuditRepository
 from src.audit.service import AuditService
@@ -37,6 +38,8 @@ from src.workflow.instance_service import InstanceService
 from src.workflow import attachments as attachments_module
 from src.workflow.outbound import DeliveryError, deliver_terminal, resolve_plan
 from src.workflow.routes import upload_attachment
+from src.workflow.config import get_workflow_settings
+from src.workflow.template_service import TemplateService
 
 WS = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b"
 OPERATOR_ID = "11111111-1111-4111-8111-111111111111"
@@ -1099,7 +1102,8 @@ class _StartInstances:
     async def update(self, instance_id: str, **kwargs: Any) -> None:
         self.row["status"] = kwargs.get("status", self.row["status"])
 
-    async def get(self, instance_id: str) -> dict[str, Any]:
+    async def get(self, instance_id: str, **_: Any) -> dict[str, Any]:
+        # The failure path re-reads the row with session=/for_update=.
         return dict(self.row)
 
     async def step_runs(self, instance_id: str) -> list[dict[str, Any]]:
@@ -1215,3 +1219,312 @@ def test_package_exports_the_runtime_hooks_uvicorn_imports():
         "stop_ingress_workers",
     ):
         assert callable(getattr(ingress, name)), name
+
+
+# ---------------------------------------------------------------------------
+# AI Intent handoff: a request with no trigger template is classified
+# ---------------------------------------------------------------------------
+
+
+# The AI decision is audited under the workflow settings' workspace, which is
+# the one the shared AuditService writes to.
+AI_WS = str(get_workflow_settings().workspace_id)
+
+
+class _AiLlm:
+    """Stands in for the shared Ollama client (no model is called)."""
+
+    model_name = "qwen3.5:9b"
+
+    def __init__(self, chosen_id: str | None) -> None:
+        self._chosen = chosen_id
+        self.json_calls = 0
+
+    async def generate_json(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        self.json_calls += 1
+        if self._chosen is None:
+            return {"templateId": None, "confidence": "0.10"}
+        return {"templateId": self._chosen, "confidence": "0.91"}
+
+
+class _AiTemplates:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+
+    async def list(self, filters: dict[str, str]) -> list[dict[str, Any]]:
+        return list(self.rows)
+
+    async def get(self, template_id: str) -> dict[str, Any] | None:
+        return next((row for row in self.rows if row["templateId"] == template_id), None)
+
+
+class _AiInstances:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    async def start(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(kwargs)
+        return {"instance": {"instanceId": kwargs.get("instance_id")}}
+
+
+def _ai_template(
+    template_id: str = "tpl-ai",
+    *,
+    name: str = "Invoice payment approval",
+    active: bool = True,
+    status: str = "APPROVED",
+) -> dict[str, Any]:
+    return {
+        "templateId": template_id,
+        "name": name,
+        "version": 1,
+        "origin": "MANUAL",
+        "isActive": active,
+        "reviewStatus": status,
+        "templateHash": "a" * 64,
+        "steps": [
+            {
+                "id": "step-1",
+                "name": "Review the invoice",
+                "type": "review",
+                "description": "Check the invoice",
+                "config": {},
+            }
+        ],
+    }
+
+
+def _ai_dispatcher(
+    *,
+    rows: list[dict[str, Any]],
+    templates: list[dict[str, Any]],
+    llm: _AiLlm,
+) -> tuple[IngressDispatcher, Starter, _AiInstances, InMemoryAuditRepository]:
+    """The real `start_request` over the real `TemplateService` (no DB needed)."""
+    repository = InMemoryAuditRepository()
+    service = AuditService(repository)
+    instances = _AiInstances()
+    template_service = TemplateService(
+        None, _AiTemplates(templates), llm, service  # type: ignore[arg-type]
+    )
+    starter = Starter()
+
+    async def provider(_operator: dict[str, Any]) -> list[dict[str, Any]]:
+        return templates
+
+    async def request_flow(**kwargs: Any) -> dict[str, Any]:
+        return await start_request(
+            templates=template_service, instances=instances, **kwargs  # type: ignore[arg-type]
+        )
+
+    dispatcher = IngressDispatcher(
+        workspace_id=WS,
+        gate=IngressGate(FakeWhitelistStore(rows), audit=service, workspace_id=WS),
+        templates=provider,
+        start_workflow=starter,
+        start_request=request_flow,
+        audit=service,
+    )
+    return dispatcher, starter, instances, repository
+
+
+async def test_an_inbound_request_reaches_the_ai_intent_flow():
+    llm = _AiLlm("tpl-ai")
+    dispatcher, starter, instances, repository = _ai_dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[_ai_template()],
+        llm=llm,
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+    assert outcome.blocked is False
+    assert outcome.reason is None
+    assert outcome.triggered == ["tpl-ai"]
+    assert starter.calls == []  # no trigger template, so no trigger start
+    assert len(instances.calls) == 1
+    call = instances.calls[0]
+    assert call["template_id"] == "tpl-ai"
+    assert call["ai_template_id"] == "tpl-ai"
+    assert call["run_once"] is False
+    assert call["source"] == "TELEGRAM"
+    UUID(call["instance_id"])  # one execution id for the decision and the run
+
+    events = await repository.list_events(UUID(AI_WS))
+    selected = next(e for e in events if e.action == "AI_TEMPLATE_SELECTED")
+    assert selected.actor_id == llm.model_name
+    assert selected.actor_role == "AI"
+    assert selected.source == "SYSTEM"
+    assert (selected.target_type, selected.target_id) == ("template", "tpl-ai")
+    assert selected.execution_id == call["instance_id"]
+    assert selected.details["template_id"] == "tpl-ai"
+
+
+async def test_an_ai_started_run_carries_the_ingress_request_reference():
+    dispatcher, starter, instances, repository = _ai_dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[_ai_template()],
+        llm=_AiLlm("tpl-ai"),
+    )
+    await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+
+    events = await repository.list_events(UUID(WS))
+    received = next(e for e in events if e.action == "JOB_RECEIVED")
+    standardized = next(e for e in events if e.action == "MESSAGE_STANDARDIZED")
+    call = instances.calls[0]
+    # Exactly the values the ingress and standardization events already carry:
+    # the run is not given new content to hash.
+    assert call["request_ref"] == received.details["request_ref"]
+    assert call["std_message_output_hash"] == standardized.details["output_hash"]
+
+
+async def test_ai_matching_never_selects_an_inactive_or_pending_template():
+    llm = _AiLlm("tpl-pending")
+    dispatcher, starter, instances, repository = _ai_dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[
+            _ai_template("tpl-inactive", active=False),
+            _ai_template("tpl-pending", status="PENDING"),
+        ],
+        llm=llm,
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+    assert instances.calls == []
+    assert starter.calls == []
+    assert outcome.triggered == []
+    assert outcome.reason == "NO_MATCH"
+
+    events = await repository.list_events(UUID(AI_WS))
+    assert "AI_TEMPLATE_SELECTED" not in [e.action for e in events]
+    no_match = next(e for e in events if e.action == "AI_TEMPLATE_NO_MATCH")
+    assert no_match.details["reason_code"] == "NO_ACTIVE_TEMPLATES"
+    assert no_match.details["candidates_checked"] == 0
+
+
+async def test_no_suitable_template_starts_nothing_and_records_the_no_match():
+    dispatcher, starter, instances, repository = _ai_dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[_ai_template("tpl-budget", name="Quarterly budget review")],
+        llm=_AiLlm(None),
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+    assert instances.calls == []
+    assert starter.calls == []
+    assert outcome.reason == "NO_MATCH"
+
+    events = await repository.list_events(UUID(AI_WS))
+    no_match = next(e for e in events if e.action == "AI_TEMPLATE_NO_MATCH")
+    assert no_match.details["candidates_checked"] == 1
+    assert no_match.details["reason_code"] == "NO_CONFIDENT_MATCH"
+
+
+async def test_a_trigger_template_still_routes_and_is_never_classified():
+    llm = _AiLlm("tpl-1")
+    dispatcher, starter, instances, repository = _ai_dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[_template()],
+        llm=llm,
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+    assert outcome.triggered == ["tpl-1"]
+    assert len(starter.calls) == 1
+    assert starter.calls[0]["source"] == "TELEGRAM"
+    assert instances.calls == []
+    assert llm.json_calls == 0  # the AI flow was never entered
+    events = await repository.list_events(UUID(AI_WS))
+    assert "AI_TEMPLATE_SELECTED" not in [e.action for e in events]
+
+
+async def test_a_scoped_trigger_skip_never_falls_back_to_ai_matching():
+    llm = _AiLlm("tpl-1")
+    dispatcher, starter, instances, _repository = _ai_dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[_template(scope="SPECIFIC_WHITELISTED", entry_id=str(uuid4()))],
+        llm=llm,
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+    assert outcome.skipped == ["tpl-1"]
+    assert outcome.triggered == []
+    assert starter.calls == []
+    assert instances.calls == []
+    assert llm.json_calls == 0  # a denied trigger is not bypassed by content
+
+
+async def test_an_unclear_request_is_reported_without_starting_a_run():
+    dispatcher, starter, instances, repository = _ai_dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[_ai_template("tpl-ai", name="Payroll expense")],
+        llm=_AiLlm(None),
+    )
+    raw = _telegram_update(555)
+    raw["message"]["text"] = "hello there"
+    outcome = await dispatcher.handle(channel="TELEGRAM", raw=raw, operator=_operator())
+    assert outcome.blocked is False
+    assert outcome.reason == "NO_MATCH"
+    assert instances.calls == []
+    assert starter.calls == []
+    events = await repository.list_events(UUID(AI_WS))
+    assert "AI_TEMPLATE_NO_MATCH" in [e.action for e in events]
+    assert "AI_TEMPLATE_SELECTED" not in [e.action for e in events]
+
+
+async def test_ai_events_never_expose_the_request_text_or_a_sender():
+    dispatcher, _starter, _instances, repository = _ai_dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[_ai_template()],
+        llm=_AiLlm("tpl-ai"),
+    )
+    await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+    events = await repository.list_events(UUID(AI_WS))
+    selected = next(e for e in events if e.action == "AI_TEMPLATE_SELECTED")
+    assert set(selected.details) <= {
+        "template_id",
+        "template_version",
+        "source_template_hash",
+        "confidence",
+        "intent_label",
+    }
+    assert "please run the workflow" not in str(selected.details)
+    assert "555" not in str(selected.details)
+
+
+class _FakeDatabase:
+    pass
+
+
+def test_build_ingress_runtime_passes_the_ai_request_flow_through():
+    from src.ingress.worker import build_ingress_runtime
+
+    async def flow(**kwargs: Any) -> dict[str, Any]:
+        return {"status": "NO_MATCH"}
+
+    runtime = build_ingress_runtime(
+        database=_FakeDatabase(),  # type: ignore[arg-type]
+        vault=object(),  # type: ignore[arg-type]
+        audit=_audit(),
+        templates=lambda _operator: [],
+        start_workflow=Starter(),
+        start_request=flow,
+        workspace_id=WS,
+        settings=IngressSettings(
+            enabled=False,
+            telegram_interval_seconds=3,
+            gmail_interval_seconds=30,
+            batch_size=20,
+            imap_host="imap.gmail.com",
+            imap_port=993,
+        ),
+    )
+    assert runtime.dispatcher._request_flow is flow

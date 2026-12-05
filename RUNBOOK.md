@@ -6,8 +6,10 @@ Zero-to-running for the unified CASE stack:
 - **One database** — PostgreSQL 16, shared by every module
 - **One dashboard** — React + Vite in `dashboard/`
 
-`template-module/` is gone: there is no Node API and no auth gateway. Every
-route lives under `/api` on the FastAPI app.
+The tracked stack has no Node API and no auth gateway. Every route lives under `/api` on
+the FastAPI app. The original Node/Express `template-module` was retired after its
+behaviour was ported into `backend/src/workflow` and `backend/src/ai_intent`; nothing in
+this runbook starts it (see `docs/workflow/CLEANUP_INVENTORY.md`).
 
 | Component | Where | Address |
 |---|---|---|
@@ -334,7 +336,8 @@ npm run preview                              # http://localhost:4174
 
 ```bash
 cd backend
-python -m pytest tests -q                    # 714 passed, 57 skipped
+python -m pytest tests -q                    # 1158 passed, 3 warnings (Postgres test DB)
+python -m pytest tests -m "not integration" -q  # 1026 passed, 132 deselected
 python -m pytest tests/security -q           # one suite
 
 cd dashboard

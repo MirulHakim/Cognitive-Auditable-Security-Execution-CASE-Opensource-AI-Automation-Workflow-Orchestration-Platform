@@ -401,11 +401,33 @@ export interface PendingIntake {
 
 export type PendingGate = PendingApproval | PendingIntake;
 
+export type ProvenanceStatus = "SEALED" | "FAILED" | "UNKNOWN";
+
+/**
+ * Seal state of a run. `SEALED` means the Audit module wrote the provenance
+ * record; `FAILED` means sealing was retried and did not succeed — the run's own
+ * outcome never changes because of it; `UNKNOWN` means this process has no seal
+ * result (the run is still open, or another process sealed it).
+ */
+export interface WorkflowProvenance {
+  status: ProvenanceStatus;
+  /** 1-based seal attempt that succeeded; present when SEALED. */
+  attempts?: number;
+  /** Audit's provenance record id; present when SEALED. */
+  provenanceId?: string | null;
+  /** Exception class name; present when FAILED. */
+  error?: string;
+  /** Human-readable explanation carried by FAILED and UNKNOWN. */
+  detail?: string;
+}
+
 export interface InstanceDetail {
   instance: WorkflowInstance;
   stepRuns: StepRun[];
   /** Either gate a PAUSED run is waiting on, or null. */
   pendingApproval: PendingGate | null;
+  /** Audit's seal result for this run; UNKNOWN while it is still open. */
+  provenance: WorkflowProvenance;
 }
 
 /* ---------------- audit trail ---------------- */
@@ -486,6 +508,9 @@ export interface ApiErrorDetails {
   structural?: { path: string; message: string; code: string }[];
   businessRules?: { rule: string; message: string; stepId?: string }[];
   reviewStatus?: ReviewStatus;
+  /** ACL permission the caller lacks; the gateway sends this key. */
+  permission?: string;
+  /** The whitelist module's own key for the same permission. */
   requiredPermission?: string;
   reason?: string;
   instanceStatus?: InstanceStatus;

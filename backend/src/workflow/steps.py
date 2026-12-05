@@ -21,6 +21,7 @@ from ..standardization.utils import sha256_hex
 from .config import get_workflow_settings
 from .document_engine import DocumentError
 from .document_service import DocumentService
+from .documents import DocumentError as LegacyDocumentError
 from .documents import generate_document as generate_legacy_document
 
 QueryRunner = Callable[[str, str, str, int], Awaitable[list[dict[str, Any]]]]
@@ -317,10 +318,17 @@ async def execute_step(
                 body=generated["body"],
                 template_format=str(config.get("templateFormat") or "PDF"),
             )
-        except DocumentError as exc:
+        except (DocumentError, LegacyDocumentError) as exc:
+            # document_engine and the legacy builder each define DocumentError;
+            # both must reach the run as their own failure code.
             raise StepFailure(exc.code, exc.message) from None
         result = document.as_result()
         result.update({"usedAi": generated["usedAi"], "model": generated["model"]})
+        if generated["usedAi"]:
+            # Only the body's hash and length leave this function; the generated
+            # text itself is never stored in the step result or the audit trail.
+            body = str(generated["body"])
+            result.update({"bodyHash": sha256_hex(body), "bodyChars": len(body)})
         return _event(step, "COMPLETED", result)
 
     if step_type == "http_request":
@@ -424,6 +432,56 @@ def attachment_event(step: dict[str, Any], submission: dict[str, Any]) -> dict[s
     )
 
 
+AI_TEXT_STEP_TYPES = ("llm_agent", "agent_react")
+AI_CONTENT_STEP_TYPES = AI_TEXT_STEP_TYPES + ("document",)
+
+
+def ai_content_details(event: dict[str, Any]) -> dict[str, Any] | None:
+    """Audit details for AI-written text: hashes and counts, never the text.
+
+    `llm_agent`/`agent_react` expose their answer as `text`; a `document` step
+    exposes only a hash and a length - `bodyHash`/`bodyChars` for the legacy
+    body, `payloadHash`/`payloadChars` for the data a templated or custom
+    document was compiled from - so its content never travels through the audit
+    path. Returns None when this event did not produce AI content (the degraded
+    path sets `usedAi` false), so the caller logs nothing instead of an empty
+    event.
+    """
+    step_type = event.get("stepType")
+    if step_type not in AI_CONTENT_STEP_TYPES or event.get("status") != "COMPLETED":
+        return None
+    payload = dict(event.get("result") or {})
+    if not payload.get("usedAi"):
+        return None
+    if step_type == "document":
+        output_hash = payload.get("bodyHash") or payload.get("payloadHash")
+        output_chars = payload.get("bodyChars")
+        if output_chars is None:
+            output_chars = payload.get("payloadChars")
+        if (
+            not isinstance(output_hash, str)
+            or len(output_hash) != 64
+            or not isinstance(output_chars, int)
+            or isinstance(output_chars, bool)
+            or output_chars < 0
+        ):
+            return None
+    else:
+        text = payload.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return None
+        output_hash = sha256_hex(text)
+        output_chars = len(text)
+    details: dict[str, Any] = {
+        "step_id": str(event.get("stepId")),
+        "output_hash": output_hash,
+        "output_chars": output_chars,
+    }
+    if payload.get("model"):
+        details["model"] = str(payload["model"])
+    return details
+
+
 def file_hash(data: bytes) -> str:
     return sha256_hex(data)
 
@@ -432,6 +490,9 @@ __all__ = [
     "execute_step",
     "intake_payload",
     "attachment_event",
+    "ai_content_details",
+    "AI_TEXT_STEP_TYPES",
+    "AI_CONTENT_STEP_TYPES",
     "StepFailure",
     "file_hash",
     "QueryRunner",

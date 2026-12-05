@@ -266,7 +266,7 @@ try {
     $env:VITE_API_PROXY = "http://127.0.0.1:$ApiPort"
     # strictPort: fail loudly instead of silently moving to another port,
     # because the Google OAuth redirect URI is pinned to this one.
-    & npm run dev -- --port $WebPort --strictPort
+    & .\node_modules\.bin\vite.cmd --host 127.0.0.1 --port $WebPort --strictPort
 } finally {
     Pop-Location
     if ($backendProcess -and -not $backendProcess.HasExited) {

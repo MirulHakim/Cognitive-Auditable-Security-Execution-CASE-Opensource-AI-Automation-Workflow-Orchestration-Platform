@@ -17,6 +17,7 @@ import {
   FiShare2,
   FiFolder,
   FiDatabase,
+  FiShield,
 } from "react-icons/fi";
 import {
   cancelInstance,
@@ -26,7 +27,12 @@ import {
   respondInstance,
   uploadIntake,
 } from "../../api/client";
-import type { InstanceDetail, StepRunStatus, StepType } from "../../api/types";
+import type {
+  InstanceDetail,
+  StepRunStatus,
+  StepType,
+  WorkflowProvenance,
+} from "../../api/types";
 import { formatDateTime } from "../../lib/format";
 import { StatusBadge } from "./RunsView";
 
@@ -52,6 +58,18 @@ const RUN_STATUS_STYLE: Record<StepRunStatus, string> = {
   REJECTED: "border-danger/30 bg-danger/10 text-danger",
   SIMULATED: "border-demo/30 bg-demo/10 text-demo",
   FAILED: "border-danger/30 bg-danger/10 text-danger",
+};
+
+const PROVENANCE_LABEL: Record<WorkflowProvenance["status"], string> = {
+  SEALED: "Sealed in the audit trail",
+  FAILED: "Seal failed",
+  UNKNOWN: "Not sealed by this process",
+};
+
+const PROVENANCE_STYLE: Record<WorkflowProvenance["status"], string> = {
+  SEALED: "border-success/30 bg-success/10 text-success",
+  FAILED: "border-danger/30 bg-danger/10 text-danger",
+  UNKNOWN: "border-strong bg-surface-hover text-muted",
 };
 
 const STEP_ICON: Record<StepType, React.ComponentType<{ className?: string }>> = {
@@ -196,7 +214,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     );
   }
 
-  const { instance, stepRuns, pendingApproval } = detail;
+  const { instance, stepRuns, pendingApproval, provenance } = detail;
   const runsByStep = new Map(stepRuns.map((run) => [run.stepId, run]));
   const isTerminal = TERMINAL.includes(instance.status);
   const inputEntries = Object.entries(instance.input);
@@ -250,6 +268,45 @@ export const RunDetail: React.FC<RunDetailProps> = ({
           {docError}
         </div>
       )}
+
+      <section className="rounded-xl border border-subtle bg-surface p-5 shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <h2 className="text-sm font-semibold text-primary flex items-center gap-2">
+            <FiShield className="w-4 h-4" /> Provenance &amp; seal
+          </h2>
+          <span
+            className={`px-2 py-0.5 rounded-full text-[11px] font-medium border ${PROVENANCE_STYLE[provenance.status]}`}
+          >
+            {PROVENANCE_LABEL[provenance.status]}
+          </span>
+        </div>
+
+        {provenance.status === "SEALED" ? (
+          <dl className="mt-3 grid gap-3 text-xs sm:grid-cols-2">
+            <div>
+              <dt className="text-[10px] uppercase tracking-wider text-faint">
+                Provenance record
+              </dt>
+              <dd className="mt-0.5 break-all font-mono text-secondary">
+                {provenance.provenanceId ?? "—"}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[10px] uppercase tracking-wider text-faint">
+                Seal attempts
+              </dt>
+              <dd className="mt-0.5 text-secondary">{provenance.attempts ?? 1}</dd>
+            </div>
+          </dl>
+        ) : (
+          <p className="mt-2 text-xs text-muted">
+            {provenance.detail ??
+              (provenance.status === "FAILED"
+                ? "Sealing did not succeed; the run's own outcome is unchanged."
+                : "No seal result is available for this run yet.")}
+          </p>
+        )}
+      </section>
 
       {pendingApproval && instance.status === "PAUSED" && pendingApproval.kind === "intake" && (
         <section className="rounded-xl border border-demo/40 bg-demo/10 p-5">

@@ -12,10 +12,12 @@ Audit patterns (UNIFICATION_PLAN §6):
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from ..ai_intent.llm import LlmClient, LlmUnavailable
 from ..ai_intent.file_reader import FileReadError, read_upload
@@ -28,7 +30,7 @@ from ..storage.database import Database
 from .config import get_workflow_settings
 from .documents import resolve_document
 from .engine import WorkflowEngine
-from .errors import conflict, not_found, unprocessable
+from .errors import WorkflowError, conflict, not_found, unprocessable
 from .instance_repo import InstanceRepo, instance_to_json
 from .outbound import DeliveryError, latest_ai_text, resolve_plan
 from .schemas import (
@@ -38,7 +40,7 @@ from .schemas import (
     StartInstanceRequest,
     step_to_json,
 )
-from .steps import attachment_event, file_hash, intake_payload
+from .steps import ai_content_details, attachment_event, file_hash, intake_payload
 from .template_repo import TemplateRepo
 from .template_service import compute_template_hash
 
@@ -46,6 +48,35 @@ logger = logging.getLogger(__name__)
 
 TERMINAL_STATUSES = {"COMPLETED", "REJECTED", "CANCELLED", "FAILED"}
 GATE_STEPS = {"gate_1", "gate_2"}
+# Sealing is idempotent in Audit (an already sealed request returns its
+# existing record), so a short retry cannot write a second record.
+SEAL_ATTEMPTS = 3
+SEAL_RETRY_DELAY_SECONDS = 0.2
+
+
+def template_executable(template: dict[str, Any], *, run_once: bool = False) -> bool:
+    """Whether this template may run now.
+
+    D2: a template drafted for one request runs once under Gate 1 and stays
+    PENDING (inactive) until it is approved, so later requests cannot pick it.
+    """
+    if template.get("reviewStatus") == "APPROVED" and template.get("isActive"):
+        return True
+    return bool(
+        run_once
+        and template.get("origin") == "AI_DRAFTED"
+        and template.get("reviewStatus") == "PENDING"
+    )
+
+
+def execution_id_of(value: str) -> str:
+    """Normalise the id Ingress supplied; it becomes the instance and thread id."""
+    try:
+        return str(UUID(str(value)))
+    except (TypeError, ValueError):
+        raise unprocessable(
+            "The request id is not a valid execution id.", {"executionId": str(value)}
+        ) from None
 
 
 class InstanceService:
@@ -67,6 +98,10 @@ class InstanceService:
         self._vault = vault
         self._audit = audit or NullAuditLogger()
         self.settings = get_workflow_settings()
+        # Last seal outcome per execution, reported by detail(). Audit remains
+        # the owner of the record itself; this only mirrors its status so the
+        # caller can see a run that closed without a provenance record.
+        self._seal_status: dict[str, dict[str, Any]] = {}
 
     # ------------------------------------------------------------------
     # Audit / helpers
@@ -82,11 +117,13 @@ class InstanceService:
         session: Any = None,
         outcome: str = "SUCCESS",
         source: str = "WEB_APP",
+        actor: str | None = None,
+        role: str | None = None,
     ) -> None:
         await self._audit.log_event(
             workspace_id=str(self.settings.workspace_id),
-            actor=user.user_id,
-            role=user.audit_role,
+            actor=actor or user.user_id,
+            role=role or user.audit_role,
             action=action.value,
             target=f"instance:{instance_id}",
             source=source,
@@ -96,13 +133,48 @@ class InstanceService:
             session=session,
         )
 
-    async def _seal(self, instance_id: str) -> None:
-        try:
-            await self._audit.seal_provenance(str(self.settings.workspace_id), instance_id)
-        except Exception:
-            # The run is already closed; a sealing failure is an audit problem,
-            # not a reason to change the workflow outcome.
-            logger.warning("provenance seal failed instance=%s", instance_id)
+    async def _seal(self, instance_id: str) -> dict[str, Any]:
+        """Seal one closed request and report whether Audit accepted it.
+
+        The run's outcome never changes because sealing failed: a finished,
+        rejected or cancelled request stays exactly that. A failed seal is
+        retried a few times (safe because Audit's seal is idempotent) and the
+        result is mirrored for detail(), so a caller can see that the request
+        closed without a provenance record instead of assuming it has one.
+        """
+        workspace_id = str(self.settings.workspace_id)
+        error: str | None = None
+        for attempt in range(1, SEAL_ATTEMPTS + 1):
+            try:
+                record = await self._audit.seal_provenance(workspace_id, instance_id)
+            except Exception as exc:
+                error = type(exc).__name__
+                logger.warning(
+                    "provenance seal failed instance=%s attempt=%s/%s error=%s",
+                    instance_id,
+                    attempt,
+                    SEAL_ATTEMPTS,
+                    error,
+                )
+                if attempt < SEAL_ATTEMPTS:
+                    await asyncio.sleep(SEAL_RETRY_DELAY_SECONDS * attempt)
+                continue
+            provenance_id = getattr(record, "provenance_id", None)
+            status: dict[str, Any] = {
+                "status": "SEALED",
+                "attempts": attempt,
+                "provenanceId": str(provenance_id) if provenance_id else None,
+            }
+            self._seal_status[instance_id] = status
+            return status
+        status = {
+            "status": "FAILED",
+            "attempts": SEAL_ATTEMPTS,
+            "error": error,
+            "detail": "The run is closed but has no provenance record yet.",
+        }
+        self._seal_status[instance_id] = status
+        return status
 
     async def _latest_document_hash(self, instance_id: str) -> str:
         for run in reversed(await self._instances.step_runs(instance_id)):
@@ -149,6 +221,15 @@ class InstanceService:
     async def list(self, filters: dict[str, str]) -> list[dict[str, Any]]:
         return await self._instances.list(filters)
 
+    async def exists(self, instance_id: str) -> bool:
+        """True when this request already owns a run.
+
+        A request-specific draft uses the request's `execution_id` as its run-once
+        instance id (D2), so an existing row means the request was already
+        handled: no second draft may be generated for it.
+        """
+        return await self._instances.get(instance_id) is not None
+
     async def detail(self, instance_id: str) -> dict[str, Any]:
         instance = await self._instances.get(instance_id)
         if instance is None:
@@ -162,6 +243,10 @@ class InstanceService:
             "instance": instance,
             "stepRuns": runs,
             "pendingApproval": pending,
+            "provenance": self._seal_status.get(instance_id) or {
+                "status": "UNKNOWN",
+                "detail": "Sealing is recorded by the Audit module; this process has not sealed it.",
+            },
         }
 
     @staticmethod
@@ -280,18 +365,37 @@ class InstanceService:
         template_id: str,
         case_input: dict[str, str] | None,
         user: CurrentUser,
+        run_once: bool = False,
         source: str = "WEB_APP",
+        ai_template_id: str | None = None,
+        instance_id: str | None = None,
         request_ref: str | None = None,
-        std_message_output_hash: str | None = None,
+        std_message_output_hash: str | None = None
     ) -> dict[str, Any]:
         template = await self._templates.get(template_id)
         if template is None:
             raise not_found(f"Template {template_id} not found.")
-        if template["reviewStatus"] != "APPROVED" or not template["isActive"]:
+        if not template_executable(template, run_once=run_once):
             raise conflict(
                 "Only templates that are APPROVED and active can be executed.",
                 {"reviewStatus": template["reviewStatus"], "isActive": template["isActive"]},
             )
+        if instance_id is not None:
+            instance_id = execution_id_of(instance_id)
+        if run_once:
+            # D2: a draft runs once, for the request it was drafted for, and only
+            # for the operator who asked for it. Without the request's execution
+            # id there is no lineage to attribute that single run to.
+            if instance_id is None:
+                raise unprocessable(
+                    "A run-once execution needs the requesting execution id.",
+                    {"executionId": None},
+                )
+            if template.get("createdBy") != user.user_id:
+                raise conflict(
+                    "Only the operator who drafted this template can run it once.",
+                    {"templateId": template["templateId"]},
+                )
 
         steps = [step_to_json(item) for item in template["steps"]]
         template_hash = template.get("templateHash") or compute_template_hash(steps)
@@ -308,6 +412,7 @@ class InstanceService:
                 approved_template_hash=template_hash,
                 executed_template_hash=executed_hash,
                 source=source,
+                instance_id=instance_id,
                 session=tx,
             )
             if source != "WEB_APP" and request_ref:
@@ -326,19 +431,24 @@ class InstanceService:
                     session=tx,
                     source=source,
                 )
-            await self._log(
-                user=user,
-                action=AuditAction.TEMPLATE_MANUALLY_SELECTED,
-                instance_id=instance["instanceId"],
-                details={
-                    "ai_template_id": None,
-                    "template_id": template["templateId"],
-                    "template_version": template["version"],
-                    "source_template_hash": template_hash,
-                },
-                session=tx,
-                source=source,
-            )
+            # Provenance: an operator picking a template is OPERATOR_SWITCHED.
+            # When the AI selected it (or this is a request's own draft), the AI
+            # events already carry that decision, so logging a manual selection
+            # here would wrongly attribute the run to the operator.
+            if ai_template_id is None and not run_once:
+                await self._log(
+                    user=user,
+                    action=AuditAction.TEMPLATE_MANUALLY_SELECTED,
+                    instance_id=instance["instanceId"],
+                    source=source,
+                    details={
+                        "ai_template_id": ai_template_id,
+                        "template_id": template["templateId"],
+                        "template_version": template["version"],
+                        "source_template_hash": template_hash,
+                    },
+                    session=tx,
+                )
             await self._log(
                 user=user,
                 action=AuditAction.TEMPLATE_INSTANTIATED,
@@ -350,8 +460,8 @@ class InstanceService:
                     "revision": 0,
                     "content_hash": executed_hash,
                 },
-                session=tx,
                 source=source,
+                session=tx,
             )
 
         # Pattern B: Gate 1 is not "submitted" until the audit row exists.
@@ -359,12 +469,12 @@ class InstanceService:
             user=user,
             action=AuditAction.GATE1_SUBMITTED,
             instance_id=instance["instanceId"],
+            source=source,
             details={
                 "revision": 0,
                 "template_id": template["templateId"],
                 "template_version": template["version"],
             },
-            source=source,
         )
 
         state = {
@@ -401,90 +511,111 @@ class InstanceService:
         comments: str | None,
         user: CurrentUser,
     ) -> dict[str, Any]:
-        instance = await self._instances.get(instance_id)
-        if instance is None:
-            raise not_found(f"Workflow instance {instance_id} not found.")
-        if instance["status"] != "PAUSED":
-            raise conflict(
-                f"This workflow is {instance['status']}; only a PAUSED workflow is waiting for a decision.",
-                {"instanceStatus": instance["status"]},
-            )
-        current = instance.get("currentStep")
-        if current not in GATE_STEPS:
-            raise conflict(
-                "This workflow is not waiting for an approval decision.",
-                {"instanceStatus": instance["status"], "currentStep": current},
-            )
-        gate = 1 if current == "gate_1" else 2
         comment_hash = self._comment_hash(comments)
         decision = {"approved": approved, "by": user.user_id, "comments": comments}
 
-        if gate == 1:
-            action = AuditAction.GATE1_APPROVED if approved else AuditAction.GATE1_REJECTED
-            details: dict[str, Any] = {"revision": 0, "approved_template_hash": instance["approvedTemplateHash"]}
-            if not approved:
-                details = {"revision": 0}
-            if comment_hash:
-                details["comment_hash"] = comment_hash
-            await self._log(
-                user=user,
-                action=action,
-                instance_id=instance_id,
-                details=details,
-                outcome="SUCCESS" if approved else "FAILURE",
-            )
-            if approved:
+        # Claim the decision under a row lock. The status change, the step run
+        # and the audit rows share one transaction, so two people answering the
+        # same gate cannot both resume the graph: the second sees RUNNING.
+        async with self._db.transaction() as tx:
+            instance = await self._instances.get(instance_id, session=tx, for_update=True)
+            if instance is None:
+                raise not_found(f"Workflow instance {instance_id} not found.")
+            if instance["status"] != "PAUSED":
+                raise conflict(
+                    f"This workflow is {instance['status']}; only a PAUSED workflow is waiting for a decision.",
+                    {"instanceStatus": instance["status"]},
+                )
+            current = instance.get("currentStep")
+            if current not in GATE_STEPS:
+                raise conflict(
+                    "This workflow is not waiting for an approval decision.",
+                    {"instanceStatus": instance["status"], "currentStep": current},
+                )
+            gate = 1 if current == "gate_1" else 2
+
+            if gate == 1:
+                action = AuditAction.GATE1_APPROVED if approved else AuditAction.GATE1_REJECTED
+                details: dict[str, Any] = {"revision": 0, "approved_template_hash": instance["approvedTemplateHash"]}
+                if not approved:
+                    details = {"revision": 0}
+                if comment_hash:
+                    details["comment_hash"] = comment_hash
                 await self._log(
                     user=user,
-                    action=AuditAction.EXECUTION_STARTED,
+                    action=action,
                     instance_id=instance_id,
-                    details={
-                        "approved_template_hash": instance["approvedTemplateHash"],
-                        "executed_template_hash": instance["executedTemplateHash"],
-                    },
+                    details=details,
+                    outcome="SUCCESS" if approved else "FAILURE",
+                    session=tx,
                 )
-        else:
-            action = AuditAction.GATE2_APPROVED if approved else AuditAction.GATE2_REJECTED
-            details = {"document_hash": await self._latest_document_hash(instance_id)}
-            if comment_hash:
-                details["comment_hash"] = comment_hash
-            await self._log(
-                user=user,
-                action=action,
-                instance_id=instance_id,
-                details=details,
-                outcome="SUCCESS" if approved else "FAILURE",
-            )
+                if approved:
+                    await self._log(
+                        user=user,
+                        action=AuditAction.EXECUTION_STARTED,
+                        instance_id=instance_id,
+                        details={
+                            "approved_template_hash": instance["approvedTemplateHash"],
+                            "executed_template_hash": instance["executedTemplateHash"],
+                        },
+                        session=tx,
+                    )
+            else:
+                action = AuditAction.GATE2_APPROVED if approved else AuditAction.GATE2_REJECTED
+                details = {"document_hash": await self._latest_document_hash(instance_id)}
+                if comment_hash:
+                    details["comment_hash"] = comment_hash
+                await self._log(
+                    user=user,
+                    action=action,
+                    instance_id=instance_id,
+                    details=details,
+                    outcome="SUCCESS" if approved else "FAILURE",
+                    session=tx,
+                )
 
-        existing = {(run["stepId"], run["status"]) for run in await self._instances.step_runs(instance_id)}
+            if approved:
+                await self._instances.update(
+                    instance_id,
+                    status="RUNNING",
+                    current_step=current,
+                    cursor=int(instance["cursorIndex"]),
+                    session=tx,
+                )
+            else:
+                final_status = "REJECTED_GATE1" if gate == 1 else "REJECTED_GATE2"
+                await self._instances.record_step_run(
+                    instance_id=instance_id,
+                    step_id=current,
+                    step_type=current,
+                    gate=gate,
+                    status="REJECTED",
+                    performed_by=user.user_id,
+                    result={"comments": comments},
+                    session=tx,
+                )
+                await self._instances.update(
+                    instance_id,
+                    status="REJECTED",
+                    current_step=current,
+                    cursor=int(instance["cursorIndex"]),
+                    final_status=final_status,
+                    closed=True,
+                    session=tx,
+                )
+                await self._log(
+                    user=user,
+                    action=AuditAction.EXECUTION_CLOSED,
+                    instance_id=instance_id,
+                    details={"final_status": final_status},
+                    session=tx,
+                )
 
         if not approved:
-            final_status = "REJECTED_GATE1" if gate == 1 else "REJECTED_GATE2"
-            await self._instances.record_step_run(
-                instance_id=instance_id,
-                step_id=current,
-                step_type=current,
-                gate=gate,
-                status="REJECTED",
-                performed_by=user.user_id,
-                result={"comments": comments},
-            )
-            await self._instances.update(
-                instance_id,
-                status="REJECTED",
-                current_step=current,
-                cursor=int(instance["cursorIndex"]),
-                final_status=final_status,
-                closed=True,
-            )
-            await self._log(
-                user=user,
-                action=AuditAction.EXECUTION_CLOSED,
-                instance_id=instance_id,
-                details={"final_status": final_status},
-            )
             await self._seal(instance_id)
             return await self.detail(instance_id)
+
+        existing = {(run["stepId"], run["status"]) for run in await self._instances.step_runs(instance_id)}
 
         try:
             result = await self._engine.resume(instance_id, decision)
@@ -529,7 +660,12 @@ class InstanceService:
                 file_name=file_name, mime_type=mime_type, data=data, accepted=accepted
             )
         except FileReadError as exc:
-            raise unprocessable(exc.message, {"code": exc.code}) from None
+            # Keep the reader's status: a bad upload is 4xx, while a missing
+            # PDF/OCR dependency is 503. The specific code stays on the
+            # envelope as well as in details for existing clients.
+            raise WorkflowError(
+                exc.status_code, exc.code, exc.message, {"code": exc.code}
+            ) from None
 
         digest = file_hash(data)
         instruction = gate.get("instruction")
@@ -545,19 +681,6 @@ class InstanceService:
         reading["aiSummary"] = ai_summary
         reading["fileHash"] = digest
 
-        # Pattern B: no resume until the attachment event is recorded.
-        await self._log(
-            user=user,
-            action=AuditAction.ATTACHMENT_EXTRACTED,
-            instance_id=instance_id,
-            details={
-                "attachment_count": 1,
-                "file_hashes": [digest],
-                "extracted_chars": int(reading["chars"]),
-            },
-        )
-
-        existing = {(run["stepId"], run["status"]) for run in await self._instances.step_runs(instance_id)}
         submission = {
             "by": user.user_id,
             "fileName": reading["fileName"],
@@ -569,6 +692,57 @@ class InstanceService:
             "aiSummary": ai_summary,
             "fileHash": digest,
         }
+
+        # Pattern B under a row lock: the attachment event is committed before
+        # the graph moves, and the status claim stops a second upload (or a
+        # cancel) from racing this one.
+        async with self._db.transaction() as tx:
+            claimed = await self._instances.get(instance_id, session=tx, for_update=True)
+            if claimed is None:
+                raise not_found(f"Workflow instance {instance_id} not found.")
+            if claimed["status"] != "PAUSED" or claimed.get("currentStep") != step.get("id"):
+                raise conflict(
+                    f"This workflow is {claimed['status']}; it is no longer waiting for this file.",
+                    {"instanceStatus": claimed["status"]},
+                )
+            await self._log(
+                user=user,
+                action=AuditAction.ATTACHMENT_EXTRACTED,
+                instance_id=instance_id,
+                details={
+                    "attachment_count": 1,
+                    "file_hashes": [digest],
+                    "extracted_chars": int(reading["chars"]),
+                },
+                session=tx,
+            )
+            if ai_summary:
+                # Same AI-content contract as generated documents: hash and length
+                # only, never the summary text or the prompt that produced it.
+                await self._log(
+                    user=user,
+                    action=AuditAction.AI_CONTENT_GENERATED,
+                    instance_id=instance_id,
+                    details={
+                        "step_id": str(step.get("id")),
+                        "output_hash": sha256_hex(ai_summary),
+                        "output_chars": len(ai_summary),
+                        "model": self._llm.model_name,
+                    },
+                    actor=self._llm.model_name,
+                    role="AI",
+                    source="SYSTEM",
+                    session=tx,
+                )
+            await self._instances.update(
+                instance_id,
+                status="RUNNING",
+                current_step=claimed.get("currentStep"),
+                cursor=int(claimed["cursorIndex"]),
+                session=tx,
+            )
+
+        existing = {(run["stepId"], run["status"]) for run in await self._instances.step_runs(instance_id)}
         try:
             result = await self._engine.resume(instance_id, submission)
         except Exception:
@@ -582,34 +756,40 @@ class InstanceService:
     # ------------------------------------------------------------------
 
     async def cancel(self, instance_id: str, user: CurrentUser) -> dict[str, Any]:
-        instance = await self._instances.get(instance_id)
-        if instance is None:
-            raise not_found(f"Workflow instance {instance_id} not found.")
-        if instance["status"] in TERMINAL_STATUSES:
-            raise conflict(
-                f"This workflow already finished ({instance['status']}).",
-                {"instanceStatus": instance["status"]},
+        # Lock the row for the whole status change: a cancel that lands while an
+        # approval is being claimed must win or lose as a whole, never half.
+        async with self._db.transaction() as tx:
+            instance = await self._instances.get(instance_id, session=tx, for_update=True)
+            if instance is None:
+                raise not_found(f"Workflow instance {instance_id} not found.")
+            if instance["status"] in TERMINAL_STATUSES:
+                raise conflict(
+                    f"This workflow already finished ({instance['status']}).",
+                    {"instanceStatus": instance["status"]},
+                )
+            await self._log(
+                user=user,
+                action=AuditAction.EXECUTION_CANCELLED,
+                instance_id=instance_id,
+                details={"reason_code": "OPERATOR_CANCELLED"},
+                session=tx,
             )
-        await self._log(
-            user=user,
-            action=AuditAction.EXECUTION_CANCELLED,
-            instance_id=instance_id,
-            details={"reason_code": "OPERATOR_CANCELLED"},
-        )
-        await self._instances.update(
-            instance_id,
-            status="CANCELLED",
-            current_step=None,
-            cursor=int(instance["cursorIndex"]),
-            final_status="CANCELLED",
-            closed=True,
-        )
-        await self._log(
-            user=user,
-            action=AuditAction.EXECUTION_CLOSED,
-            instance_id=instance_id,
-            details={"final_status": "CANCELLED"},
-        )
+            await self._instances.update(
+                instance_id,
+                status="CANCELLED",
+                current_step=None,
+                cursor=int(instance["cursorIndex"]),
+                final_status="CANCELLED",
+                closed=True,
+                session=tx,
+            )
+            await self._log(
+                user=user,
+                action=AuditAction.EXECUTION_CLOSED,
+                instance_id=instance_id,
+                details={"final_status": "CANCELLED"},
+                session=tx,
+            )
         await self._seal(instance_id)
         return await self.detail(instance_id)
 
@@ -628,29 +808,42 @@ class InstanceService:
         return path, path.name, str(result.get("mimeType") or "application/octet-stream")
 
     async def _fail_instance(self, instance_id: str, user: CurrentUser, reason: str) -> None:
-        await self._log(
-            user=user,
-            action=AuditAction.EXECUTION_FAILED,
-            instance_id=instance_id,
-            details={"reason_code": reason},
-            outcome="FAILURE",
-        )
-        await self._instances.update(
-            instance_id,
-            status="FAILED",
-            current_step=None,
-            cursor=0,
-            final_status="FAILED",
-            failure_code=reason,
-            closed=True,
-        )
-        await self._log(
-            user=user,
-            action=AuditAction.EXECUTION_CLOSED,
-            instance_id=instance_id,
-            details={"final_status": "FAILED"},
-            outcome="FAILURE",
-        )
+        # Claim the engine failure under the same row lock cancel uses. The
+        # status check, the terminal writes and their audit rows share one
+        # transaction, so a failure that lands after a cancellation cannot log
+        # EXECUTION_FAILED / EXECUTION_CLOSED or reopen the closed run. Only
+        # one terminal EXECUTION_CLOSED is ever written per execution.
+        async with self._db.transaction() as tx:
+            instance = await self._instances.get(instance_id, session=tx, for_update=True)
+            if instance is None or instance.get("closedAt"):
+                return
+            await self._log(
+                user=user,
+                action=AuditAction.EXECUTION_FAILED,
+                instance_id=instance_id,
+                details={"reason_code": reason},
+                outcome="FAILURE",
+                session=tx,
+            )
+            await self._instances.update(
+                instance_id,
+                status="FAILED",
+                current_step=None,
+                cursor=0,
+                final_status="FAILED",
+                failure_code=reason,
+                closed=True,
+                if_open=True,
+                session=tx,
+            )
+            await self._log(
+                user=user,
+                action=AuditAction.EXECUTION_CLOSED,
+                instance_id=instance_id,
+                details={"final_status": "FAILED"},
+                outcome="FAILURE",
+                session=tx,
+            )
         await self._seal(instance_id)
 
     # ------------------------------------------------------------------
@@ -672,6 +865,7 @@ class InstanceService:
             str(step.get("id")): step for step in (state.get("steps") or [])
         }
 
+        failure_logged = False
         for event in events:
             key = (str(event.get("stepId")), str(event.get("status")))
             gate = event.get("gate")
@@ -688,6 +882,20 @@ class InstanceService:
             )
             if key in existing:
                 continue
+            ai_details = ai_content_details(event)
+            if ai_details is not None:
+                # Rule 5: the text itself never reaches Audit, only its hash.
+                await self._log(
+                    user=user,
+                    action=AuditAction.AI_CONTENT_GENERATED,
+                    instance_id=instance_id,
+                    details=ai_details,
+                    actor=self._llm.model_name,
+                    role="AI",
+                    source="SYSTEM",
+                )
+            # A document step that used AI must log both events: the AI text it
+            # wrote, and the file that was produced from it.
             if event.get("stepType") == "document" and event.get("status") == "COMPLETED":
                 payload = dict(event.get("result") or {})
                 await self._log(
@@ -733,7 +941,10 @@ class InstanceService:
                         ],
                     },
                 )
-            elif event.get("status") == "FAILED":
+            elif event.get("status") == "FAILED" and not failure_logged:
+                # One failed step, one EXECUTION_FAILED row. The run-level
+                # failure below must not repeat it.
+                failure_logged = True
                 reason = str((event.get("result") or {}).get("reason") or "STEP_FAILED")
                 details: dict[str, Any] = {"reason_code": reason}
                 step_type = str(event.get("stepType"))
@@ -770,6 +981,13 @@ class InstanceService:
                     outcome="FAILURE",
                 )
 
+        # A cancel (or any other terminal write) may have landed while this run
+        # was in flight. Keep the step history that was just recorded, but never
+        # resurrect the run or overwrite the decision.
+        live = await self._instances.get(instance_id)
+        if live is None or live.get("closedAt"):
+            return await self.detail(instance_id)
+
         cursor = int(state.get("cursor") or 0)
         if interrupt is not None:
             kind = interrupt.get("kind")
@@ -796,7 +1014,7 @@ class InstanceService:
             status = "REJECTED"
         else:
             status = "FAILED"
-        await self._instances.update(
+        written = await self._instances.update(
             instance_id,
             status=status,
             current_step=None,
@@ -804,8 +1022,14 @@ class InstanceService:
             final_status=final_status,
             failure_code=state.get("failureCode"),
             closed=True,
+            if_open=True,
         )
-        if outcome == "FAILED":
+        if not written:
+            # A cancel or a failure closed this run while the graph was still
+            # in flight. Keep the step history just recorded, but do not
+            # overwrite the decision or emit a second terminal event.
+            return await self.detail(instance_id)
+        if outcome == "FAILED" and not failure_logged:
             await self._log(
                 user=user,
                 action=AuditAction.EXECUTION_FAILED,
