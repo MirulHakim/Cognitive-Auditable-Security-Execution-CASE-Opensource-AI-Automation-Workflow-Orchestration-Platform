@@ -266,6 +266,34 @@ class TestRecordContents:
         assert record.objective.request_ref is None and record.objective.source.value == "TELEGRAM"
         assert record.result.document_hash is None
 
+    async def test_std_hash_comes_from_job_received_when_standardization_is_outside_the_run(self, service):
+        # An ingress run: MESSAGE_STANDARDIZED was logged before the run existed, so the
+        # run's own JOB_RECEIVED carries the standardized message's hash.
+        req = Request(service, "job-ingress")
+        await req.log("JOB_RECEIVED", {"channel": "TELEGRAM", "request_ref": h("update-1"),
+                                       "std_message_output_hash": h("std-ingress")}, source="TELEGRAM")
+        await req.closed("FAILED")
+        record = await seal(service, "job-ingress")
+        assert record.objective.std_message_output_hash == h("std-ingress")
+        assert record.objective.request_ref == h("update-1")
+
+    async def test_message_standardized_in_the_lineage_wins_over_the_copy(self, service):
+        req = Request(service, "job-both-hashes")
+        await req.log("JOB_RECEIVED", {"request_ref": "msg-1", "std_message_output_hash": h("copy")},
+                      source="GMAIL")
+        await req.standardized()  # output_hash = h("std-job-both-hashes")
+        await req.closed("FAILED")
+        record = await seal(service, "job-both-hashes")
+        assert record.objective.std_message_output_hash == h("std-job-both-hashes")
+
+    async def test_a_malformed_std_hash_copy_is_treated_as_missing(self, service):
+        req = Request(service, "job-bad-copy")
+        await req.log("JOB_RECEIVED", {"request_ref": "msg-2", "std_message_output_hash": "not-a-hash"},
+                      source="TELEGRAM")
+        await req.closed("FAILED")
+        record = await seal(service, "job-bad-copy")
+        assert record.objective.std_message_output_hash is None
+
     async def test_no_content_only_ids_labels_and_hashes(self, service):
         await scenario_d(service)
         record = await seal(service, "job-d")

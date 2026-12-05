@@ -1053,8 +1053,12 @@ async def test_dispatcher_passes_the_request_ref_to_the_run():
         audit=AuditService(repo),
     )
     await dispatcher.handle(channel="TELEGRAM", raw=_telegram_update(555), operator=_operator())
-    received = next(e for e in await repo.list_events(UUID(WS)) if e.action == "JOB_RECEIVED")
+    events = await repo.list_events(UUID(WS))
+    received = next(e for e in events if e.action == "JOB_RECEIVED")
+    standardized = next(e for e in events if e.action == "MESSAGE_STANDARDIZED")
     assert starter.calls[0]["request_ref"] == received.details["request_ref"]
+    # The copy the run will record is exactly the hash Standardization logged.
+    assert starter.calls[0]["std_message_output_hash"] == standardized.details["output_hash"]
 
 
 class _FakeDb:
@@ -1128,10 +1132,11 @@ async def test_ingress_run_logs_its_own_job_received_and_fills_the_objective():
     audit = AuditService(repo)
     service = _start_service(audit)
     ref = sha256_hex("update-100")
+    std_hash = sha256_hex("standardized-message")
 
     await service.start(
         template_id="tpl-1", case_input={"subject": "x"}, user=_start_user(),
-        source="TELEGRAM", request_ref=ref,
+        source="TELEGRAM", request_ref=ref, std_message_output_hash=std_hash,
     )
 
     workspace = UUID(str(service.settings.workspace_id))
@@ -1140,7 +1145,9 @@ async def test_ingress_run_logs_its_own_job_received_and_fills_the_objective():
     received = [e for e in run_events if e.action == "JOB_RECEIVED"]
     assert len(received) == 1
     assert received[0].source.value == "TELEGRAM"
-    assert received[0].details == {"channel": "TELEGRAM", "request_ref": ref}
+    assert received[0].details == {
+        "channel": "TELEGRAM", "request_ref": ref, "std_message_output_hash": std_hash,
+    }
     # Logged before the template choice, so it is the first event of the run.
     assert run_events[0].action == "JOB_RECEIVED"
 
@@ -1148,6 +1155,7 @@ async def test_ingress_run_logs_its_own_job_received_and_fills_the_objective():
     assert record is not None
     assert record.objective.source.value == "TELEGRAM"
     assert record.objective.request_ref == ref
+    assert record.objective.std_message_output_hash == std_hash
 
 
 async def test_web_run_does_not_log_job_received():
