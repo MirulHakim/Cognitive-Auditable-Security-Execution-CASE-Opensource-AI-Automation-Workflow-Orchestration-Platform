@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import TYPE_CHECKING, Any
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID, uuid4
 
 from ..audit.catalogue import AuditAction
@@ -22,8 +23,10 @@ from ..audit.port import AuditLogger, NullAuditLogger, ProvenanceSealer
 from ..security.models import CurrentUser
 from ..standardization.schemas import StandardMessage
 from ..workflow.config import get_workflow_settings
+from ..workflow.errors import conflict, not_found
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids an import cycle
+    from ..storage.database import Database
     from ..workflow.instance_service import InstanceService
     from ..workflow.template_service import TemplateService
 
@@ -180,36 +183,119 @@ def _reason_code(value: str | None) -> str:
     return code
 
 
-async def reject_request(
-    *,
-    user: CurrentUser,
-    execution_id: str,
-    audit: AuditLogger | None = None,
-    sealer: ProvenanceSealer | None = None,
-    source: str = "WEB_APP",
-    reason_code: str = "NO_TEMPLATE",
-) -> dict[str, Any]:
-    """Close a request that classification could not route (audit scenario B).
+# The actions a request may already carry and still be rejected: it was received
+# (and perhaps classified) but no run ever started. A request that carries
+# anything else owns an execution, and closing it here would put a second
+# terminal event in its lineage, which Audit refuses to seal.
+PRE_EXECUTION_ACTIONS = frozenset(
+    {
+        "JOB_RECEIVED",
+        "MESSAGE_STANDARDIZED",
+        "STANDARDIZATION_FAILED",
+        "DATA_STANDARDIZED",
+        "AI_TEMPLATE_NO_MATCH",
+    }
+)
 
-    The request keeps the `execution_id` it was received under, so its lineage
-    is `... AI_TEMPLATE_NO_MATCH -> REQUEST_UNSUPPORTED -> EXECUTION_CLOSED
-    (UNSUPPORTED)` and no workflow instance is created. Sealing is attempted
-    once, straight after closing; a sealing failure is reported, not raised,
-    because the decision itself is already recorded.
+# The key Audit takes around every audit write in a workspace
+# (src/audit/repository.py::PostgresAuditRepository.append). Holding the same
+# key makes "was this request rejected already?" and the refusal one step, on
+# PostgreSQL rather than in a Python flag, so no migration is needed.
+WORKSPACE_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended(%s::text, 0))"
 
-    Only call this for a request that never started (no TEMPLATE_INSTANTIATED);
-    starting a run and rejecting it would put two EXECUTION_CLOSED events in
-    the same lineage, which Audit refuses to seal.
+
+class ExecutionLedger(Protocol):
+    """The read-only Audit surface a durable rejection needs.
+
+    Both methods belong to `AuditRepository` (src/audit/repository.py), which
+    AuditService exposes as `repository`. Workflow only reads through them;
+    Audit stays the owner of every write and of the connection pool.
     """
-    try:
-        run_id = str(UUID(str(execution_id)))
-    except (TypeError, ValueError):
-        raise ValueError("execution_id must be a UUID") from None
 
-    auditor = audit or NullAuditLogger()
-    workspace_id = str(get_workflow_settings().workspace_id)
-    code = _reason_code(reason_code)
+    async def list_execution_events(
+        self, workspace_id: UUID, execution_id: str
+    ) -> Sequence[Any]: ...
 
+    async def get_provenance(self, workspace_id: UUID, execution_id: str) -> Any | None: ...
+
+
+def _action(event: Any) -> str:
+    return str(getattr(event, "action", "") or "")
+
+
+def _details(event: Any) -> dict[str, Any]:
+    details = getattr(event, "details", None)
+    return dict(details) if isinstance(details, Mapping) else {}
+
+
+async def _settled(
+    ledger: ExecutionLedger, workspace_id: UUID, run_id: str
+) -> dict[str, Any] | None:
+    """Read this request's lineage; None means "the refusal is not recorded yet".
+
+    404 for an id this workspace never received (no events at all), 409 for a
+    request that is closed for another reason, already marked unsupported, or
+    already owns a run. A repeated rejection answers exactly what the first one
+    answered, without writing an event or sealing anything.
+    """
+    events = list(await ledger.list_execution_events(workspace_id, run_id))
+    if not events:
+        raise not_found(
+            f"Request {run_id} was not received by this workspace.",
+            {"executionId": run_id},
+        )
+    actions = [_action(event) for event in events]
+    if "EXECUTION_CLOSED" in actions:
+        closed = next(
+            event for event in reversed(events) if _action(event) == "EXECUTION_CLOSED"
+        )
+        final_status = str(_details(closed).get("final_status") or "")
+        if final_status != "UNSUPPORTED":
+            # Never reinterpret a decision that went another way.
+            raise conflict(
+                f"This request is already closed as {final_status or 'UNKNOWN'}.",
+                {"executionId": run_id, "finalStatus": final_status},
+            )
+        rejected = next(
+            (event for event in events if _action(event) == "REQUEST_UNSUPPORTED"), None
+        )
+        provenance = await ledger.get_provenance(workspace_id, run_id)
+        return {
+            "status": "UNSUPPORTED",
+            "executionId": run_id,
+            "reason": str(_details(rejected).get("reason_code") or "NO_TEMPLATE"),
+            "sealed": provenance is not None,
+        }
+    if "REQUEST_UNSUPPORTED" in actions:
+        # The close never survived: a second marker would fork the lineage.
+        raise conflict(
+            "This request is already marked unsupported but was not closed.",
+            {"executionId": run_id},
+        )
+    unexpected = [action for action in actions if action not in PRE_EXECUTION_ACTIONS]
+    if unexpected:
+        raise conflict(
+            "This request already started a run; rejecting it would close it twice.",
+            {"executionId": run_id, "actions": unexpected[:5]},
+        )
+    return None
+
+
+async def _record_rejection(
+    *,
+    auditor: AuditLogger,
+    user: CurrentUser,
+    workspace_id: str,
+    run_id: str,
+    code: str,
+    source: str,
+    session: Any = None,
+) -> None:
+    """Write the one terminal pair (REQUEST_UNSUPPORTED, EXECUTION_CLOSED).
+
+    With a `session` both rows join the caller's transaction, so they are
+    committed together or not at all.
+    """
     await auditor.log_event(
         workspace_id=workspace_id,
         actor=user.user_id,
@@ -220,6 +306,7 @@ async def reject_request(
         outcome="SUCCESS",
         details={"reason_code": code},
         execution_id=run_id,
+        session=session,
     )
     await auditor.log_event(
         workspace_id=workspace_id,
@@ -231,8 +318,14 @@ async def reject_request(
         outcome="SUCCESS",
         details={"final_status": "UNSUPPORTED"},
         execution_id=run_id,
+        session=session,
     )
 
+
+async def _seal_rejection(
+    sealer: ProvenanceSealer | None, workspace_id: str, run_id: str
+) -> bool:
+    """Seal the closed request once; a sealing failure is reported, not raised."""
     sealed = False
     if sealer is not None:
         try:
@@ -240,7 +333,108 @@ async def reject_request(
             sealed = True
         except Exception:
             logger.warning("provenance seal failed execution=%s", run_id)
-    return {"status": "UNSUPPORTED", "executionId": run_id, "reason": code, "sealed": sealed}
+    return sealed
+
+
+async def reject_request(
+    *,
+    user: CurrentUser,
+    execution_id: str,
+    audit: AuditLogger | None = None,
+    sealer: ProvenanceSealer | None = None,
+    source: str = "WEB_APP",
+    reason_code: str = "NO_TEMPLATE",
+    ledger: ExecutionLedger | None = None,
+    db: Database | None = None,
+) -> dict[str, Any]:
+    """Close a request that classification could not route (audit scenario B).
+
+    The request keeps the `execution_id` it was received under, so its lineage
+    is `... AI_TEMPLATE_NO_MATCH -> REQUEST_UNSUPPORTED -> EXECUTION_CLOSED
+    (UNSUPPORTED)` and no workflow instance is created.
+
+    `ledger` is the request's own audit lineage (Audit's read-only surface) and
+    `db` the shared PostgreSQL pool. Together they make the decision exactly
+    once: an id this workspace never received is 404, a request closed for
+    another reason is 409, and a repeated rejection returns the first answer
+    without a second pair of terminal events. With `db` the check and the pair
+    share one transaction under Audit's own per-workspace lock, so two
+    concurrent rejections cannot both record them. A repeated rejection only
+    seals when the first call's seal left no record (sealing is idempotent), so
+    the answer does not depend on which of two concurrent callers sealed it.
+
+    Without a ledger (in-memory doubles) there is no lineage to read, so the
+    unguarded path is used; the HTTP route always passes the ledger.
+    """
+    try:
+        run_id = str(UUID(str(execution_id)))
+    except (TypeError, ValueError):
+        raise ValueError("execution_id must be a UUID") from None
+
+    auditor = audit or NullAuditLogger()
+    workspace_id = str(get_workflow_settings().workspace_id)
+    code = _reason_code(reason_code)
+
+    if ledger is None:
+        await _record_rejection(
+            auditor=auditor,
+            user=user,
+            workspace_id=workspace_id,
+            run_id=run_id,
+            code=code,
+            source=source,
+        )
+        return {
+            "status": "UNSUPPORTED",
+            "executionId": run_id,
+            "reason": code,
+            "sealed": await _seal_rejection(sealer, workspace_id, run_id),
+        }
+
+    # A closed request never reopens, so this unlocked read may settle the call
+    # (a repeat) without taking the lock at all.
+    settled = await _settled(ledger, UUID(workspace_id), run_id)
+    if settled is None:
+        if db is None:
+            await _record_rejection(
+                auditor=auditor,
+                user=user,
+                workspace_id=workspace_id,
+                run_id=run_id,
+                code=code,
+                source=source,
+            )
+        else:
+            async with db.transaction() as tx:
+                # The same key Audit's append takes: no other audit write in
+                # this workspace can commit between our check and our pair.
+                await tx.execute(WORKSPACE_LOCK, (workspace_id,))
+                settled = await _settled(ledger, UUID(workspace_id), run_id)
+                if settled is None:
+                    await _record_rejection(
+                        auditor=auditor,
+                        user=user,
+                        workspace_id=workspace_id,
+                        run_id=run_id,
+                        code=code,
+                        source=source,
+                        session=tx,
+                    )
+
+    if settled is not None:
+        # A repeat writes no event. It only completes a provenance record the
+        # first call could not write (sealing is idempotent), and it does so
+        # after the lock is released: sealing takes Audit's own transaction.
+        if not settled["sealed"]:
+            settled["sealed"] = await _seal_rejection(sealer, workspace_id, run_id)
+        return settled
+
+    return {
+        "status": "UNSUPPORTED",
+        "executionId": run_id,
+        "reason": code,
+        "sealed": await _seal_rejection(sealer, workspace_id, run_id),
+    }
 
 
 __all__ = [
@@ -250,4 +444,6 @@ __all__ = [
     "audit_source",
     "request_text",
     "case_input",
+    "ExecutionLedger",
+    "PRE_EXECUTION_ACTIONS",
 ]

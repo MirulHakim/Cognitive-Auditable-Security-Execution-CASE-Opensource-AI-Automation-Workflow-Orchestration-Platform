@@ -25,6 +25,7 @@ from src.security.models import CurrentUser, Role
 from src.standardization.schemas import MessageSource
 from src.standardization.utils import sha256_hex
 from src.workflow.config import get_workflow_settings
+from src.workflow.errors import WorkflowError
 from src.audit.catalogue import AuditAction
 from src.workflow.instance_service import InstanceService, template_executable
 from src.workflow.steps import ai_content_details
@@ -617,3 +618,165 @@ async def test_reject_request_is_closed_even_when_sealing_fails():
 async def test_reject_request_refuses_a_non_uuid_execution_id():
     with pytest.raises(ValueError):
         await reject_request(user=_user(), execution_id="not-a-uuid", audit=AuditService(InMemoryAuditRepository()))
+
+
+# ---------------------------------------------------------------------------
+# Rejection happens once, and only for a request that never started
+# ---------------------------------------------------------------------------
+
+
+async def _received(
+    audit: AuditService,
+    run_id: str,
+    action: str = AuditAction.JOB_RECEIVED.value,
+    details: dict | None = None,
+) -> None:
+    """Ingress logs JOB_RECEIVED before any request can be rejected."""
+    await audit.log_event(
+        workspace_id=str(WS),
+        actor="u-ingress",
+        role="OPERATOR",
+        action=action,
+        target=f"execution:{run_id}",
+        source="GMAIL",
+        outcome="SUCCESS",
+        details=details or {},
+        execution_id=run_id,
+    )
+
+
+async def _reject(audit: AuditService, repository: InMemoryAuditRepository, run_id: str, **kwargs):
+    return await reject_request(
+        user=_user(),
+        execution_id=run_id,
+        audit=audit,
+        sealer=kwargs.pop("sealer", audit),
+        ledger=repository,
+        **kwargs,
+    )
+
+
+@pytest.mark.anyio
+async def test_reject_request_is_404_for_an_id_this_workspace_never_received():
+    repository = InMemoryAuditRepository()
+    audit = AuditService(repository)
+
+    with pytest.raises(WorkflowError) as refused:
+        await _reject(audit, repository, str(uuid4()))
+
+    assert refused.value.status_code == 404
+    assert refused.value.code == "NOT_FOUND"
+    # Nothing was recorded and nothing was sealed.
+    assert [event.action for event in await repository.list_events(WS)] == []
+
+
+@pytest.mark.anyio
+async def test_rejecting_the_same_request_twice_writes_one_terminal_pair():
+    repository = InMemoryAuditRepository()
+    audit = AuditService(repository)
+    run_id = str(uuid4())
+    await _received(audit, run_id)
+
+    first = await _reject(audit, repository, run_id)
+    second = await _reject(audit, repository, run_id)
+
+    assert first["status"] == "UNSUPPORTED"
+    assert first["sealed"] is True
+    # The repeat answers exactly what the first call answered.
+    assert second == first
+    assert [event.action for event in await repository.list_events(WS)] == [
+        "JOB_RECEIVED",
+        "REQUEST_UNSUPPORTED",
+        "EXECUTION_CLOSED",
+        "PROVENANCE_RECORDED",
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_request_closed_for_another_reason_is_not_reinterpreted():
+    repository = InMemoryAuditRepository()
+    audit = AuditService(repository)
+    run_id = str(uuid4())
+    await _received(audit, run_id)
+    await _received(audit, run_id, "EXECUTION_CLOSED", {"final_status": "FAILED"})
+
+    with pytest.raises(WorkflowError) as refused:
+        await _reject(audit, repository, run_id)
+
+    assert refused.value.status_code == 409
+    assert refused.value.details["finalStatus"] == "FAILED"
+    # The execution keeps its own decision: no new close, no seal.
+    assert [event.action for event in await repository.list_events(WS)] == [
+        "JOB_RECEIVED",
+        "EXECUTION_CLOSED",
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_request_that_already_started_a_run_is_not_rejected():
+    repository = InMemoryAuditRepository()
+    audit = AuditService(repository)
+    run_id = str(uuid4())
+    await _received(audit, run_id)
+    await _received(
+        audit,
+        run_id,
+        "TEMPLATE_INSTANTIATED",
+        {
+            "template_id": "t-1",
+            "template_version": 1,
+            "working_copy_id": run_id,
+            "revision": 0,
+            "content_hash": HASH,
+        },
+    )
+
+    with pytest.raises(WorkflowError) as refused:
+        await _reject(audit, repository, run_id)
+
+    assert refused.value.status_code == 409
+    # A run exists, so closing it here would add a second terminal event.
+    assert refused.value.details["actions"] == ["TEMPLATE_INSTANTIATED"]
+    assert [event.action for event in await repository.list_events(WS)] == [
+        "JOB_RECEIVED",
+        "TEMPLATE_INSTANTIATED",
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_repeated_rejection_completes_a_missing_seal_without_new_events():
+    repository = InMemoryAuditRepository()
+    audit = AuditService(repository)
+    run_id = str(uuid4())
+    await _received(audit, run_id)
+
+    class _BrokenSealer:
+        calls = 0
+
+        async def seal_provenance(self, workspace_id: str, execution_id: str) -> None:
+            _BrokenSealer.calls += 1
+            raise RuntimeError("chain unavailable")
+
+    first = await _reject(audit, repository, run_id, sealer=_BrokenSealer())
+
+    assert first["sealed"] is False
+    assert _BrokenSealer.calls == 1
+    assert [event.action for event in await repository.list_events(WS)] == [
+        "JOB_RECEIVED",
+        "REQUEST_UNSUPPORTED",
+        "EXECUTION_CLOSED",
+    ]
+
+    # The repeat writes no event: it only writes the record the first call could
+    # not, so a request closed by a failed seal is still sealed exactly once.
+    second = await _reject(audit, repository, run_id)
+
+    assert second["status"] == "UNSUPPORTED"
+    assert second["executionId"] == first["executionId"]
+    assert second["sealed"] is True
+    assert [event.action for event in await repository.list_events(WS)] == [
+        "JOB_RECEIVED",
+        "REQUEST_UNSUPPORTED",
+        "EXECUTION_CLOSED",
+        "PROVENANCE_RECORDED",
+    ]

@@ -66,6 +66,13 @@ async def reject_unsupported_request(
 
     `execution_id` is the one returned by a NO_MATCH classification. Sealing uses
     the application's own AuditService, which is the only object allowed to seal.
+    An id this workspace never received is 404, a request that is already closed
+    for another reason (or that already started a run) is 409, and rejecting the
+    same request again returns the first answer without a second terminal event.
+
+    `audit.repository` is Audit's read-only surface for this request's lineage,
+    and `app.state.database` is the shared pool: together they let the decision
+    and its refusal share one transaction and Audit's per-workspace lock.
     """
     audit = getattr(request.app.state, "audit_service", None)
     result = await reject_request(
