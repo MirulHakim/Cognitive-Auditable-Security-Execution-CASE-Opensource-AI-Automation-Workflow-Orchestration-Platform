@@ -176,6 +176,9 @@ async def request_specific_draft(
         "source": "WEB_APP",
         "request_facts": json.dumps(facts, ensure_ascii=False)[:2000],
     }
+    # Each grounded fact is also a run input field, so a drafted validation
+    # step that checks e.g. `location` can actually execute (Phase 5 A).
+    case_input.update(facts)
     case_input.update(body.input or {})
     started = await start_draft(
         instances=context.instance_service,

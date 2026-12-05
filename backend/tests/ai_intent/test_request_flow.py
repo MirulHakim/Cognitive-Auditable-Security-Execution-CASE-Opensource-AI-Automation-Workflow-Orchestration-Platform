@@ -300,6 +300,9 @@ async def test_start_request_runs_a_request_draft_once_after_no_match():
     assert instances.calls[0]["template_id"] == "draft-1"
     assert instances.calls[0]["run_once"] is True
     assert instances.calls[0]["ai_template_id"] is None
+    # Nothing is invented when the caller has no ingress request reference.
+    assert instances.calls[0]["request_ref"] is None
+    assert instances.calls[0]["std_message_output_hash"] is None
 
 
 # ---------------------------------------------------------------------------
