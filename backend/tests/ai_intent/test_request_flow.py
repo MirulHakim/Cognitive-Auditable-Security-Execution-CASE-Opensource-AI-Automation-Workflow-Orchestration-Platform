@@ -350,6 +350,34 @@ def test_ai_content_audit_uses_hash_and_counts_not_the_text():
     assert ai_content_details({"stepId": "s2", "stepType": "review", "status": "COMPLETED"}) is None
 
 
+def test_a_document_step_records_the_hash_of_the_ai_payload():
+    # A templated or custom document has no `bodyHash`, so the AI payload it was
+    # compiled from is measured instead: otherwise a report the model wrote
+    # would record no AI_CONTENT_GENERATED at all.
+    event = {
+        "stepId": "doc-1",
+        "stepType": "document",
+        "status": "COMPLETED",
+        "result": {
+            "usedAi": True,
+            "model": "qwen3.5:9b",
+            "payloadHash": HASH,
+            "payloadChars": 42,
+        },
+    }
+    details = ai_content_details(event)
+    assert details is not None
+    assert details["output_hash"] == HASH
+    assert details["output_chars"] == 42
+    assert details["model"] == "qwen3.5:9b"
+    assert "text" not in details
+    assert "payload" not in details
+
+    malformed = dict(event, result={"usedAi": True, "payloadHash": "short", "payloadChars": 42})
+    assert ai_content_details(malformed) is None
+    assert ai_content_details(dict(event, result={"usedAi": True})) is None
+
+
 @pytest.mark.anyio
 async def test_ai_content_event_is_attributed_to_the_model():
     repository = InMemoryAuditRepository()

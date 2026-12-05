@@ -21,6 +21,7 @@ import anyio
 from ..ai_intent.llm import LlmClient, LlmUnavailable
 from ..audit.port import AuditLogger, NullAuditLogger
 from ..security.models import CurrentUser, Role
+from ..standardization.utils import sha256_hex
 from .config import get_workflow_settings
 from .document_engine import (
     EXTENSION_BY_FORMAT,
@@ -49,6 +50,17 @@ MIME_BY_EXTENSION = {
     "pdf": MIME_BY_FORMAT["PDF"],
     "json": MIME_BY_FORMAT["JSON"],
 }
+
+
+def _payload_digest(payload: dict[str, Any]) -> tuple[str, int]:
+    """Hash and length of the AI's structured answer, never its values.
+
+    A document step that used AI must record `AI_CONTENT_GENERATED`, and the
+    audit contract takes a hash and a character count. Measuring the answer
+    here keeps the generated data itself out of the run result and audit row.
+    """
+    text = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+    return sha256_hex(text), len(text)
 
 
 def _json(value: Any, default: Any) -> Any:
@@ -413,6 +425,9 @@ class DocumentService:
             workflow_instance_id=str(state.get("instanceId") or "") or None,
         )
         document.update({"usedAi": used_ai, "model": model, "templateId": template_id})
+        if used_ai:
+            # The run records AI_CONTENT_GENERATED from this hash and length.
+            document["payloadHash"], document["payloadChars"] = _payload_digest(payload)
         return document
 
     async def generate_custom_for_workflow(
@@ -488,7 +503,7 @@ class DocumentService:
             remove_stored_file(storage_path)
             raise
         path = resolve_stored_path(storage_path)
-        return {
+        document = {
             **record,
             "documentId": record["id"],
             "file": str(path),
@@ -502,6 +517,10 @@ class DocumentService:
             "model": model,
             "templateId": None,
         }
+        if used_ai:
+            # The run records AI_CONTENT_GENERATED from this hash and length.
+            document["payloadHash"], document["payloadChars"] = _payload_digest(payload)
+        return document
 
 
 def _format_for_filename(filename: str) -> str:

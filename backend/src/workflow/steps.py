@@ -440,10 +440,12 @@ def ai_content_details(event: dict[str, Any]) -> dict[str, Any] | None:
     """Audit details for AI-written text: hashes and counts, never the text.
 
     `llm_agent`/`agent_react` expose their answer as `text`; a `document` step
-    exposes only `bodyHash`/`bodyChars`, so its generated body never travels
-    through the audit path. Returns None when this event did not produce AI text
-    (the degraded path sets `usedAi` false), so the caller logs nothing instead
-    of an empty event.
+    exposes only a hash and a length - `bodyHash`/`bodyChars` for the legacy
+    body, `payloadHash`/`payloadChars` for the data a templated or custom
+    document was compiled from - so its content never travels through the audit
+    path. Returns None when this event did not produce AI content (the degraded
+    path sets `usedAi` false), so the caller logs nothing instead of an empty
+    event.
     """
     step_type = event.get("stepType")
     if step_type not in AI_CONTENT_STEP_TYPES or event.get("status") != "COMPLETED":
@@ -452,8 +454,10 @@ def ai_content_details(event: dict[str, Any]) -> dict[str, Any] | None:
     if not payload.get("usedAi"):
         return None
     if step_type == "document":
-        output_hash = payload.get("bodyHash")
+        output_hash = payload.get("bodyHash") or payload.get("payloadHash")
         output_chars = payload.get("bodyChars")
+        if output_chars is None:
+            output_chars = payload.get("payloadChars")
         if (
             not isinstance(output_hash, str)
             or len(output_hash) != 64

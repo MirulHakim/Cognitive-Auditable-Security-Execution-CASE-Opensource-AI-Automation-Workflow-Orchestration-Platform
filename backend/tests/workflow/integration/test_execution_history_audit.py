@@ -50,7 +50,12 @@ HASH = re.compile(r"^[a-f0-9]{64}$")
 DECIMAL = re.compile(r"^\d+(\.\d+)?$")
 TARGET = re.compile(r"^[a-z_]+:[A-Za-z0-9_/:.\-]+$")
 STUB_TEXT = "stub text"
-DRAFT_PROMPT = "Design a workflow for a blocked drain report"
+# The draft names its destination: Phase 5 refuses a recipient the request
+# never states, so the request itself carries the address here.
+DRAFT_PROMPT = (
+    "Design a workflow for a blocked drain report and email the report to "
+    "a@example.com"
+)
 REQUEST_BODY = "A blocked drain outside the house floods the whole road"
 
 
