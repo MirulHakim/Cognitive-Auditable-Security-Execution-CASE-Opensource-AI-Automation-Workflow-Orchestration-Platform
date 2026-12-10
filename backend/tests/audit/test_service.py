@@ -243,6 +243,26 @@ VALID = {
                                "head_hash": HASH_A, "broken_at_seq": 4},
     "PROVENANCE_RECORDED": {"provenance_id": "prov-1", "event_count": 12, "lineage_hash": HASH_A,
                             "record_hash": HASH_B},
+    # Shapes copied from the callers in security/whitelist.py, ingress/dispatcher.py,
+    # workflow/routes.py and workflow/document_routes.py.
+    "WHITELIST_ADDED": {"scope": "WORKSPACE", "channel": "GMAIL", "match_type": "DOMAIN", "identifier_hash": HASH_A},
+    "WHITELIST_REMOVED": {"scope": "PERSONAL", "channel": "TELEGRAM", "match_type": "EXACT",
+                          "identifier_hash": HASH_A},
+    "INGRESS_REJECTED_NOT_WHITELISTED": {"channel": "GMAIL", "reason_code": "BLOCKED_NOT_WHITELISTED",
+                                         "identifier_hash": HASH_A, "matched_scope": None,
+                                         "request_ref": HASH_B},
+    "WORKFLOW_TRIGGER_SCOPE_SKIPPED": {"channel": "TELEGRAM", "identifier_hash": HASH_A,
+                                       "reason_code": "SENDER_NOT_IN_TRIGGER_SCOPE", "request_ref": HASH_B},
+    "WORKFLOW_TRIGGER_NO_MATCH": {"channel": "GMAIL", "identifier_hash": HASH_A,
+                                  "reason_code": "NO_MATCHING_TRIGGER", "request_ref": HASH_B},
+    "ATTACHMENT_UPLOADED": {"attachment_id": "att-1", "mime_type": "application/pdf", "size_bytes": 2048},
+    "DOCUMENT_TEMPLATE_DELETED": {"template_id": "doc-tpl-1", "scope": "PERSONAL", "format": "docx",
+                                  "size_bytes": 4096},
+    "DOCUMENT_TEMPLATE_UPLOADED": {"template_id": "doc-tpl-1", "scope": "WORKSPACE", "format": "docx",
+                                   "size_bytes": 4096, "placeholder_count": 3},
+    "DOCUMENT_DOWNLOADED": {"document_id": "gen-1", "template_id": None, "scope": "PERSONAL", "format": "pdf",
+                            "size_bytes": 1024},
+    "DOCUMENT_GENERATION_FAILED": {"template_id": "doc-tpl-1", "error_code": "DOCUMENT_TEMPLATE_NOT_FOUND"},
 }
 
 
@@ -289,6 +309,13 @@ class TestRequiredDetails:
         ("TEMPLATE_UPDATED", dict(VALID["TEMPLATE_UPDATED"], changed_fields=["ali@example.com"])),  # names only
         ("TEMPLATE_CREATED", dict(VALID["TEMPLATE_CREATED"], based_on_version=-1)),
         ("EXECUTION_CANCELLED", {"reason_code": "user changed their mind"}),
+        ("WHITELIST_ADDED", dict(VALID["WHITELIST_ADDED"], identifier_hash="ali@example.com")),  # hash, not raw
+        ("WHITELIST_ADDED", dict(VALID["WHITELIST_ADDED"], scope="GLOBAL")),
+        ("WHITELIST_REMOVED", dict(VALID["WHITELIST_REMOVED"], channel="SLACK")),
+        ("INGRESS_REJECTED_NOT_WHITELISTED", dict(VALID["INGRESS_REJECTED_NOT_WHITELISTED"],
+                                                  identifier_hash="12345678")),  # raw chat id
+        ("WORKFLOW_TRIGGER_NO_MATCH", dict(VALID["WORKFLOW_TRIGGER_NO_MATCH"], request_ref="update-42")),
+        ("ATTACHMENT_UPLOADED", dict(VALID["ATTACHMENT_UPLOADED"], size_bytes="2048")),
     ])
     async def test_strict_types(self, service, action, details):
         await _rejected(service, "INVALID_REQUIRED_DETAILS", action=action, details=details)
@@ -304,6 +331,32 @@ class TestRequiredDetails:
     async def test_ai_template_id_key_must_be_present_even_if_null(self, service):
         details = {k: v for k, v in VALID["TEMPLATE_MANUALLY_SELECTED"].items() if k != "ai_template_id"}
         await _rejected(service, "INVALID_REQUIRED_DETAILS", action="TEMPLATE_MANUALLY_SELECTED", details=details)
+
+    async def test_ingress_rejection_accepts_null_or_missing_matched_scope(self, service):
+        # IngressGate always sends matched_scope=None on a block; it must never be rejected.
+        details = dict(VALID["INGRESS_REJECTED_NOT_WHITELISTED"], matched_scope=None)
+        await service.append_event(**event_kwargs(action="INGRESS_REJECTED_NOT_WHITELISTED", details=details))
+        details.pop("matched_scope")
+        await service.append_event(**event_kwargs(action="INGRESS_REJECTED_NOT_WHITELISTED", details=details))
+
+    async def test_ingress_rejection_accepts_an_invalid_channel(self, service):
+        # BLOCKED_INVALID_CHANNEL: the gate records whatever channel arrived, even an empty one.
+        details = dict(VALID["INGRESS_REJECTED_NOT_WHITELISTED"], channel="", reason_code="BLOCKED_INVALID_CHANNEL")
+        await service.append_event(**event_kwargs(action="INGRESS_REJECTED_NOT_WHITELISTED", details=details))
+
+    @pytest.mark.parametrize("action", [
+        "ROOT_ADMIN_INITIALIZED", "AUTHENTICATION_SUCCESS", "AUTHENTICATION_LOGOUT", "OPERATOR_INVITED",
+        "OPERATOR_INVITATION_WITHDRAWN", "INVITATION_ACCEPTED", "OPERATOR_REVOKED", "OPERATOR_ROLE_CHANGED",
+        "OPERATOR_PROFILE_UPDATED",
+    ])
+    async def test_security_actions_take_free_form_details(self, service, action):
+        await service.append_event(**event_kwargs(action=action, details={"reason_code": "EXAMPLE"}))
+
+    async def test_failed_template_upload_is_accepted(self, service):
+        # The failure path of document_routes.upload_template has no template_id / format yet.
+        details = {"scope": "PERSONAL", "size_bytes": 10, "error_code": "DOCUMENT_UNSUPPORTED_FORMAT"}
+        await service.append_event(**event_kwargs(action="DOCUMENT_TEMPLATE_UPLOADED", details=details,
+                                                  outcome="FAILURE"))
 
     async def test_error_message_does_not_echo_values(self, service):
         error = await _rejected(service, "INVALID_REQUIRED_DETAILS", action="TEMPLATE_REQUESTED",

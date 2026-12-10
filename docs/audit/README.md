@@ -186,11 +186,29 @@ After `EXECUTION_CLOSED`, call `await audit.seal_provenance(workspace_id, execut
 | When | Action | Required `details` | Pattern |
 |---|---|---|---|
 | Request accepted (creates the `execution_id`) | `JOB_RECEIVED` | free | B |
-| Sender not whitelisted / DKIM-SPF fails | `INGRESS_REJECTED_NOT_WHITELISTED` / `INGRESS_REJECTED_DKIM_FAIL` | free (store a `sender_hash`, never the address) | C |
-| Whitelist entry added / removed | `WHITELIST_ADDED` / `WHITELIST_REMOVED` | free (e.g. `sender_hash`) | A |
+| Sender not whitelisted | `INGRESS_REJECTED_NOT_WHITELISTED` | `channel`, `reason_code`, `identifier_hash` (never the address or chat id); optional `matched_scope` (may be `null`) | C |
+| DKIM-SPF fails | `INGRESS_REJECTED_DKIM_FAIL` | free (store a hash, never the address) | C |
+| Whitelisted message skipped by one template's sender scope | `WORKFLOW_TRIGGER_SCOPE_SKIPPED` | `channel`, `identifier_hash`, `reason_code`, `request_ref` (hashed) | C |
+| Whitelisted message, no template triggered | `WORKFLOW_TRIGGER_NO_MATCH` | `channel`, `identifier_hash`, `reason_code`, `request_ref` (hashed) | C |
+| Whitelist entry added / removed | `WHITELIST_ADDED` / `WHITELIST_REMOVED` | `scope` (`WORKSPACE` \| `PERSONAL`), `channel` (`GMAIL` \| `TELEGRAM`), `match_type` (`EXACT` \| `DOMAIN`), `identifier_hash` | A |
 | Gmail / Telegram connected or disconnected | `INTEGRATION_CONNECTED` / `INTEGRATION_DISCONNECTED` | `integration_id`, `channel` (`GMAIL` \| `TELEGRAM`), `scope_label`. **Never the token** | A |
 | Logged-in user lacks a permission | `ACCESS_FORBIDDEN` | free | C |
 | Login fails | `AUTH_FAILED` | free | C |
+| First admin created / login / logout | `ROOT_ADMIN_INITIALIZED` / `AUTHENTICATION_SUCCESS` / `AUTHENTICATION_LOGOUT` | free (no raw email; use `email_hash`) | C |
+| Operator invited / invitation withdrawn / accepted | `OPERATOR_INVITED` / `OPERATOR_INVITATION_WITHDRAWN` / `INVITATION_ACCEPTED` | free (`email_hash`, never the email) | C |
+| Operator revoked / role changed / profile updated | `OPERATOR_REVOKED` / `OPERATOR_ROLE_CHANGED` / `OPERATOR_PROFILE_UPDATED` | free (field **names** only, never values) | C |
+
+#### Attachments and document library
+
+| When | Action | Required `details` | Pattern |
+|---|---|---|---|
+| File uploaded for a Gmail/Telegram node | `ATTACHMENT_UPLOADED` | `attachment_id`, `mime_type`, `size_bytes` (never the file name) | C |
+| Document template uploaded (success or failure) | `DOCUMENT_TEMPLATE_UPLOADED` | `scope`, `size_bytes` (success adds `template_id`, `format`, `placeholder_count`; failure adds `error_code`) | C |
+| Document template deleted | `DOCUMENT_TEMPLATE_DELETED` | `template_id`, `scope`, `format` | C |
+| Template or generated document downloaded | `DOCUMENT_DOWNLOADED` | `scope`, `format`, `size_bytes` (plus `template_id` or `document_id`) | C |
+| Test generation failed | `DOCUMENT_GENERATION_FAILED` | `template_id`, `error_code` | C |
+
+Document payloads carry metadata only: never file bytes, file names or extracted values.
 
 #### Standardization (already connected)
 
