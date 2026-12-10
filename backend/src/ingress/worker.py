@@ -19,9 +19,10 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from ..audit.catalogue import AuditAction
 from ..audit.port import AuditLogger
 from ..security.services import VaultService
-from ..security.whitelist import IngressGate, WhitelistStore
+from ..security.whitelist import IngressGate, WhitelistStore, log_pending_mapping
 from ..storage.database import Database
 from .config import IngressSettings
 from .dispatcher import IngressDispatcher, TemplateProvider
@@ -34,6 +35,12 @@ logger = logging.getLogger(__name__)
 # worker thread and cannot be interrupted, but the loop stops waiting for it.
 OPERATOR_TIMEOUT_SECONDS = 60
 
+# TODO(audit-catalogue): ask the Audit owner to add
+# `INGRESS_POLL_FAILED` (SYSTEM_ACTION) with required details
+# {channel, error_code}. Until it exists this event is written to the
+# application log with the same PII-free fields.
+INGRESS_POLL_FAILED = "INGRESS_POLL_FAILED"
+
 
 @dataclass(frozen=True, slots=True)
 class IngressRuntime:
@@ -44,6 +51,9 @@ class IngressRuntime:
     templates: TemplateProvider
     cursors: CursorStore
     operators: IngressOperatorStore
+    # The shared AuditService. Optional so a unit test can build the runtime
+    # without one; the server always passes it.
+    audit: AuditLogger | None = None
 
 
 def build_ingress_runtime(
@@ -74,7 +84,72 @@ def build_ingress_runtime(
         templates=templates,
         cursors=CursorStore(database),
         operators=IngressOperatorStore(database),
+        audit=audit,
     )
+
+
+def _error_code(exc: BaseException, default: str) -> str:
+    """A stable code from an `ImapError`; never the exception text."""
+    code = getattr(exc, "code", None)
+    return code if isinstance(code, str) and code else default
+
+
+async def _audit_ingress_failure(
+    runtime: IngressRuntime,
+    *,
+    operator: dict[str, Any],
+    channel: str,
+    error_code: str,
+) -> None:
+    """Record a poll/credential failure without any mailbox content.
+
+    Only the channel, the operator id and a stable error code are written.
+    No address, subject, body or password can reach this call.
+    """
+    operator_id = str(operator.get("operator_id") or "")
+    role = str(operator.get("role") or "operator").upper()
+    details = {"channel": channel, "error_code": error_code}
+    target = f"ingress:{channel}"
+    if runtime.audit is None:
+        log_pending_mapping(
+            INGRESS_POLL_FAILED,
+            actor=operator_id,
+            role=role,
+            source=channel,
+            target=target,
+            workspace_id=runtime.workspace_id,
+            details=details,
+        )
+        return
+    try:
+        action = AuditAction(INGRESS_POLL_FAILED)
+    except ValueError:
+        # Not in the catalogue yet: keep the evidence in the structured log.
+        log_pending_mapping(
+            INGRESS_POLL_FAILED,
+            actor=operator_id,
+            role=role,
+            source=channel,
+            target=target,
+            workspace_id=runtime.workspace_id,
+            details=details,
+        )
+        return
+    try:
+        await runtime.audit.log_event(
+            workspace_id=runtime.workspace_id,
+            actor=operator_id,
+            role=role,
+            action=action.value,
+            target=target,
+            source=channel,
+            outcome="FAILURE",
+            details=details,
+            execution_id=None,
+        )
+    except Exception:
+        # Pattern C: a failed audit write never changes the control flow.
+        logger.warning("ingress audit write failed action=%s", INGRESS_POLL_FAILED)
 
 
 async def _telegram_operator(
@@ -85,6 +160,12 @@ async def _telegram_operator(
         token = await runtime.vault.decrypt_secret(operator_id, "telegram")
     except Exception:
         logger.warning("telegram ingress credential unavailable operator=%s", operator_id)
+        await _audit_ingress_failure(
+            runtime,
+            operator=operator,
+            channel="TELEGRAM",
+            error_code="CREDENTIAL_UNAVAILABLE",
+        )
         return
     if not token:
         return
@@ -94,8 +175,15 @@ async def _telegram_operator(
         updates = await fetch_telegram_updates(
             token, offset=cursor, limit=runtime.settings.batch_size
         )
-    except Exception:
+    except Exception as exc:
         logger.warning("telegram ingress poll failed operator=%s", operator_id)
+        # The cursor is untouched, so the next cycle asks for the same page.
+        await _audit_ingress_failure(
+            runtime,
+            operator=operator,
+            channel="TELEGRAM",
+            error_code=_error_code(exc, "TELEGRAM_POLL_FAILED"),
+        )
         return
 
     for update in updates:
@@ -124,6 +212,12 @@ async def _gmail_operator(
         secret = await runtime.vault.decrypt_secret(operator_id, "gmail")
     except Exception:
         logger.warning("gmail ingress credential unavailable operator=%s", operator_id)
+        await _audit_ingress_failure(
+            runtime,
+            operator=operator,
+            channel="GMAIL",
+            error_code="CREDENTIAL_UNAVAILABLE",
+        )
         return
     if not secret:
         return
@@ -134,10 +228,20 @@ async def _gmail_operator(
         # First start: adopt the mailbox as-is so old mail is never replayed.
         try:
             baseline = await gmail_latest_uid(
-                secret=secret, host=settings.imap_host, port=settings.imap_port
+                secret=secret,
+                host=settings.imap_host,
+                port=settings.imap_port,
+                timeout=float(settings.imap_timeout_seconds),
             )
-        except Exception:
+        except Exception as exc:
             logger.warning("gmail ingress baseline failed operator=%s", operator_id)
+            # No baseline means no cursor: the next cycle tries again.
+            await _audit_ingress_failure(
+                runtime,
+                operator=operator,
+                channel="GMAIL",
+                error_code=_error_code(exc, "IMAP_BASELINE_FAILED"),
+            )
             return
         if baseline:
             await runtime.cursors.set(operator_id, "GMAIL", baseline)
@@ -150,9 +254,18 @@ async def _gmail_operator(
             host=settings.imap_host,
             port=settings.imap_port,
             limit=settings.batch_size,
+            timeout=float(settings.imap_timeout_seconds),
         )
-    except Exception:
+    except Exception as exc:
         logger.warning("gmail ingress poll failed operator=%s", operator_id)
+        # The cursor only moves per handled message, so a failed poll replays
+        # the same UIDs next cycle and never skips mail.
+        await _audit_ingress_failure(
+            runtime,
+            operator=operator,
+            channel="GMAIL",
+            error_code=_error_code(exc, "IMAP_POLL_FAILED"),
+        )
         return
 
     for uid, raw in messages:
@@ -161,6 +274,9 @@ async def _gmail_operator(
                 channel="GMAIL", raw=raw, operator=operator, templates=templates
             )
         except Exception:
+            # The dispatcher audits its own rejection/standardization failures;
+            # a message that still raises is poisoned and must not wedge the
+            # mailbox, so the cursor moves past it.
             logger.warning("gmail ingress message failed operator=%s", operator_id)
         next_cursor = max(cursor, int(uid))
         if next_cursor != cursor:
@@ -246,6 +362,7 @@ async def stop_ingress_workers(tasks: list[asyncio.Task[None]]) -> None:
 
 
 __all__ = [
+    "INGRESS_POLL_FAILED",
     "IngressRuntime",
     "OPERATOR_TIMEOUT_SECONDS",
     "build_ingress_runtime",

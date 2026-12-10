@@ -65,6 +65,7 @@ ReasonCode = Literal[
     "BLOCKED_NOT_WHITELISTED",
     "BLOCKED_INVALID_SENDER",
     "BLOCKED_INVALID_CHANNEL",
+    "BLOCKED_GATE_ERROR",
 ]
 
 
@@ -658,7 +659,8 @@ class IngressGate:
 
     On a block, the gate emits INGRESS_REJECTED_NOT_WHITELISTED (Pattern C: a
     failed audit write never changes the security decision) carrying only the
-    sender's hash, then raises IngressBlocked.
+    sender's hash, then raises IngressBlocked. A failed evaluation is a block
+    too (reason BLOCKED_GATE_ERROR), so an error can never fail open.
     """
 
     def __init__(
@@ -682,13 +684,24 @@ class IngressGate:
         execution_id: str | None = None,
         request_ref: str | None = None,
     ) -> IngressDecision:
-        decision = await evaluate_ingress(
-            store=self.store,
-            workspace_id=workspace_id,
-            operator_id=operator_id,
-            channel=channel,
-            sender_identifier=sender_identifier,
-        )
+        try:
+            decision = await evaluate_ingress(
+                store=self.store,
+                workspace_id=workspace_id,
+                operator_id=operator_id,
+                channel=channel,
+                sender_identifier=sender_identifier,
+            )
+        except Exception:
+            # FAIL CLOSED: a whitelist lookup that errors or times out must never
+            # let a sender in. The sender is treated exactly like a non-match and
+            # the rejection below is audited; the cause stays in the log only
+            # (a driver error can echo a value from the query).
+            logger.warning(
+                "ingress gate evaluation failed channel=%s",
+                (channel or "")[:64],
+            )
+            decision = IngressDecision(False, None, None, "BLOCKED_GATE_ERROR")
         if decision.allowed:
             return decision
 

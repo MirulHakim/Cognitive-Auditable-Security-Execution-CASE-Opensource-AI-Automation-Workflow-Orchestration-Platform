@@ -201,7 +201,9 @@ if ($needsInstall) {
 }
 
 # --- 3. dashboard dependencies ---------------------------------------------
-if (-not (Test-Path (Join-Path $Dashboard "node_modules"))) {
+# Check the vite binary, not the folder: an empty or leftover node_modules
+# reports True and the run then fails on a missing .bin\vite.cmd.
+if (-not (Test-Path (Join-Path $Dashboard "node_modules\.bin\vite.cmd"))) {
     Say "Installing dashboard dependencies (npm ci) ..."
     Push-Location $Dashboard
     try { & npm ci } finally { Pop-Location }

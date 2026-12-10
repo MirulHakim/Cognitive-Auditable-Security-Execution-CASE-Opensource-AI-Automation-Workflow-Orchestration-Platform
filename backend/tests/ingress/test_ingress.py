@@ -756,12 +756,14 @@ async def test_telegram_cycle_persists_the_next_offset(monkeypatch):
 
 
 async def test_gmail_cycle_baselines_once_then_advances_by_uid(monkeypatch):
-    async def fake_latest(*, secret: str, host: str, port: int) -> int:
+    async def fake_latest(*, secret: str, host: str, port: int, timeout: float = 30) -> int:
         return 42
 
     calls: list[int] = []
 
-    async def fake_fetch(*, secret: str, last_uid: int, host: str, port: int, limit: int):
+    async def fake_fetch(
+        *, secret: str, last_uid: int, host: str, port: int, limit: int, timeout: float = 30
+    ):
         calls.append(last_uid)
         return [(43, _gmail_message())]
 
@@ -1534,3 +1536,139 @@ def test_build_ingress_runtime_passes_the_ai_request_flow_through():
         ),
     )
     assert runtime.dispatcher._request_flow is flow
+
+
+# ---------------------------------------------------------------------------
+# Fail-closed enforcement: no sender reaches a workflow without the gate
+# ---------------------------------------------------------------------------
+
+
+class _ExplodingWhitelistStore(FakeWhitelistStore):
+    """A whitelist lookup that always fails, like a database outage."""
+
+    async def matching_rules(self, workspace_id: str, operator_id: str, channel: str):
+        raise RuntimeError("whitelist lookup failed")
+
+
+def _gate_dispatcher(
+    store: Any,
+    *,
+    templates: list[dict[str, Any]],
+    service: AuditService,
+    starter: Starter,
+) -> IngressDispatcher:
+    async def provider(_operator: dict[str, Any]) -> list[dict[str, Any]]:
+        return templates
+
+    return IngressDispatcher(
+        workspace_id=WS,
+        gate=IngressGate(store, audit=service, workspace_id=WS),
+        templates=provider,
+        start_workflow=starter,
+        audit=service,
+    )
+
+
+async def test_an_unlisted_gmail_sender_is_blocked_before_any_workflow_starts():
+    repository = InMemoryAuditRepository()
+    service = AuditService(repository)
+    starter = Starter()
+    dispatcher = _gate_dispatcher(
+        FakeWhitelistStore(
+            [
+                _row(
+                    channel="GMAIL",
+                    match_type="EXACT",
+                    value="ops@company.com",
+                    scope="WORKSPACE",
+                )
+            ]
+        ),
+        templates=[_template(kind="trigger_email")],
+        service=service,
+        starter=starter,
+    )
+
+    outcome = await dispatcher.handle(
+        channel="GMAIL",
+        raw=_gmail_message("intruder@outside.com"),
+        operator=_operator(),
+    )
+
+    assert outcome.blocked is True
+    assert outcome.reason == "BLOCKED_NOT_WHITELISTED"
+    assert starter.calls == []
+
+    events = await repository.list_events(UUID(WS))
+    actions = [event.action for event in events]
+    assert "INGRESS_REJECTED_NOT_WHITELISTED" in actions
+    # The message was never standardized, so no trigger template could see it.
+    assert "MESSAGE_STANDARDIZED" not in actions
+    assert "WORKFLOW_TRIGGER_NO_MATCH" not in actions
+
+    rejected = next(e for e in events if e.action == "INGRESS_REJECTED_NOT_WHITELISTED")
+    assert rejected.details["channel"] == "GMAIL"
+    assert rejected.details["reason_code"] == "BLOCKED_NOT_WHITELISTED"
+    assert rejected.details["matched_scope"] is None
+    assert rejected.details["identifier_hash"] == sha256_hex("intruder@outside.com")
+    assert rejected.details["request_ref"]
+    dumped = json.dumps(rejected.details)
+    assert "intruder@outside.com" not in dumped
+    assert "Invoice approval" not in dumped
+    assert "Please approve the invoice." not in dumped
+
+
+async def test_a_whitelist_lookup_error_fails_closed_without_starting_a_workflow():
+    repository = InMemoryAuditRepository()
+    service = AuditService(repository)
+    starter = Starter()
+    dispatcher = _gate_dispatcher(
+        _ExplodingWhitelistStore(),
+        templates=[_template()],
+        service=service,
+        starter=starter,
+    )
+
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+
+    assert outcome.blocked is True
+    assert outcome.reason == "BLOCKED_GATE_ERROR"
+    assert starter.calls == []
+
+    events = await repository.list_events(UUID(WS))
+    rejected = next(e for e in events if e.action == "INGRESS_REJECTED_NOT_WHITELISTED")
+    assert rejected.details["reason_code"] == "BLOCKED_GATE_ERROR"
+    assert rejected.details["identifier_hash"] == sha256_hex("555")
+    assert rejected.details["matched_scope"] is None
+    # The lookup error text never reaches the audit trail.
+    assert "whitelist lookup failed" not in json.dumps(rejected.details)
+    assert "555" not in json.dumps(rejected.details)
+
+
+async def test_a_message_without_a_sender_fails_closed_through_the_gate():
+    repository = InMemoryAuditRepository()
+    service = AuditService(repository)
+    starter = Starter()
+    dispatcher = _gate_dispatcher(
+        FakeWhitelistStore([_row(channel="TELEGRAM", match_type="EXACT", value="555")]),
+        templates=[_template()],
+        service=service,
+        starter=starter,
+    )
+    raw = _telegram_update(555)
+    del raw["message"]["from"]
+
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=raw, operator=_operator()
+    )
+
+    assert outcome.blocked is True
+    assert outcome.reason == "BLOCKED_INVALID_SENDER"
+    assert starter.calls == []
+
+    events = await repository.list_events(UUID(WS))
+    rejected = next(e for e in events if e.action == "INGRESS_REJECTED_NOT_WHITELISTED")
+    assert rejected.details["reason_code"] == "BLOCKED_INVALID_SENDER"
+    assert rejected.details["identifier_hash"] == sha256_hex("")
