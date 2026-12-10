@@ -11,7 +11,6 @@ from __future__ import annotations
 import base64
 import io
 import json
-import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from email.message import EmailMessage
@@ -24,7 +23,6 @@ from langgraph.checkpoint.memory import MemorySaver
 from starlette.datastructures import UploadFile
 
 from src.ai_intent.request_flow import start_request
-from src.audit.port import MemoryAuditLogger
 from src.audit.repository import InMemoryAuditRepository
 from src.audit.service import AuditService
 from src.ingress.config import IngressSettings
@@ -644,7 +642,9 @@ def test_gate_two_preview_lists_generated_deliverables(tmp_path, monkeypatch):
     assert previews[0]["workflowDeliverables"] == ["report.docx"]
 
 
-async def test_attachment_upload_uses_the_catalogue_gap_fallback(tmp_path, monkeypatch, caplog):
+async def test_attachment_upload_is_recorded_in_the_audit_trail(tmp_path, monkeypatch):
+    # ATTACHMENT_UPLOADED is now in the catalogue, so the upload is persisted
+    # (and checked against its REQUIRED_DETAILS) instead of the fallback log.
     monkeypatch.setattr(attachments_module, "attachments_root", lambda: tmp_path)
     user = CurrentUser(
         user_id=OPERATOR_ID,
@@ -653,19 +653,25 @@ async def test_attachment_upload_uses_the_catalogue_gap_fallback(tmp_path, monke
         email="operator@example.com",
         display_name="Operator",
     )
-    caplog.set_level(logging.WARNING)
+    repo = InMemoryAuditRepository()
     response = await upload_attachment(
         _user=user,
-        audit=MemoryAuditLogger(),
+        audit=AuditService(repo),
         file=UploadFile(filename="report.pdf", file=io.BytesIO(b"%PDF-1.4")),
     )
     body = json.loads(response.body)
     assert response.status_code == 201
     assert body["attachment"]["mimeType"] == "application/pdf"
-    assert "ATTACHMENT_UPLOADED" in caplog.text
-    # The fallback records the opaque id, type and size, never the file name.
-    assert body["attachment"]["id"] in caplog.text
-    assert "report.pdf" not in caplog.text
+    (event,) = await repo.list_events(UUID(WS))
+    assert event.action == "ATTACHMENT_UPLOADED"
+    assert (event.target_type, event.target_id) == ("attachment", body["attachment"]["id"])
+    # Only the opaque id, type and size are recorded, never the file name.
+    assert event.details == {
+        "attachment_id": body["attachment"]["id"],
+        "mime_type": "application/pdf",
+        "size_bytes": len(b"%PDF-1.4"),
+    }
+    assert "report.pdf" not in json.dumps(event.details)
 
 
 def test_attachments_round_trip_and_refuse_path_traversal(tmp_path, monkeypatch):
