@@ -28,6 +28,9 @@ class IngressSettings:
     batch_size: int
     imap_host: str
     imap_port: int
+    # Socket timeout for one IMAP connect/login/fetch. A silent network drop
+    # must fail the operator's cycle, not hold the worker thread.
+    imap_timeout_seconds: int = 30
 
 
 @lru_cache(maxsize=1)
@@ -39,6 +42,7 @@ def get_ingress_settings() -> IngressSettings:
         batch_size=_int("INGRESS_BATCH_SIZE", 20, minimum=1, maximum=100),
         imap_host=os.getenv("GMAIL_IMAP_HOST", "imap.gmail.com"),
         imap_port=_int("GMAIL_IMAP_PORT", 993, minimum=1, maximum=65_535),
+        imap_timeout_seconds=_int("GMAIL_IMAP_TIMEOUT_SECONDS", 30, minimum=1, maximum=300),
     )
 
 

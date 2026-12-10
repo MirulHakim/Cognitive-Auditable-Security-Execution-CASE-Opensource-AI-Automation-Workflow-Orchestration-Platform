@@ -123,11 +123,29 @@ class IngressDispatcher:
             return IngressOutcome(blocked=False, reason="UNSUPPORTED_CHANNEL")
 
         sender = sender_identifier(channel, raw)
-        if not sender:
-            return IngressOutcome(blocked=True, reason="BLOCKED_INVALID_SENDER")
 
-        # request_ref is hashed: a Telegram source_message_id embeds the chat id.
-        request_ref = sha256_hex(str(raw.get("update_id") or raw.get("id") or sender))
+        # request_ref is hashed: a Telegram source_message_id embeds the chat id,
+        # and an IMAP UID is only unique inside one mailbox. The channel and the
+        # operator are part of the input so two operators never share a ref.
+        raw_id = str(raw.get("update_id") or raw.get("id") or sender or "")
+        request_ref = sha256_hex(f"{channel}:{operator_id}:{raw_id}")
+
+        if not sender:
+            # No readable sender: fail closed through the same gate, so the block
+            # is the catalogued rejection (reason BLOCKED_INVALID_SENDER) and no
+            # workflow can start. There is no sender to hash, so the hash is of
+            # an empty identifier; no raw content is recorded.
+            try:
+                await self._gate.authorize(
+                    workspace_id=self._workspace_id,
+                    operator_id=operator_id,
+                    channel=channel,
+                    sender_identifier="",
+                    request_ref=request_ref,
+                )
+            except IngressBlocked as blocked:
+                return IngressOutcome(blocked=True, reason=blocked.decision.reason_code)
+            return IngressOutcome(blocked=True, reason="BLOCKED_INVALID_SENDER")
         try:
             await self._audit.log_event(
                 workspace_id=self._workspace_id,
@@ -164,6 +182,12 @@ class IngressDispatcher:
             return IngressOutcome(blocked=True, reason=blocked.decision.reason_code)
         except StandardizationError as exc:
             return IngressOutcome(blocked=False, reason=exc.code)
+        except Exception:
+            # The gate already fails closed; anything else escaping here is a
+            # defect. Block this message instead of letting the caller continue
+            # to trigger evaluation with a message that was never verified.
+            logger.warning("ingress standardization failed channel=%s", channel)
+            return IngressOutcome(blocked=True, reason="INGRESS_ERROR")
 
         if templates is None:
             try:
@@ -193,7 +217,7 @@ class IngressDispatcher:
             if not await self._sender_scope_allows(trigger, channel, sender):
                 skipped.append(template_id)
                 await self._audit_routing(
-                    "WORKFLOW_TRIGGER_SCOPE_SKIPPED",  # TODO(audit-catalogue)
+                    "WORKFLOW_TRIGGER_SCOPE_SKIPPED",
                     actor=operator_id,
                     role=role,
                     source=channel,
@@ -251,7 +275,7 @@ class IngressDispatcher:
 
         if not triggered:
             await self._audit_routing(
-                "WORKFLOW_TRIGGER_NO_MATCH",  # TODO(audit-catalogue)
+                "WORKFLOW_TRIGGER_NO_MATCH",
                 actor=operator_id,
                 role=role,
                 source=channel,
@@ -280,10 +304,9 @@ class IngressDispatcher:
     ) -> None:
         """Persist a routing event when the catalogue has it, else log the gap.
 
-        The TODO actions are not in `src/audit/catalogue.py` yet. Once the Audit
-        owner adds them, this method starts persisting them with no caller
-        change; until then the structured fallback keeps the evidence in the
-        application log instead of inventing a parallel audit store.
+        Both trigger actions are catalogued (`WorkflowTriggerDetails`); the
+        fallback stays for this module's own event and any future action, so no
+        caller change is needed when an action is added to the catalogue.
         """
         try:
             action = AuditAction(action_value)
