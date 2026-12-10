@@ -165,7 +165,9 @@ if [ ! -f "$STAMP" ] || [ "$BACKEND/requirements.txt" -nt "$STAMP" ]; then
 fi
 
 # --- 3. dashboard dependencies ---------------------------------------------
-if [ ! -d "$DASHBOARD/node_modules" ]; then
+# Check the vite binary, not the folder: an empty or leftover node_modules
+# passes -d and the run then fails on a missing vite.
+if [ ! -x "$DASHBOARD/node_modules/.bin/vite" ]; then
     cyan "Installing dashboard dependencies (npm ci) ..."
     (cd "$DASHBOARD" && npm ci) || die "npm ci failed in dashboard/."
 fi
