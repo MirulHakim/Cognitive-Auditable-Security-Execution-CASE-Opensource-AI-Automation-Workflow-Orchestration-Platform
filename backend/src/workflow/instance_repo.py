@@ -104,28 +104,37 @@ class InstanceRepo:
         approved_template_hash: str,
         executed_template_hash: str,
         source: str = "WEB_APP",
+        instance_id: str | None = None,
         session: AsyncConnection | None = None,
     ) -> dict[str, Any]:
+        columns = (
+            "template_id, template_name, template_version, steps, status, source, "
+            "current_step, cursor_index, input, approved_template_hash, "
+            "executed_template_hash, created_by"
+        )
+        values = "%s, %s, %s, %s::jsonb, 'RUNNING', %s, NULL, 0, %s::jsonb, %s, %s, %s"
+        params: list[Any] = [
+            template_id,
+            template_name,
+            template_version,
+            json.dumps(steps),
+            source,
+            json.dumps(input_data),
+            approved_template_hash,
+            executed_template_hash,
+            created_by,
+        ]
+        if instance_id:
+            # Ingress supplies the request id, so audit, instance and thread agree.
+            columns = f"instance_id, {columns}"
+            values = f"%s::uuid, {values}"
+            params.insert(0, instance_id)
         async with self._session(session) as conn:
             row = await self._one(
                 conn,
-                "INSERT INTO workflow_instances "
-                "  (template_id, template_name, template_version, steps, status, source, "
-                "   current_step, cursor_index, input, approved_template_hash, "
-                "   executed_template_hash, created_by) "
-                "VALUES (%s, %s, %s, %s::jsonb, 'RUNNING', %s, NULL, 0, %s::jsonb, %s, %s, %s) "
+                f"INSERT INTO workflow_instances ({columns}) VALUES ({values}) "
                 "RETURNING instance_id",
-                (
-                    template_id,
-                    template_name,
-                    template_version,
-                    json.dumps(steps),
-                    source,
-                    json.dumps(input_data),
-                    approved_template_hash,
-                    executed_template_hash,
-                    created_by,
-                ),
+                tuple(params),
             )
             assert row is not None
             created = await self._one(
@@ -166,14 +175,22 @@ class InstanceRepo:
         final_status: str | None = None,
         failure_code: str | None = None,
         closed: bool = False,
+        if_open: bool = False,
         session: AsyncConnection | None = None,
-    ) -> None:
+    ) -> bool:
+        """Write the run's position; return whether the row was still open.
+
+        ``if_open`` makes the write conditional on ``closed_at IS NULL``, so a
+        late reconcile cannot overwrite a cancellation or a failure that landed
+        while the graph was still executing.
+        """
         async with self._session(session) as conn:
-            await conn.execute(
+            cur = await conn.execute(
                 "UPDATE workflow_instances SET status = %s, current_step = %s, cursor_index = %s, "
                 "       final_status = %s, failure_code = %s, "
                 "       closed_at = CASE WHEN %s THEN now() ELSE closed_at END, "
-                "       updated_at = now() WHERE instance_id = %s",
+                "       updated_at = now() "
+                " WHERE instance_id = %s AND (%s = FALSE OR closed_at IS NULL)",
                 (
                     status,
                     current_step,
@@ -182,8 +199,10 @@ class InstanceRepo:
                     failure_code,
                     closed,
                     instance_id,
+                    if_open,
                 ),
             )
+            return cur.rowcount > 0
 
     async def record_step_run(
         self,

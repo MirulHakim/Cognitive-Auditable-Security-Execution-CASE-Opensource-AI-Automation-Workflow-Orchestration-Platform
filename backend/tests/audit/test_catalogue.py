@@ -35,6 +35,16 @@ PLAN_ACTIONS = {
     "AUDIT_INTEGRITY_VERIFIED": "INTEGRITY_EVENT", "AUDIT_INTEGRITY_FAILED": "INTEGRITY_EVENT",
     "LINEAGE_VERIFIED": "INTEGRITY_EVENT", "LINEAGE_VERIFICATION_FAILED": "INTEGRITY_EVENT",
     "AUDIT_EXPORTED": "INTEGRITY_EVENT", "PROVENANCE_RECORDED": "INTEGRITY_EVENT",
+    # Security / ingress / document catalogue update (teammate request, Dec 2026)
+    "WORKFLOW_TRIGGER_SCOPE_SKIPPED": "SECURITY_EVENT", "WORKFLOW_TRIGGER_NO_MATCH": "SYSTEM_ACTION",
+    "ATTACHMENT_UPLOADED": "USER_ACTION",
+    "DOCUMENT_TEMPLATE_UPLOADED": "USER_ACTION", "DOCUMENT_TEMPLATE_DELETED": "USER_ACTION",
+    "DOCUMENT_DOWNLOADED": "USER_ACTION", "DOCUMENT_GENERATION_FAILED": "SYSTEM_ACTION",
+    "ROOT_ADMIN_INITIALIZED": "SECURITY_EVENT", "AUTHENTICATION_SUCCESS": "SECURITY_EVENT",
+    "AUTHENTICATION_LOGOUT": "SECURITY_EVENT", "OPERATOR_INVITED": "SECURITY_EVENT",
+    "OPERATOR_INVITATION_WITHDRAWN": "SECURITY_EVENT", "INVITATION_ACCEPTED": "SECURITY_EVENT",
+    "OPERATOR_REVOKED": "SECURITY_EVENT", "OPERATOR_ROLE_CHANGED": "SECURITY_EVENT",
+    "OPERATOR_PROFILE_UPDATED": "USER_ACTION",
 }
 
 PLAN_REQUIRED_KEYS = {
@@ -66,13 +76,23 @@ PLAN_REQUIRED_KEYS = {
     "AUDIT_INTEGRITY_VERIFIED": {"verification_id", "events_checked", "head_seq", "head_hash"},
     "AUDIT_INTEGRITY_FAILED": {"verification_id", "events_checked", "head_seq", "head_hash", "broken_at_seq"},
     "PROVENANCE_RECORDED": {"provenance_id", "event_count", "lineage_hash", "record_hash"},
+    "WHITELIST_ADDED": {"scope", "channel", "match_type", "identifier_hash"},
+    "WHITELIST_REMOVED": {"scope", "channel", "match_type", "identifier_hash"},
+    "INGRESS_REJECTED_NOT_WHITELISTED": {"channel", "reason_code", "identifier_hash"},  # matched_scope optional
+    "WORKFLOW_TRIGGER_SCOPE_SKIPPED": {"channel", "identifier_hash", "reason_code", "request_ref"},
+    "WORKFLOW_TRIGGER_NO_MATCH": {"channel", "identifier_hash", "reason_code", "request_ref"},
+    "ATTACHMENT_UPLOADED": {"attachment_id", "mime_type", "size_bytes"},
+    "DOCUMENT_TEMPLATE_DELETED": {"template_id", "scope", "format"},
+    "DOCUMENT_TEMPLATE_UPLOADED": {"scope", "size_bytes"},
+    "DOCUMENT_DOWNLOADED": {"scope", "format", "size_bytes"},
+    "DOCUMENT_GENERATION_FAILED": {"template_id", "error_code"},
 }
 
 
 class TestActions:
     def test_actions_match_the_plan(self):
         assert {a.value for a in AuditAction} == set(PLAN_ACTIONS)
-        assert len(AuditAction) == 46
+        assert len(AuditAction) == 62
 
     def test_every_action_has_the_planned_event_type(self):
         assert set(EVENT_TYPES) == set(AuditAction)

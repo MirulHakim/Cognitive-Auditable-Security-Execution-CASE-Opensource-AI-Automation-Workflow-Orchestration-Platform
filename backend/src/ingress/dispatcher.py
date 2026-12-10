@@ -10,8 +10,15 @@ Order is fixed and security-first:
 3. `SPECIFIC_WHITELISTED` further narrows a candidate to the configured
    whitelist entry; a sender allowed globally but not for that workflow simply
    skips it (no crash, no run).
+4. When **no** trigger template accepts this channel, the message is a free-form
+   request: it is handed to the AI Intent flow (`request_flow.start_request`),
+   which classifies the text, starts the active APPROVED template it selects, or
+   records `AI_TEMPLATE_NO_MATCH` and starts nothing. A channel with a trigger
+   template never reaches this step, so a deliberately scoped trigger is not
+   bypassed by content matching.
 
-Nothing here parses, normalises, decrypts or matches whitelist rules itself.
+Nothing here parses, normalises, decrypts, matches whitelist rules or
+re-implements AI matching/drafting itself.
 """
 
 from __future__ import annotations
@@ -19,7 +26,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from ..audit.catalogue import AuditAction
 from ..audit.port import AuditLogger, NullAuditLogger
@@ -33,7 +40,7 @@ from ..security.whitelist import (
 )
 from ..standardization.adapters.base import StandardizationError
 from ..standardization.adapters.gmail import parse_gmail
-from ..standardization.service import standardize_message
+from ..standardization.service import message_content_hash, standardize_message
 from ..standardization.utils import sha256_hex
 from ..workflow.schemas import NODE_BY_TYPE, WorkflowStep
 
@@ -45,6 +52,7 @@ SPECIFIC_WHITELISTED = "SPECIFIC_WHITELISTED"
 
 TemplateProvider = Callable[[dict[str, Any]], Awaitable[list[dict[str, Any]]]]
 StartWorkflow = Callable[..., Awaitable[Any]]
+RequestFlow = Callable[..., Awaitable[dict[str, Any]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,12 +93,14 @@ class IngressDispatcher:
         gate: IngressGate,
         templates: TemplateProvider,
         start_workflow: StartWorkflow,
+        start_request: RequestFlow | None = None,
         audit: AuditLogger | None = None,
     ) -> None:
         self._workspace_id = workspace_id
         self._gate = gate
         self._templates = templates
         self._start = start_workflow
+        self._request_flow = start_request
         self._audit = audit or NullAuditLogger()
 
     async def handle(
@@ -164,6 +174,7 @@ class IngressDispatcher:
 
         triggered: list[str] = []
         skipped: list[str] = []
+        trigger_candidates = 0
         case_input = {
             "subject": message.subject or "",
             "body_text": message.body_text,
@@ -175,6 +186,7 @@ class IngressDispatcher:
             trigger = self._trigger_for(template, channel)
             if trigger is None:
                 continue
+            trigger_candidates += 1
             template_id = str(template.get("templateId") or template.get("template_id") or "")
             if not template_id:
                 continue
@@ -200,12 +212,42 @@ class IngressDispatcher:
                     case_input=case_input,
                     user=self._current_user(operator),
                     source=channel,
+                    request_ref=request_ref,
+                    # Same value as MESSAGE_STANDARDIZED.output_hash, so the run
+                    # can record which standardized message it acted on.
+                    std_message_output_hash=message_content_hash(message),
                 )
             except Exception:
                 logger.warning("ingress workflow start failed template=%s", template_id)
                 skipped.append(template_id)
                 continue
             triggered.append(template_id)
+
+        request: dict[str, Any] | None = None
+        if trigger_candidates == 0 and self._request_flow is not None:
+            # No trigger template accepts this channel: classify the request.
+            # `start_request` only sees active APPROVED templates (D2), keeps an
+            # AI draft PENDING, and records AI_TEMPLATE_SELECTED /
+            # AI_TEMPLATE_NO_MATCH under the id created here, which the run it
+            # starts then reuses.
+            try:
+                request = await self._request_flow(
+                    message=message,
+                    user=self._current_user(operator),
+                    execution_id=str(uuid4()),
+                    # The run records its own JOB_RECEIVED with this ref and the
+                    # hash Standardization already logged, so the sealed
+                    # provenance objective resolves to this request.
+                    request_ref=request_ref,
+                    std_message_output_hash=message_content_hash(message),
+                )
+            except Exception:
+                logger.warning("ingress AI request flow failed channel=%s", channel)
+                return IngressOutcome(blocked=False, reason="REQUEST_FLOW_FAILED")
+            if request.get("status") == "STARTED":
+                matched_template = str(request.get("templateId") or "")
+                if matched_template:
+                    triggered.append(matched_template)
 
         if not triggered:
             await self._audit_routing(
@@ -221,7 +263,10 @@ class IngressDispatcher:
                     "request_ref": request_ref,
                 },
             )
-        return IngressOutcome(blocked=False, triggered=triggered, skipped=skipped)
+        reason = "NO_MATCH" if request is not None and not triggered else None
+        return IngressOutcome(
+            blocked=False, triggered=triggered, skipped=skipped, reason=reason
+        )
 
     async def _audit_routing(
         self,

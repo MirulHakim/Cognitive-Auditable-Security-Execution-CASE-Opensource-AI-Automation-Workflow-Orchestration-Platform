@@ -401,11 +401,33 @@ export interface PendingIntake {
 
 export type PendingGate = PendingApproval | PendingIntake;
 
+export type ProvenanceStatus = "SEALED" | "FAILED" | "UNKNOWN";
+
+/**
+ * Seal state of a run. `SEALED` means the Audit module wrote the provenance
+ * record; `FAILED` means sealing was retried and did not succeed — the run's own
+ * outcome never changes because of it; `UNKNOWN` means this process has no seal
+ * result (the run is still open, or another process sealed it).
+ */
+export interface WorkflowProvenance {
+  status: ProvenanceStatus;
+  /** 1-based seal attempt that succeeded; present when SEALED. */
+  attempts?: number;
+  /** Audit's provenance record id; present when SEALED. */
+  provenanceId?: string | null;
+  /** Exception class name; present when FAILED. */
+  error?: string;
+  /** Human-readable explanation carried by FAILED and UNKNOWN. */
+  detail?: string;
+}
+
 export interface InstanceDetail {
   instance: WorkflowInstance;
   stepRuns: StepRun[];
   /** Either gate a PAUSED run is waiting on, or null. */
   pendingApproval: PendingGate | null;
+  /** Audit's seal result for this run; UNKNOWN while it is still open. */
+  provenance: WorkflowProvenance;
 }
 
 /* ---------------- audit trail ---------------- */
@@ -425,6 +447,65 @@ export interface AuditEvent {
   details: Record<string, unknown>;
   prevHash: string;
   hash: string;
+  /** The job (workflow run) this event belongs to; null for a single event. */
+  executionId: string | null;
+  /** Channel the event came from, e.g. WEB_APP, TELEGRAM, GMAIL, SYSTEM. */
+  source: string;
+}
+
+/** Lineage status of one job, from the last verify-lineage run recorded in the chain. */
+export type AuditIntegrity = "NOT_SEALED" | "NOT_VERIFIED" | "LINEAGE_VALID" | "LINEAGE_INVALID";
+
+/** Objective → Decision → Approval → Result, read from the job's sealed provenance record. */
+export interface AuditLineageSummary {
+  objective: string;
+  decision: string;
+  approvals: string[];
+  result: string;
+}
+
+/** One job (one execution_id) in the audit trail: GET /api/v1/audit/executions. */
+export interface AuditExecution {
+  executionId: string;
+  eventCount: number;
+  firstEventAt: string;
+  lastEventAt: string;
+  lastAction: string;
+  provenanceId: string | null;
+  /** Null until the job is closed and sealed. */
+  summary: AuditLineageSummary | null;
+  integrity: AuditIntegrity;
+  lastLineageCheckAt: string | null;
+}
+
+/** The seal of a closed job: the two hashes that protect its provenance record. */
+export interface AuditSeal {
+  provenanceId: string;
+  lineageHash: string;
+  recordHash: string;
+  sealedAt: string;
+  eventCount: number;
+}
+
+export interface AuditExecutionDetail {
+  execution: AuditExecution;
+  /** Every event of the job, oldest first. */
+  events: AuditEvent[];
+  seal: AuditSeal | null;
+}
+
+export interface AuditLineageProblem {
+  reason: string;
+  seq: number | null;
+  detail: string | null;
+}
+
+/** Result of POST /api/v1/audit/executions/{id}/verify-lineage. */
+export interface AuditLineageResult {
+  valid: boolean;
+  eventsChecked: number;
+  problems: AuditLineageProblem[];
+  verifiedAt: string;
 }
 
 export interface AuditPage {
@@ -486,6 +567,9 @@ export interface ApiErrorDetails {
   structural?: { path: string; message: string; code: string }[];
   businessRules?: { rule: string; message: string; stepId?: string }[];
   reviewStatus?: ReviewStatus;
+  /** ACL permission the caller lacks; the gateway sends this key. */
+  permission?: string;
+  /** The whitelist module's own key for the same permission. */
   requiredPermission?: string;
   reason?: string;
   instanceStatus?: InstanceStatus;

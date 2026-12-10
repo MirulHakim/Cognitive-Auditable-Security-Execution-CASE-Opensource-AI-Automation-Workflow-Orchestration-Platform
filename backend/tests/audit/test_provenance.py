@@ -9,6 +9,7 @@ from src.audit.canonical import (RECORD_HASH_FIELDS, canonical_json, compute_lin
                                  normalize, sha256_hex)
 from src.audit.errors import AuditValidationError, ProvenanceError
 from src.audit.provenance import derive_template_choice, select_lineage_events
+from src.audit.queries import summarize
 from src.audit.schemas import ProvenanceRecord
 from tests.audit.conftest import WS, WS_OTHER
 from tests.audit.scenarios import (TPL_DRAFTED, TPL_LEAVE, TPL_ROOM, Request, h, scenario_a, scenario_b,
@@ -265,6 +266,34 @@ class TestRecordContents:
         assert record.objective.request_ref is None and record.objective.source.value == "TELEGRAM"
         assert record.result.document_hash is None
 
+    async def test_std_hash_comes_from_job_received_when_standardization_is_outside_the_run(self, service):
+        # An ingress run: MESSAGE_STANDARDIZED was logged before the run existed, so the
+        # run's own JOB_RECEIVED carries the standardized message's hash.
+        req = Request(service, "job-ingress")
+        await req.log("JOB_RECEIVED", {"channel": "TELEGRAM", "request_ref": h("update-1"),
+                                       "std_message_output_hash": h("std-ingress")}, source="TELEGRAM")
+        await req.closed("FAILED")
+        record = await seal(service, "job-ingress")
+        assert record.objective.std_message_output_hash == h("std-ingress")
+        assert record.objective.request_ref == h("update-1")
+
+    async def test_message_standardized_in_the_lineage_wins_over_the_copy(self, service):
+        req = Request(service, "job-both-hashes")
+        await req.log("JOB_RECEIVED", {"request_ref": "msg-1", "std_message_output_hash": h("copy")},
+                      source="GMAIL")
+        await req.standardized()  # output_hash = h("std-job-both-hashes")
+        await req.closed("FAILED")
+        record = await seal(service, "job-both-hashes")
+        assert record.objective.std_message_output_hash == h("std-job-both-hashes")
+
+    async def test_a_malformed_std_hash_copy_is_treated_as_missing(self, service):
+        req = Request(service, "job-bad-copy")
+        await req.log("JOB_RECEIVED", {"request_ref": "msg-2", "std_message_output_hash": "not-a-hash"},
+                      source="TELEGRAM")
+        await req.closed("FAILED")
+        record = await seal(service, "job-bad-copy")
+        assert record.objective.std_message_output_hash is None
+
     async def test_no_content_only_ids_labels_and_hashes(self, service):
         await scenario_d(service)
         record = await seal(service, "job-d")
@@ -296,6 +325,20 @@ class TestTemplateChoice:
         assert (d.template_id, d.template_version, d.source_template_hash) == TPL_DRAFTED
         assert d.template_created_in_request is True
         assert d.classification_outcome.value == "NO_MATCH"
+
+    async def test_summary_wording_with_and_without_an_ai_suggestion(self, service):
+        # Operator picked the template with no AI suggestion (how the web app starts a run today).
+        req = Request(service, "job-manual")
+        await req.manually_selected(TPL_ROOM, ai_template_id=None)
+        await req.run_after_template(TPL_ROOM)
+        manual = await seal(service, "job-manual")
+        assert manual.decision.ai_suggested_template_id is None
+        assert summarize(manual).decision == f"Operator selected {TPL_ROOM[0]} v{TPL_ROOM[1]} (no AI suggestion)"
+
+        # The AI suggested one template and the operator switched to another.
+        await scenario_c(service)
+        switched = await seal(service, "job-c")
+        assert summarize(switched).decision == f"Operator switched {TPL_LEAVE[0]} -> {TPL_ROOM[0]} v{TPL_ROOM[1]}"
 
     async def test_the_operators_last_choice_counts(self, service):
         req = Request(service, "job-both")

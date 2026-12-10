@@ -2,12 +2,19 @@
 
 The model sees only the allowed node vocabulary and must answer strict JSON.
 Its answer is untrusted: the caller validates the shape and business rules
-before anything is stored.
+before anything is stored. Approval gates are not part of the vocabulary, so a
+model cannot put one in a template even if it tries (UNIFICATION_PLAN D7).
+
+Phase 5 fix A: every generated step must carry the settings its node type
+needs to execute, not just the settings the editor would show as defaults.
+`repair_draft` gives the model one chance to complete its own draft; it never
+invents a recipient, endpoint, template id or other operational value.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from .llm import LlmClient, LlmUnavailable
@@ -18,7 +25,56 @@ CLARIFY_QUESTION = (
     "upload a PDF or image for the AI to read, say so too."
 )
 
-SYSTEM = "You design audited workflows. Answer with JSON only, no prose."
+# A Malay request gets its clarification in Malay; the model understands both
+# languages, and so does the fallback question asked before any model call.
+CLARIFY_QUESTION_MS = (
+    "Boleh terangkan kes yang perlu dikendalikan oleh aliran kerja ini, apa yang perlu "
+    "disemak atau diluluskan (dan oleh siapa), dan dokumen atau mesej apa yang perlu "
+    "dihasilkan? Jika seseorang perlu memuat naik PDF atau imej untuk saya baca, "
+    "nyatakan juga."
+)
+
+_MALAY_MARKERS = {
+    "saya", "anda", "kami", "kita", "adalah", "tidak", "untuk", "dengan",
+    "dari", "pada", "yang", "ini", "itu", "akan", "telah", "atau", "dan",
+    "kerana", "sebab", "mohon", "memohon", "permohonan", "aduan", "cuti",
+    "invois", "bayaran", "kelulusan", "laporan", "penyelenggaraan",
+    "kerosakan", "rosak", "jalan", "pekerja", "kakitangan", "surat",
+    "dokumen", "minggu", "bulan", "tahun", "pembekal", "pelanggan",
+}
+
+
+def clarify_question(prompt: str) -> str:
+    """Ask in the request's language: Malay for a Malay request, else English."""
+    words = set(re.findall(r"[a-z]+", (prompt or "").lower()))
+    return CLARIFY_QUESTION_MS if words & _MALAY_MARKERS else CLARIFY_QUESTION
+
+SYSTEM = (
+    "You design audited workflows. The request may be written in English or Malay "
+    "(Bahasa Melayu); understand either and write every name, description and "
+    "config value in English. Answer with JSON only, no prose. Every step must "
+    "carry the complete settings its node type needs to execute."
+)
+
+CONFIG_RULES = (
+    "Every step must include a non-empty \"config\" holding the settings its node "
+    "type needs; an empty config is never executable. Requirements per type:\n"
+    "- llm_agent / agent_react: \"instruction\" saying what the AI must do for this "
+    "case (required).\n"
+    "- document: \"title\" and \"outputFormat\" (DOCX, XLSX, PDF or JSON).\n"
+    "- intake: \"acceptedFileTypes\".\n"
+    "- notification: \"channel\" (email or telegram).\n"
+    "- validation: \"requiredFields\".\n"
+    "- logic_condition: \"expression\".\n"
+    "- db_query: \"table\" and \"filterColumn\".\n"
+    "- document_reader: \"instruction\".\n"
+    "- http_request: \"endpoint\" only when the request states the address; "
+    "otherwise do not use this node.\n"
+    "- gmail / telegram: \"recipientMode\" only (manual or ai); never invent an "
+    "address or chat id.\n"
+    "Never invent a recipient, endpoint, template id, credential or other "
+    "operational value. Never add an approval or decision gate as a step."
+)
 
 
 def build_prompt(prompt: str, catalogue: list[dict[str, str]]) -> str:
@@ -28,10 +84,40 @@ def build_prompt(prompt: str, catalogue: list[dict[str, str]]) -> str:
 Return either
 {{"needsClarification": true, "question": "..."}}
 when the request is too vague to design from, or
-{{"name": "...", "steps": [{{"id": "step-1", "name": "...", "type": "<allowed type>", "description": "...", "config": {{}}}}]}}.
+{{"name": "...", "steps": [{{"id": "step-1", "name": "...", "type": "<allowed type>", "description": "...", "config": {{"instruction": "..."}}}}]}}.
 
-Rules: a trigger may only be first and at most one; otherwise the first step must be
-a review; gmail/telegram must be last.
+The request may be in English or Malay (Bahasa Melayu).
+
+Rules: use only the allowed node types above; never add an approval or decision
+gate as a step (the two approval gates are built into the engine); a trigger may
+only be first and at most one; otherwise the first step must be a review;
+gmail/telegram must be last. Use only case details the request actually states;
+never invent a name, amount, date, recipient, endpoint or template id.
+
+{CONFIG_RULES}
+
+Request: {prompt.strip()}"""
+
+
+def build_repair_prompt(
+    prompt: str, draft: dict[str, Any], issues: list[dict[str, Any]]
+) -> str:
+    problems = "\n".join(
+        f"- {issue.get('rule')}: {issue.get('message')} (step: {issue.get('stepId') or '?'})"
+        for issue in issues
+    )
+    return f"""Your draft workflow cannot execute yet:
+{json.dumps(draft, indent=1)}
+
+Problems found:
+{problems}
+
+{CONFIG_RULES}
+
+Fix only these problems. Keep every valid step, name and description, use only
+case details the request states, and answer with the same JSON shape:
+{{"name": "...", "steps": [{{"id": "...", "name": "...", "type": "<allowed type>",
+"description": "...", "config": {{}}}}]}}.
 
 Request: {prompt.strip()}"""
 
@@ -53,4 +139,35 @@ async def draft_template(
     return {"name": raw["name"], "steps": raw["steps"]}, None
 
 
-__all__ = ["draft_template", "build_prompt", "CLARIFY_QUESTION", "SYSTEM"]
+async def repair_draft(
+    prompt: str,
+    draft: dict[str, Any],
+    issues: list[dict[str, Any]],
+    llm: LlmClient,
+) -> dict[str, Any] | None:
+    """Ask the model once to complete its own draft; never fill in its blanks.
+
+    Returns the corrected draft, or None when the model still answers with a
+    clarification or something that is not a template.
+    """
+    raw = await llm.generate_json(
+        build_repair_prompt(prompt, draft, issues), system=SYSTEM, temperature=0.0
+    )
+    if not isinstance(raw, dict) or raw.get("needsClarification") is True:
+        return None
+    if "name" not in raw or "steps" not in raw:
+        return None
+    return {"name": raw["name"], "steps": raw["steps"]}
+
+
+__all__ = [
+    "draft_template",
+    "repair_draft",
+    "build_prompt",
+    "build_repair_prompt",
+    "clarify_question",
+    "CLARIFY_QUESTION",
+    "CLARIFY_QUESTION_MS",
+    "SYSTEM",
+    "CONFIG_RULES",
+]

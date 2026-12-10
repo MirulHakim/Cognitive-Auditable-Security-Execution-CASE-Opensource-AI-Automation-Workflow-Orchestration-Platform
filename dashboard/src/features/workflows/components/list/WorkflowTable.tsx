@@ -8,11 +8,13 @@ import {
   FiArrowUp,
   FiArrowDown,
   FiZap,
+  FiEye,
   FiChevronLeft,
   FiChevronRight,
 } from "react-icons/fi";
 import ActionMenu from "../../../../components/ActionMenu";
 import RenameModal from "../../../../components/RenameModal";
+import type { ReviewStatus } from "../../../../api/types";
 
 export interface WorkflowItem {
   id: string;
@@ -22,6 +24,8 @@ export interface WorkflowItem {
   lastRun: string;
   createdAt: string;
   triggerType: string;
+  /** Drives the review badge and blocks approving a rejected template. */
+  reviewStatus: ReviewStatus;
 }
 
 interface WorkflowTableProps {
@@ -34,6 +38,8 @@ interface WorkflowTableProps {
   onRename?: (workflowId: string, newName: string) => void;
   onSelectWorkflow?: (workflowId: string) => void;
   onNavigateToWorkflows: () => void;
+  /** Opens the review detail + version history for one template. */
+  onReview?: (workflowId: string) => void;
   /**
    * Mirrors the server's role matrix: auditors are read-only, so the status
    * toggle and the mutation menu (rename/duplicate/delete) are not rendered.
@@ -56,6 +62,7 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
   onDelete,
   onRename,
   onNavigateToWorkflows,
+  onReview,
   onSelectWorkflow,
   canMutate = true,
 }) => {
@@ -202,7 +209,7 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
 
                     <td className="py-3 px-4">
                       <div className="flex items-center gap-2.5">
-                        {canMutate && (
+                        {canMutate && item.reviewStatus !== "REJECTED" && (
                           <button
                             type="button"
                             role="switch"
@@ -231,10 +238,34 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
                         >
                           {item.status}
                         </span>
+                        {item.reviewStatus === "PENDING" && (
+                          <span className="px-1.5 py-0.5 rounded-full border border-warning/40 bg-warning/10 text-[10px] font-medium text-warning">
+                            Review needed
+                          </span>
+                        )}
+                        {item.reviewStatus === "REJECTED" && (
+                          <span
+                            title="A rejected template cannot be approved"
+                            className="px-1.5 py-0.5 rounded-full border border-danger/40 bg-danger/10 text-[10px] font-medium text-danger"
+                          >
+                            Rejected
+                          </span>
+                        )}
                       </div>
                     </td>
 
                     <td className="py-3 px-4 text-right">
+                      <div className="flex items-center justify-end gap-1.5">
+                      {onReview && (
+                        <button
+                          type="button"
+                          onClick={() => onReview(item.id)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-subtle text-[11px] text-secondary hover:bg-surface-hover hover:text-primary transition-colors"
+                        >
+                          <FiEye className="w-3 h-3" />
+                          Review
+                        </button>
+                      )}
                       {canMutate && (
                         <button
                           type="button"
@@ -262,6 +293,7 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
                           <FiMoreVertical className="w-4 h-4 pointer-events-none" />
                         </button>
                       )}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -331,6 +363,18 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
           position={activeMenu.position}
           onClose={() => setActiveMenu(null)}
           options={[
+            ...(onReview
+              ? [
+                  {
+                    label: "Review & version history",
+                    icon: FiEye,
+                    onClick: () => {
+                      onReview?.(activeMenu.item.id);
+                      setActiveMenu(null);
+                    },
+                  },
+                ]
+              : []),
             ...(onRename
               ? [
                   {

@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..audit.catalogue import AuditAction
 from ..storage.database import Database
 from .context import SecurityContext
 from .deps import (
@@ -35,8 +36,8 @@ from .services import (
     AuthFailure,
     InvitationError,
     MailDeliveryError,
+    best_effort_log,
     display_name_from_email,
-    log_pending_mapping,
     public_operator,
 )
 from .store import public_invitation
@@ -500,14 +501,14 @@ async def revoke_member(
     if revoked is None:
         return _error(409, "OPERATOR_ALREADY_REVOKED", "That member is already revoked")
     await context.store.purge_credentials(operator_id)
-    # TODO(audit-catalogue): awaiting teammate mapping for OPERATOR_REVOKED
-    log_pending_mapping(
-        "OPERATOR_REVOKED",
-        actor_id=user.user_id,
-        target=f"operator:{operator_id}",
+    await best_effort_log(
+        context.auth.audit,
+        workspace_id=str(context.settings.workspace_id),
+        action=AuditAction.OPERATOR_REVOKED,
+        actor=str(user.user_id),
         role=user.audit_role,
-        target_role=Role.from_db(target["role"]).audit_value,
-        mode="SOFT",
+        target=f"operator:{operator_id}",
+        details={"target_role": Role.from_db(target["role"]).audit_value, "mode": "SOFT"},
         outcome="SUCCESS",
     )
     return {"operator": public_operator(revoked)}
@@ -524,16 +525,19 @@ async def delete_member(
     result = await context.store.delete_operator(operator_id)
     if not result["deleted"]:
         return _error(404, "OPERATOR_NOT_FOUND", "That member does not exist")
-    # TODO(audit-catalogue): awaiting teammate mapping for OPERATOR_REVOKED
-    log_pending_mapping(
-        "OPERATOR_REVOKED",
-        actor_id=user.user_id,
-        target=f"operator:{operator_id}",
+    await best_effort_log(
+        context.auth.audit,
+        workspace_id=str(context.settings.workspace_id),
+        action=AuditAction.OPERATOR_REVOKED,
+        actor=str(user.user_id),
         role=user.audit_role,
-        mode="HARD",
-        accounts_deleted=result["accounts"],
-        refresh_tokens_revoked=result["refreshTokens"],
-        invitations_unlinked=result["invitationsUnlinked"],
+        target=f"operator:{operator_id}",
+        details={
+            "mode": "HARD",
+            "accounts_deleted": result["accounts"],
+            "refresh_tokens_revoked": result["refreshTokens"],
+            "invitations_unlinked": result["invitationsUnlinked"],
+        },
         outcome="SUCCESS",
     )
     return {
@@ -568,14 +572,17 @@ async def set_member_role(
     if updated is None:
         return _error(404, "OPERATOR_NOT_FOUND", "That member does not exist")
     operator = {**updated, "revoked_at": updated.get("revoked_at")}
-    # TODO(audit-catalogue): awaiting teammate mapping for OPERATOR_ROLE_CHANGED
-    log_pending_mapping(
-        "OPERATOR_ROLE_CHANGED",
-        actor_id=user.user_id,
-        target=f"operator:{operator_id}",
+    await best_effort_log(
+        context.auth.audit,
+        workspace_id=str(context.settings.workspace_id),
+        action=AuditAction.OPERATOR_ROLE_CHANGED,
+        actor=str(user.user_id),
         role=user.audit_role,
-        previous_role=Role.from_db(target["role"]).audit_value,
-        new_role=body.role.upper(),
+        target=f"operator:{operator_id}",
+        details={
+            "previous_role": Role.from_db(target["role"]).audit_value,
+            "new_role": body.role.upper(),
+        },
         outcome="SUCCESS",
     )
     return {"operator": public_operator(operator)}
@@ -631,13 +638,15 @@ async def update_profile(
         changed.append("displayName")
     if contact_provided:
         changed.append("contactNumber")
-    # TODO(audit-catalogue): awaiting teammate mapping for OPERATOR_PROFILE_UPDATED
-    log_pending_mapping(
-        "OPERATOR_PROFILE_UPDATED",
-        actor_id=user.user_id,
-        target=f"operator:{user.user_id}",
+    # Field names only, never the new display name or phone number.
+    await best_effort_log(
+        context.auth.audit,
+        workspace_id=str(context.settings.workspace_id),
+        action=AuditAction.OPERATOR_PROFILE_UPDATED,
+        actor=str(user.user_id),
         role=user.audit_role,
-        changed_fields=",".join(changed),
+        target=f"operator:{user.user_id}",
+        details={"changed_fields": ",".join(changed)},
         outcome="SUCCESS",
     )
     profile = await context.store.get_profile(user.user_id)

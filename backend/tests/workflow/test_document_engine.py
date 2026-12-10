@@ -20,13 +20,17 @@ from reportlab.pdfgen import canvas
 
 from langgraph.checkpoint.memory import MemorySaver
 
+from src.ai_intent.llm import LlmUnavailable
 from src.audit.catalogue import find_forbidden_keys
 from src.security.models import CurrentUser, Role
 from src.workflow.document_engine import (
     DocumentError,
+    compile_custom_document,
     compile_document,
+    echoes_the_shape,
     extract_template_schema,
     store_file,
+    synthesize_custom_payload,
 )
 from src.workflow.document_routes import _audit
 from src.workflow.document_service import DocumentService
@@ -271,6 +275,9 @@ async def test_pdf_and_json_compilation(tmp_path: Path) -> None:
         ("invoice.pdf", _pdf_template(), "PDF"),
         ("invoice.json", _json_template(), "JSON"),
     ],
+    # Short ids: the default id embeds the file bytes, which exceeds Windows'
+    # environment-variable limit when pytest sets PYTEST_CURRENT_TEST.
+    ids=["docx", "xlsx", "pdf", "json"],
 )
 async def test_upload_detects_placeholders_for_every_format(
     managed: Path, filename: str, data: bytes, fmt: str
@@ -557,3 +564,110 @@ async def test_generated_attachment_toggle_on_terminal_plan(tmp_path: Path) -> N
     assert len(attached.deliverables) == 1
     assert attached.deliverables[0][1] == "Invoice_ACME.docx"
     assert skipped.deliverables == ()
+
+
+# ---------------------------------------------------------------------------
+# Custom generation (no uploaded template): the prompt asks for the case's real
+# values, and an answer that copies the prompt's example is never compiled
+# ---------------------------------------------------------------------------
+
+CASE = {"complainant": "A. Rahman", "issue": "blocked drain"}
+
+
+class _PayloadLlm:
+    """Returns the answer a test chose, or fails like a stopped Ollama."""
+
+    model_name = "payload-model"
+
+    def __init__(self, payload: Any = None, *, unavailable: bool = False) -> None:
+        self.payload = payload
+        self.unavailable = unavailable
+        self.prompts: list[str] = []
+
+    async def generate_json(self, prompt: str, **_kwargs: Any) -> Any:
+        self.prompts.append(prompt)
+        if self.unavailable:
+            raise LlmUnavailable("OLLAMA_UNAVAILABLE")
+        return self.payload
+
+
+@pytest.mark.anyio
+async def test_the_custom_xlsx_prompt_asks_for_real_values() -> None:
+    payload = {"title": "Complaint summary", "headers": ["Complainant"], "rows": [["A. Rahman"]]}
+    llm = _PayloadLlm(payload)
+
+    answer, used_ai, model = await synthesize_custom_payload(llm, "XLSX", {"case": CASE}, None)
+
+    assert answer == payload
+    assert used_ai is True
+    assert model == "payload-model"
+    prompt = llm.prompts[0]
+    # A live model copied the prompt's example cells (headers ["Column"], rows
+    # [["value"]]) instead of the case, so the prompt no longer shows any.
+    assert '"Column"' not in prompt
+    assert '"value"' not in prompt
+    assert "real column name" in prompt
+    assert "Never copy" in prompt
+    assert "blocked drain" in prompt
+
+
+@pytest.mark.anyio
+async def test_a_custom_xlsx_answer_that_copies_the_example_falls_back() -> None:
+    llm = _PayloadLlm({"title": "T", "headers": ["Column"], "rows": [["value"]]})
+
+    answer, used_ai, model = await synthesize_custom_payload(llm, "XLSX", {"case": CASE}, None)
+
+    assert used_ai is False
+    assert model is None
+    assert answer["headers"] == list(CASE.keys())
+    assert answer["rows"] == [list(CASE.values())]
+
+
+@pytest.mark.anyio
+async def test_the_custom_document_degrades_when_the_model_is_down() -> None:
+    llm = _PayloadLlm(unavailable=True)
+
+    _, used_ai, model = await synthesize_custom_payload(llm, "XLSX", {"case": CASE}, None)
+
+    assert used_ai is False
+    assert model is None
+
+
+def test_echoes_the_shape_only_matches_the_example_words() -> None:
+    assert echoes_the_shape({"headers": ["Column"]}) is True
+    assert echoes_the_shape({"headers": ["Column name", "Header"]}) is True
+    assert echoes_the_shape({"headers": ["Complainant"]}) is False
+    assert echoes_the_shape({"headers": ["Column", "Complainant"]}) is False
+    assert echoes_the_shape({"headers": []}) is False
+    assert echoes_the_shape({"title": "Column"}) is False
+
+
+def test_a_custom_docx_compiles_its_title_and_paragraphs(tmp_path: Path) -> None:
+    payload = {"title": "Complaint report", "content": "A. Rahman reported a blocked drain."}
+    target = tmp_path / "custom.docx"
+
+    compiled = compile_custom_document(fmt="DOCX", payload=payload, target=target)
+
+    document = docx.Document(str(target))
+    texts = [paragraph.text for paragraph in document.paragraphs if paragraph.text.strip()]
+    assert texts[0] == "Complaint report"
+    assert "A. Rahman reported a blocked drain." in texts
+    assert compiled.size == target.stat().st_size
+
+
+def test_a_custom_xlsx_compiles_its_headers_and_rows(tmp_path: Path) -> None:
+    payload = {
+        "title": "Complaint summary",
+        "headers": ["Complainant", "Issue"],
+        "rows": [["A. Rahman", "blocked drain"]],
+    }
+    target = tmp_path / "custom.xlsx"
+
+    compile_custom_document(fmt="XLSX", payload=payload, target=target)
+
+    sheet = load_workbook(target).active
+    assert sheet.cell(row=1, column=1).value == "Complaint summary"
+    assert sheet.cell(row=2, column=1).value == "Complainant"
+    assert sheet.cell(row=2, column=2).value == "Issue"
+    assert sheet.cell(row=3, column=1).value == "A. Rahman"
+    assert sheet.cell(row=3, column=2).value == "blocked drain"

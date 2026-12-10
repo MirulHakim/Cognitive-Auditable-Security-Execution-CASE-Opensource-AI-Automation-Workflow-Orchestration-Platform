@@ -5,10 +5,12 @@ Audit contract in this module:
 * Emitted (mapped in catalogue.py): INTEGRATION_CONNECTED,
   INTEGRATION_DISCONNECTED (pattern A, same transaction), AUTH_FAILED and
   ACCESS_FORBIDDEN (pattern C, best effort).
-* Everything else that the old Node gateway tracked has no catalogue entry yet.
-  Those paths call `_pending_mapping`, which logs a structured, PII-free line
-  and carries a TODO for the Audit owner. No invalid action name is ever passed
-  to `log_event`.
+* Sign-in and operator lifecycle (ROOT_ADMIN_INITIALIZED, AUTHENTICATION_*,
+  OPERATOR_INVITED, OPERATOR_INVITATION_WITHDRAWN, INVITATION_ACCEPTED, and in
+  routes.py OPERATOR_REVOKED / OPERATOR_ROLE_CHANGED / OPERATOR_PROFILE_UPDATED)
+  are pattern C. Emails appear only as `email_hash`.
+* `_pending_mapping` stays as the structured fallback for any future action
+  that has no catalogue entry yet.
 """
 
 from __future__ import annotations
@@ -214,12 +216,14 @@ class AuthService:
         await self.store.touch_account(google_sub=profile.sub, email=profile.email)
 
         tokens = await self.issue_session(operator)
-        # TODO(audit-catalogue): awaiting teammate mapping for AUTHENTICATION_SUCCESS
-        _pending_mapping(
-            "AUTHENTICATION_SUCCESS",
-            actor_id=operator["operator_id"],
+        await _best_effort_log(
+            self.audit,
+            workspace_id=str(self.settings.workspace_id),
+            action=AuditAction.AUTHENTICATION_SUCCESS,
+            actor=str(operator["operator_id"]),
+            role=Role.from_db(operator["role"]).audit_value,
             target=f"operator:{operator['operator_id']}",
-            channel="GOOGLE",
+            details={"channel": "GOOGLE"},
             outcome="SUCCESS",
         )
         return operator, tokens
@@ -233,12 +237,14 @@ class AuthService:
             initial_admin_email=self.settings.initial_admin_email,
         )
         if bootstrapped is not None:
-            # TODO(audit-catalogue): awaiting teammate mapping for ROOT_ADMIN_INITIALIZED
-            _pending_mapping(
-                "ROOT_ADMIN_INITIALIZED",
-                actor_id=bootstrapped["operator_id"],
-                target=f"operator:{bootstrapped['operator_id']}",
+            await _best_effort_log(
+                self.audit,
+                workspace_id=str(self.settings.workspace_id),
+                action=AuditAction.ROOT_ADMIN_INITIALIZED,
+                actor=str(bootstrapped["operator_id"]),
                 role="ADMIN",
+                target=f"operator:{bootstrapped['operator_id']}",
+                details={"channel": "GOOGLE"},
                 outcome="SUCCESS",
             )
             return bootstrapped
@@ -337,12 +343,15 @@ class AuthService:
         if not operator_id:
             return
         await self.store.set_presence_offline(operator_id)
-        # TODO(audit-catalogue): awaiting teammate mapping for AUTHENTICATION_LOGOUT
-        _pending_mapping(
-            "AUTHENTICATION_LOGOUT",
-            actor_id=operator_id,
+        operator = await self.store.get_operator(operator_id)
+        await _best_effort_log(
+            self.audit,
+            workspace_id=str(self.settings.workspace_id),
+            action=AuditAction.AUTHENTICATION_LOGOUT,
+            actor=str(operator_id),
+            role=Role.from_db(operator["role"]).audit_value if operator else "SYSTEM",
             target=f"session:{operator_id}",
-            reason_code="USER_LOGOUT",
+            details={"reason_code": "USER_LOGOUT"},
             outcome="SUCCESS",
         )
 
@@ -587,29 +596,35 @@ class InvitationService:
             )
         except MailDeliveryError as exc:
             await self.store.revoke_invitation(str(invitation["invitation_id"]))
-            # TODO(audit-catalogue): awaiting teammate mapping for OPERATOR_INVITED
-            _pending_mapping(
-                "OPERATOR_INVITED",
-                actor_id=invited_by,
-                target=f"invitation:{invitation['invitation_id']}",
+            await _best_effort_log(
+                self.audit,
+                workspace_id=str(self.settings.workspace_id),
+                action=AuditAction.OPERATOR_INVITED,
+                actor=str(invited_by),
                 role="ADMIN",
-                email_hash=hash_email(email),
-                delivery="FAILED",
-                reason_code=exc.reason_code,
+                target=f"invitation:{invitation['invitation_id']}",
+                details={
+                    "email_hash": hash_email(email),
+                    "delivery": "FAILED",
+                    "reason_code": exc.reason_code,
+                },
                 outcome="FAILURE",
             )
             raise
 
-        # TODO(audit-catalogue): awaiting teammate mapping for OPERATOR_INVITED
-        _pending_mapping(
-            "OPERATOR_INVITED",
-            actor_id=invited_by,
-            target=f"invitation:{invitation['invitation_id']}",
+        await _best_effort_log(
+            self.audit,
+            workspace_id=str(self.settings.workspace_id),
+            action=AuditAction.OPERATOR_INVITED,
+            actor=str(invited_by),
             role="ADMIN",
-            email_hash=hash_email(email),
-            role_granted=role_enum.value.upper(),
-            delivery="SENT",
-            channel=channel,
+            target=f"invitation:{invitation['invitation_id']}",
+            details={
+                "email_hash": hash_email(email),
+                "role_granted": role_enum.value.upper(),
+                "delivery": "SENT",
+                "channel": channel,
+            },
             outcome="SUCCESS",
         )
         return {
@@ -627,13 +642,14 @@ class InvitationService:
         status = result["status"]
         if status == "ok":
             operator = result["operator"]
-            # TODO(audit-catalogue): awaiting teammate mapping for INVITATION_ACCEPTED
-            _pending_mapping(
-                "INVITATION_ACCEPTED",
-                actor_id=operator["operator_id"],
-                target=f"operator:{operator['operator_id']}",
+            await _best_effort_log(
+                self.audit,
+                workspace_id=str(self.settings.workspace_id),
+                action=AuditAction.INVITATION_ACCEPTED,
+                actor=str(operator["operator_id"]),
                 role=Role.from_db(operator["role"]).audit_value,
-                invitation_id=str(result["invitation"]["invitation_id"]),
+                target=f"operator:{operator['operator_id']}",
+                details={"invitation_id": str(result["invitation"]["invitation_id"])},
                 outcome="SUCCESS",
             )
             return {
@@ -662,13 +678,14 @@ class InvitationService:
         withdrawn = await self.store.withdraw_invitation(invitation_id, _utcnow())
         if withdrawn is None:
             raise InvitationError("INVITATION_NOT_PENDING", status_code=409)
-        # TODO(audit-catalogue): awaiting teammate mapping for OPERATOR_INVITATION_WITHDRAWN
-        _pending_mapping(
-            "OPERATOR_INVITATION_WITHDRAWN",
-            actor_id=actor_id,
-            target=f"invitation:{invitation_id}",
+        await _best_effort_log(
+            self.audit,
+            workspace_id=str(self.settings.workspace_id),
+            action=AuditAction.OPERATOR_INVITATION_WITHDRAWN,
+            actor=str(actor_id),
             role="ADMIN",
-            email_hash=hash_email(withdrawn["email"]),
+            target=f"invitation:{invitation_id}",
+            details={"email_hash": hash_email(withdrawn["email"])},
             outcome="SUCCESS",
         )
         return {"withdrawn": True, "invitation": public_invitation(withdrawn)}
@@ -881,10 +898,13 @@ class VaultService:
 
 # Public alias: routes use it for actions awaiting a catalogue entry.
 log_pending_mapping = _pending_mapping
+# Public alias: routes use it for operator-lifecycle events (pattern C).
+best_effort_log = _best_effort_log
 
 __all__ = [
     "AuthService",
     "log_pending_mapping",
+    "best_effort_log",
     "AuthFailure",
     "SessionTokens",
     "Mailer",

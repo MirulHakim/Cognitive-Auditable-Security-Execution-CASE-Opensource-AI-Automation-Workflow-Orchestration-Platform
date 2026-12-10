@@ -32,6 +32,9 @@ class AuditAction(str, Enum):
     JOB_RECEIVED = "JOB_RECEIVED"
     INGRESS_REJECTED_NOT_WHITELISTED = "INGRESS_REJECTED_NOT_WHITELISTED"
     INGRESS_REJECTED_DKIM_FAIL = "INGRESS_REJECTED_DKIM_FAIL"
+    # Ingress workflow-trigger routing (dispatcher.py) - amirul
+    WORKFLOW_TRIGGER_SCOPE_SKIPPED = "WORKFLOW_TRIGGER_SCOPE_SKIPPED"  # sender passed the gate, not this template's scope
+    WORKFLOW_TRIGGER_NO_MATCH = "WORKFLOW_TRIGGER_NO_MATCH"            # whitelisted message, no template triggered
     # Standardization - ain
     MESSAGE_STANDARDIZED = "MESSAGE_STANDARDIZED"
     STANDARDIZATION_FAILED = "STANDARDIZATION_FAILED"
@@ -67,9 +70,15 @@ class AuditAction(str, Enum):
     EXECUTION_CANCELLED = "EXECUTION_CANCELLED"  # a person stopped it (D5); then EXECUTION_CLOSED with CANCELLED
     EXECUTION_CLOSED = "EXECUTION_CLOSED"
     ATTACHMENT_EXTRACTED = "ATTACHMENT_EXTRACTED"
+    ATTACHMENT_UPLOADED = "ATTACHMENT_UPLOADED"  # file stored for a terminal Gmail/Telegram node
     # Output - samantha
     DOCUMENT_GENERATED = "DOCUMENT_GENERATED"
     JOB_DELIVERED = "JOB_DELIVERED"
+    # Document library (document_routes.py) - amirul
+    DOCUMENT_TEMPLATE_UPLOADED = "DOCUMENT_TEMPLATE_UPLOADED"
+    DOCUMENT_TEMPLATE_DELETED = "DOCUMENT_TEMPLATE_DELETED"
+    DOCUMENT_DOWNLOADED = "DOCUMENT_DOWNLOADED"
+    DOCUMENT_GENERATION_FAILED = "DOCUMENT_GENERATION_FAILED"
     # Integrations - amirul 
     INTEGRATION_CONNECTED = "INTEGRATION_CONNECTED"
     INTEGRATION_DISCONNECTED = "INTEGRATION_DISCONNECTED"
@@ -78,6 +87,16 @@ class AuditAction(str, Enum):
     AUTH_FAILED = "AUTH_FAILED"
     WHITELIST_ADDED = "WHITELIST_ADDED"
     WHITELIST_REMOVED = "WHITELIST_REMOVED"
+    # Authentication and operator lifecycle (security/) - amirul
+    ROOT_ADMIN_INITIALIZED = "ROOT_ADMIN_INITIALIZED"
+    AUTHENTICATION_SUCCESS = "AUTHENTICATION_SUCCESS"
+    AUTHENTICATION_LOGOUT = "AUTHENTICATION_LOGOUT"
+    OPERATOR_INVITED = "OPERATOR_INVITED"
+    OPERATOR_INVITATION_WITHDRAWN = "OPERATOR_INVITATION_WITHDRAWN"
+    INVITATION_ACCEPTED = "INVITATION_ACCEPTED"
+    OPERATOR_REVOKED = "OPERATOR_REVOKED"
+    OPERATOR_ROLE_CHANGED = "OPERATOR_ROLE_CHANGED"
+    OPERATOR_PROFILE_UPDATED = "OPERATOR_PROFILE_UPDATED"
     # Audit - ain
     AUDIT_INTEGRITY_VERIFIED = "AUDIT_INTEGRITY_VERIFIED"
     AUDIT_INTEGRITY_FAILED = "AUDIT_INTEGRITY_FAILED"
@@ -95,6 +114,8 @@ EVENT_TYPES: Mapping[AuditAction, AuditEventTypeEnum] = {
     A.JOB_RECEIVED: T.SYSTEM_ACTION,
     A.INGRESS_REJECTED_NOT_WHITELISTED: T.SECURITY_EVENT,
     A.INGRESS_REJECTED_DKIM_FAIL: T.SECURITY_EVENT,
+    A.WORKFLOW_TRIGGER_SCOPE_SKIPPED: T.SECURITY_EVENT,
+    A.WORKFLOW_TRIGGER_NO_MATCH: T.SYSTEM_ACTION,
     A.MESSAGE_STANDARDIZED: T.SYSTEM_ACTION,
     A.STANDARDIZATION_FAILED: T.SYSTEM_ACTION,
     A.DATA_STANDARDIZED: T.SYSTEM_ACTION,
@@ -124,14 +145,28 @@ EVENT_TYPES: Mapping[AuditAction, AuditEventTypeEnum] = {
     A.EXECUTION_CANCELLED: T.USER_ACTION,
     A.EXECUTION_CLOSED: T.STATE_CHANGE,
     A.ATTACHMENT_EXTRACTED: T.SYSTEM_ACTION,
+    A.ATTACHMENT_UPLOADED: T.USER_ACTION,
     A.DOCUMENT_GENERATED: T.SYSTEM_ACTION,
     A.JOB_DELIVERED: T.SYSTEM_ACTION,
+    A.DOCUMENT_TEMPLATE_UPLOADED: T.USER_ACTION,
+    A.DOCUMENT_TEMPLATE_DELETED: T.USER_ACTION,
+    A.DOCUMENT_DOWNLOADED: T.USER_ACTION,
+    A.DOCUMENT_GENERATION_FAILED: T.SYSTEM_ACTION,
     A.INTEGRATION_CONNECTED: T.USER_ACTION,
     A.INTEGRATION_DISCONNECTED: T.USER_ACTION,
     A.ACCESS_FORBIDDEN: T.SECURITY_EVENT,
     A.AUTH_FAILED: T.SECURITY_EVENT,
     A.WHITELIST_ADDED: T.SECURITY_EVENT,
     A.WHITELIST_REMOVED: T.SECURITY_EVENT,
+    A.ROOT_ADMIN_INITIALIZED: T.SECURITY_EVENT,
+    A.AUTHENTICATION_SUCCESS: T.SECURITY_EVENT,
+    A.AUTHENTICATION_LOGOUT: T.SECURITY_EVENT,
+    A.OPERATOR_INVITED: T.SECURITY_EVENT,
+    A.OPERATOR_INVITATION_WITHDRAWN: T.SECURITY_EVENT,
+    A.INVITATION_ACCEPTED: T.SECURITY_EVENT,
+    A.OPERATOR_REVOKED: T.SECURITY_EVENT,
+    A.OPERATOR_ROLE_CHANGED: T.SECURITY_EVENT,
+    A.OPERATOR_PROFILE_UPDATED: T.USER_ACTION,
     A.AUDIT_INTEGRITY_VERIFIED: T.INTEGRITY_EVENT,
     A.AUDIT_INTEGRITY_FAILED: T.INTEGRITY_EVENT,
     A.LINEAGE_VERIFIED: T.INTEGRITY_EVENT,
@@ -366,6 +401,63 @@ class IntegrationDetails(_Details):
     scope_label: Label
 
 
+# Whitelist and ingress (security/whitelist.py, ingress/dispatcher.py). Senders appear only as
+# identifier_hash (SHA-256 of the normalised address or chat id), never in raw form.
+class WhitelistChangeDetails(_Details):
+    scope: Literal["WORKSPACE", "PERSONAL"]
+    channel: Literal["GMAIL", "TELEGRAM"]
+    match_type: Literal["EXACT", "DOMAIN"]
+    identifier_hash: Hash
+
+
+# channel is plain text: the gate also rejects unknown or empty channels (BLOCKED_INVALID_CHANNEL).
+# matched_scope is sent as null on a block, so it must accept None.
+class IngressRejectedNotWhitelistedDetails(_Details):
+    channel: Annotated[StrictStr, Field(max_length=64)]
+    reason_code: Code
+    identifier_hash: Hash
+    matched_scope: Optional[StrictStr] = None
+
+
+class WorkflowTriggerDetails(_Details):
+    channel: Label
+    identifier_hash: Hash
+    reason_code: Code
+    request_ref: Hash  # already hashed by the dispatcher (a Telegram id embeds the chat id)
+
+
+class AttachmentUploadedDetails(_Details):
+    attachment_id: Id
+    mime_type: Label
+    size_bytes: Count
+
+
+class DocumentTemplateDeletedDetails(_Details):
+    template_id: Id
+    scope: Label
+    format: Label
+
+
+# document_routes.py sends different keys on success and on failure, so only the
+# keys both carry are required (success adds template_id, format, placeholder_count;
+# failure adds error_code).
+class DocumentTemplateUploadedDetails(_Details):
+    scope: Label
+    size_bytes: Count
+
+
+# A template download carries template_id, a generated one document_id (+ template_id or null).
+class DocumentDownloadedDetails(_Details):
+    scope: Label
+    format: Label
+    size_bytes: Count
+
+
+class DocumentGenerationFailedDetails(_Details):
+    template_id: Id
+    error_code: Code
+
+
 class AuditIntegrityVerifiedDetails(_Details):
     verification_id: Id
     events_checked: Count
@@ -413,6 +505,16 @@ REQUIRED_DETAILS: Mapping[AuditAction, type[BaseModel]] = {
     A.EXECUTION_CLOSED: ExecutionClosedDetails,
     A.INTEGRATION_CONNECTED: IntegrationDetails,
     A.INTEGRATION_DISCONNECTED: IntegrationDetails,
+    A.WHITELIST_ADDED: WhitelistChangeDetails,
+    A.WHITELIST_REMOVED: WhitelistChangeDetails,
+    A.INGRESS_REJECTED_NOT_WHITELISTED: IngressRejectedNotWhitelistedDetails,
+    A.WORKFLOW_TRIGGER_SCOPE_SKIPPED: WorkflowTriggerDetails,
+    A.WORKFLOW_TRIGGER_NO_MATCH: WorkflowTriggerDetails,
+    A.ATTACHMENT_UPLOADED: AttachmentUploadedDetails,
+    A.DOCUMENT_TEMPLATE_DELETED: DocumentTemplateDeletedDetails,
+    A.DOCUMENT_TEMPLATE_UPLOADED: DocumentTemplateUploadedDetails,
+    A.DOCUMENT_DOWNLOADED: DocumentDownloadedDetails,
+    A.DOCUMENT_GENERATION_FAILED: DocumentGenerationFailedDetails,
     A.AUDIT_INTEGRITY_VERIFIED: AuditIntegrityVerifiedDetails,
     A.AUDIT_INTEGRITY_FAILED: AuditIntegrityFailedDetails,
     A.PROVENANCE_RECORDED: ProvenanceRecordedDetails,

@@ -1,6 +1,10 @@
 import type {
   ApiErrorDetails,
   AuditEvent,
+  AuditExecution,
+  AuditExecutionDetail,
+  AuditIntegrity,
+  AuditLineageResult,
   AuditPage,
   AuditOutcome,
   AuditVerification,
@@ -42,26 +46,11 @@ import type {
  */
 const BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? "";
 
-/** "Signed in" identity: a member id or a whitelisted email. */
-const IDENTITY_KEY = "case.identity";
-
-export const DEMO_IDENTITIES: { identifier: string; label: string; role: string }[] = [
-  { identifier: "aisyah@workspace.local", label: "Aisyah — Admin", role: "admin" },
-  { identifier: "aiman@workspace.local", label: "Aiman — Operator", role: "operator" },
-  { identifier: "chong@workspace.local", label: "Chong — Auditor", role: "auditor" },
-];
-
-export function getIdentity(): string | null {
-  return localStorage.getItem(IDENTITY_KEY);
-}
-
-export function setIdentity(identifier: string): void {
-  localStorage.setItem(IDENTITY_KEY, identifier);
-}
-
-export function clearIdentity(): void {
-  localStorage.removeItem(IDENTITY_KEY);
-}
+/**
+ * Identity lives only in the gateway's HttpOnly cookies. Every request below
+ * sends them with `credentials: "include"`; the Workflow API never receives a
+ * user-supplied identity header, because the backend would not trust one.
+ */
 
 /**
  * Google sign-in is a full-page navigation: the gateway sets HttpOnly cookies
@@ -101,6 +90,30 @@ export async function signOutSession(): Promise<void> {
   }).catch(() => undefined);
 }
 
+/** The gateway's `{ error: { code, message, details } }` envelope. */
+interface ApiErrorEnvelope {
+  error?: {
+    code?: string;
+    message?: string;
+    details?: ApiErrorDetails;
+  };
+}
+
+/**
+ * Reads a JSON body without assuming every response is JSON. A proxy's HTML
+ * error page, a plain-text gateway failure or an empty body must not turn into
+ * a SyntaxError that hides the real HTTP status.
+ */
+async function readResponseBody<T>(response: Response): Promise<T | null> {
+  const text = await response.text();
+  if (!text.trim()) return null;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
+
 /** Error carrying the server's structured payload so the UI can render it. */
 export class ApiError extends Error {
   readonly status: number;
@@ -128,14 +141,10 @@ async function request<T>(
   init: RequestInit = {},
   allowRefresh = true,
 ): Promise<T> {
-  const identity = getIdentity();
   const headers: Record<string, string> = {
     "content-type": "application/json",
     ...((init.headers as Record<string, string> | undefined) ?? {}),
   };
-  // Kept for the dev-only identity switch. The gateway strips this header and
-  // replaces it with the identity from the verified JWT session.
-  if (identity) headers["x-operator-id"] = identity;
 
   const response = await fetch(`${BASE}${path}`, {
     ...init,
@@ -157,8 +166,7 @@ async function request<T>(
     }
   }
 
-  const text = await response.text();
-  const payload = text ? JSON.parse(text) : null;
+  const payload = await readResponseBody<ApiErrorEnvelope & T>(response);
 
   if (!response.ok) {
     const error = payload?.error;
@@ -443,6 +451,29 @@ export async function getTemplate(id: string): Promise<Template> {
   return payload.template;
 }
 
+/** Every version with the same name, newest first (lineage for the reviewer). */
+export async function listTemplateVersions(id: string): Promise<Template[]> {
+  const payload = await request<{ versions: Template[] }>(
+    `/api/templates/${encodeURIComponent(id)}/versions`,
+  );
+  return payload.versions;
+}
+
+/**
+ * D6: an approved template is never edited; a change becomes a new version.
+ * The server refuses a non-approved source with 409.
+ */
+export async function createTemplateVersion(
+  id: string,
+  name?: string,
+): Promise<Template> {
+  const payload = await request<{ template: Template }>(
+    `/api/templates/${encodeURIComponent(id)}/versions`,
+    { method: "POST", body: JSON.stringify(name ? { name } : {}) },
+  );
+  return payload.template;
+}
+
 export async function createTemplate(body: {
   name: string;
   steps: unknown[];
@@ -486,6 +517,72 @@ export async function generateTemplate(prompt: string): Promise<GenerateResult> 
     return { kind: "clarification", question: payload.question };
   }
   return { kind: "template", template: payload.template };
+}
+
+export interface RequestFact {
+  field: string;
+  value: string;
+}
+
+/** Structured facts the AI read from the request; assumptions are separate. */
+export interface RequestExtraction {
+  language: "en" | "ms" | "unknown";
+  intent: string | null;
+  caseType: string | null;
+  urgency: "LOW" | "NORMAL" | "HIGH" | "URGENT";
+  facts: RequestFact[];
+  assumptions: string[];
+  missingFields: string[];
+  clarificationQuestion: string | null;
+}
+
+export type RequestDraftResult =
+  | { kind: "clarification"; question: string; extraction: RequestExtraction }
+  | {
+      kind: "drafted";
+      template: Template;
+      executionId: string;
+      extraction: RequestExtraction;
+    };
+
+/**
+ * Draft a template for one unmatched request, only when an operator asks.
+ *
+ * The request id is the `executionId` the classification reported. Missing
+ * details come back as a question before any template is created; a draft stays
+ * pending and inactive and runs once for that request.
+ */
+export async function draftForRequest(
+  executionId: string,
+  text: string,
+): Promise<RequestDraftResult> {
+  const payload = await request<{
+    status: "STARTED" | "CLARIFICATION";
+    executionId: string;
+    question?: string;
+    template?: Template;
+    extraction: RequestExtraction;
+  }>(`/api/ai/requests/${encodeURIComponent(executionId)}/draft`, {
+    method: "POST",
+    body: JSON.stringify({ text }),
+  });
+
+  if (payload.status === "CLARIFICATION") {
+    return {
+      kind: "clarification",
+      question: payload.question ?? payload.extraction.clarificationQuestion ?? "",
+      extraction: payload.extraction,
+    };
+  }
+  if (!payload.template) {
+    throw new Error("The server did not return the drafted template.");
+  }
+  return {
+    kind: "drafted",
+    template: payload.template,
+    executionId: payload.executionId,
+    extraction: payload.extraction,
+  };
 }
 
 export async function approveTemplate(id: string, comments?: string): Promise<Template> {
@@ -579,26 +676,22 @@ export async function uploadIntake(
   instanceId: string,
   file: File,
 ): Promise<InstanceDetail> {
-  const identity = getIdentity();
   const body = new FormData();
   body.append("file", file);
 
   let response = await fetch(`${BASE}/api/instances/${instanceId}/intake`, {
     method: "POST",
-    headers: identity ? { "x-operator-id": identity } : {},
     body,
     credentials: "include",
   });
   if (response.status === 401 && (await refreshSession())) {
     response = await fetch(`${BASE}/api/instances/${instanceId}/intake`, {
       method: "POST",
-      headers: identity ? { "x-operator-id": identity } : {},
       body,
       credentials: "include",
     });
   }
-  const text = await response.text();
-  const payload = text ? JSON.parse(text) : null;
+  const payload = await readResponseBody<ApiErrorEnvelope & InstanceDetail>(response);
 
   if (!response.ok) {
     const error = payload?.error;
@@ -629,7 +722,6 @@ export async function uploadDocumentTemplate(input: {
   name?: string;
   description?: string;
 }): Promise<DocumentTemplate> {
-  const identity = getIdentity();
   const body = new FormData();
   body.append("file", input.file);
   body.append("scope", input.scope);
@@ -639,7 +731,6 @@ export async function uploadDocumentTemplate(input: {
   const send = () =>
     fetch(`${BASE}/api/documents/templates`, {
       method: "POST",
-      headers: identity ? { "x-operator-id": identity } : {},
       body,
       credentials: "include",
     });
@@ -648,8 +739,9 @@ export async function uploadDocumentTemplate(input: {
   if (response.status === 401 && (await refreshSession())) {
     response = await send();
   }
-  const text = await response.text();
-  const payload = text ? JSON.parse(text) : null;
+  const payload = await readResponseBody<
+    ApiErrorEnvelope & { template: DocumentTemplate }
+  >(response);
   if (!response.ok) {
     const error = payload?.error;
     throw new ApiError(
@@ -675,10 +767,8 @@ export async function downloadDocument(
   documentId: string,
   fallbackName: string,
 ): Promise<void> {
-  const identity = getIdentity();
   const send = () =>
     fetch(`${BASE}/api/documents/${kind}/${encodeURIComponent(documentId)}/download`, {
-      headers: identity ? { "x-operator-id": identity } : {},
       credentials: "include",
     });
   let response = await send();
@@ -729,14 +819,12 @@ export async function testGenerateDocument(
 export async function uploadWorkflowAttachment(
   file: File,
 ): Promise<WorkflowAttachment> {
-  const identity = getIdentity();
   const body = new FormData();
   body.append("file", file);
 
   const send = () =>
     fetch(`${BASE}/api/attachments`, {
       method: "POST",
-      headers: identity ? { "x-operator-id": identity } : {},
       body,
       credentials: "include",
     });
@@ -745,8 +833,9 @@ export async function uploadWorkflowAttachment(
   if (response.status === 401 && (await refreshSession())) {
     response = await send();
   }
-  const text = await response.text();
-  const payload = text ? JSON.parse(text) : null;
+  const payload = await readResponseBody<
+    ApiErrorEnvelope & { attachment: WorkflowAttachment }
+  >(response);
 
   if (!response.ok) {
     const error = payload?.error;
@@ -761,18 +850,16 @@ export async function uploadWorkflowAttachment(
 }
 
 /**
- * Opens the file a `document` step produced. Fetched with the identity header
- * (a plain link would drop it), then shown via a blob URL.
+ * Opens the file a `document` step produced. Fetched with the session cookies
+ * (so an expired access cookie can be refreshed), then shown via a blob URL.
  */
 export async function openInstanceDocument(
   instanceId: string,
   stepId: string,
 ): Promise<void> {
-  const identity = getIdentity();
   let response = await fetch(
     `${BASE}/api/instances/${instanceId}/documents/${stepId}`,
     {
-      headers: identity ? { "x-operator-id": identity } : {},
       credentials: "include",
     },
   );
@@ -780,8 +867,7 @@ export async function openInstanceDocument(
     response = await fetch(
       `${BASE}/api/instances/${instanceId}/documents/${stepId}`,
       {
-        headers: identity ? { "x-operator-id": identity } : {},
-        credentials: "include",
+          credentials: "include",
       },
     );
   }
@@ -827,6 +913,8 @@ interface RawAuditEvent {
   details: Record<string, unknown>;
   previous_hash: string;
   current_hash: string;
+  execution_id: string | null;
+  source: string;
 }
 
 function mapAuditEvent(raw: RawAuditEvent): AuditEvent {
@@ -843,6 +931,113 @@ function mapAuditEvent(raw: RawAuditEvent): AuditEvent {
     details: raw.details ?? {},
     prevHash: raw.previous_hash,
     hash: raw.current_hash,
+    executionId: raw.execution_id ?? null,
+    source: raw.source,
+  };
+}
+
+/** GET /executions row (snake_case, as the audit module sends it). */
+interface RawAuditExecution {
+  execution_id: string;
+  event_count: number;
+  first_event_at: string;
+  last_event_at: string;
+  last_action: string;
+  provenance_id: string | null;
+  summary: { objective: string; decision: string; approvals: string[]; result: string } | null;
+  integrity_status: AuditIntegrity;
+  last_lineage_check_at: string | null;
+}
+
+function mapAuditExecution(raw: RawAuditExecution): AuditExecution {
+  return {
+    executionId: raw.execution_id,
+    eventCount: raw.event_count,
+    firstEventAt: raw.first_event_at,
+    lastEventAt: raw.last_event_at,
+    lastAction: raw.last_action,
+    provenanceId: raw.provenance_id ?? null,
+    summary: raw.summary ?? null,
+    integrity: raw.integrity_status,
+    lastLineageCheckAt: raw.last_lineage_check_at ?? null,
+  };
+}
+
+/** Jobs (one per execution_id), newest first. The backend allows at most 100 per page. */
+export async function listAuditExecutions(
+  options: { limit?: number; offset?: number } = {},
+): Promise<{ executions: AuditExecution[]; total: number }> {
+  const params = new URLSearchParams();
+  if (options.limit !== undefined) params.set("limit", String(options.limit));
+  if (options.offset !== undefined) params.set("offset", String(options.offset));
+  const query = params.toString();
+  const payload = await request<{
+    success: true;
+    data: RawAuditExecution[];
+    metadata: { total: number };
+  }>(`/api/v1/audit/executions${query ? `?${query}` : ""}`);
+  return { executions: payload.data.map(mapAuditExecution), total: payload.metadata.total };
+}
+
+/** One job: every event (oldest first) and the seal of its provenance record. */
+export async function getAuditExecution(executionId: string): Promise<AuditExecutionDetail> {
+  const payload = await request<{
+    success: true;
+    data: {
+      execution: RawAuditExecution;
+      events: RawAuditEvent[];
+      provenance: {
+        provenance_id: string;
+        lineage_hash: string;
+        record_hash: string;
+        sealed_at: string;
+        event_ids: string[];
+      } | null;
+    };
+  }>(`/api/v1/audit/executions/${encodeURIComponent(executionId)}`);
+  const { execution, events, provenance } = payload.data;
+  return {
+    execution: mapAuditExecution(execution),
+    events: events.map(mapAuditEvent),
+    seal: provenance
+      ? {
+          provenanceId: provenance.provenance_id,
+          lineageHash: provenance.lineage_hash,
+          recordHash: provenance.record_hash,
+          sealedAt: provenance.sealed_at,
+          eventCount: provenance.event_ids.length,
+        }
+      : null,
+  };
+}
+
+/**
+ * Re-check one sealed job (audit:verify). The backend logs the result as
+ * LINEAGE_VERIFIED or LINEAGE_VERIFICATION_FAILED; a job that was never sealed
+ * answers 409 NOT_SEALED.
+ */
+export async function verifyLineage(executionId: string): Promise<AuditLineageResult> {
+  const payload = await request<{
+    success: true;
+    data: {
+      status: "VALID" | "INVALID";
+      events_checked: number;
+      problems: { reason: string; seq: number | null; detail: string | null }[];
+      verified_at: string;
+    };
+  }>(`/api/v1/audit/executions/${encodeURIComponent(executionId)}/verify-lineage`, {
+    method: "POST",
+  });
+  const result = payload.data;
+  return {
+    valid: result.status === "VALID",
+    eventsChecked: result.events_checked,
+    problems: result.problems.map((problem) => ({
+      reason: problem.reason,
+      seq: problem.seq ?? null,
+      detail: problem.detail ?? null,
+    })),
+    verifiedAt: result.verified_at,
   };
 }
 
@@ -899,4 +1094,43 @@ export async function verifyAudit(): Promise<AuditVerification> {
     checkedAt: result.verified_at,
     headHash: result.head_hash,
   };
+}
+
+/**
+ * Server-side audit export (auditor only). The backend checks the role, logs
+ * AUDIT_EXPORTED and stores the file hash BEFORE it returns the file, so every
+ * export is on the record. `request()` cannot be used: the answer is a file,
+ * not JSON.
+ */
+export async function exportAudit(
+  format: "JSON" | "PDF" = "JSON",
+  allowRefresh = true,
+): Promise<{ blob: Blob; fileName: string }> {
+  const response = await fetch(`${BASE}/api/v1/audit/export`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ format }),
+    credentials: "include",
+  });
+
+  if (response.status === 401 && allowRefresh && (await refreshSession())) {
+    return exportAudit(format, false);
+  }
+
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    const error = payload?.error;
+    throw new ApiError(
+      response.status,
+      error?.code ?? "UNKNOWN",
+      error?.message ?? `Export failed (${response.status}).`,
+      error?.details ?? {},
+    );
+  }
+
+  const disposition = response.headers.get("content-disposition") ?? "";
+  const fileName =
+    /filename="([^"]+)"/.exec(disposition)?.[1] ??
+    `case-audit-export.${format.toLowerCase()}`;
+  return { blob: await response.blob(), fileName };
 }

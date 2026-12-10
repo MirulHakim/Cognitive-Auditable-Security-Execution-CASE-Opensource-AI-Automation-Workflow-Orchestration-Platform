@@ -9,10 +9,12 @@ from fastapi import FastAPI, Request
 
 from ..ai_intent.llm import LlmClient, get_llm_client
 from ..audit.port import AuditLogger, NullAuditLogger
+from ..integrations import DeliveryService
 from ..security.services import VaultService
 from ..storage.database import Database
 from .config import WorkflowSettings, get_workflow_settings
 from .db_query import run_query
+from .delivery_outbox import DeliveryOutbox
 from .document_repo import DocumentRepo
 from .document_service import DocumentService
 from .engine import WorkflowEngine
@@ -33,6 +35,8 @@ class WorkflowContext:
     documents: DocumentRepo
     document_service: DocumentService
     engine: WorkflowEngine
+    # None only for an engine built without a database (unit tests).
+    delivery_outbox: DeliveryOutbox | None = None
 
 
 def build_workflow_context(
@@ -53,12 +57,16 @@ def build_workflow_context(
     async def query_runner(table: str, column: str, value: str, limit: int) -> list[dict[str, Any]]:
         return await run_query(database, table, column, value, limit)
 
+    delivery = DeliveryService(vault)
+    outbox = DeliveryOutbox(database, delivery)
     engine = WorkflowEngine(
         checkpointer=checkpointer,
         llm=client,
         vault=vault,
         query_runner=query_runner,
         document_service=document_service,
+        delivery=delivery,
+        outbox=outbox,
     )
     instance_service = InstanceService(
         database,
@@ -79,6 +87,7 @@ def build_workflow_context(
         documents=documents,
         document_service=document_service,
         engine=engine,
+        delivery_outbox=outbox,
     )
 
 

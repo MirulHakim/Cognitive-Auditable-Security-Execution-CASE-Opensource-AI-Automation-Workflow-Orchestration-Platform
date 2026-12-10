@@ -14,8 +14,10 @@ CASE combines:
 - **AI intent** — local Ollama drafting, template matching, document content and file intake.
 - **Audit** — a hash-chained, append-only audit trail with provenance and integrity verification.
 
-There is no Node API or auth gateway. The legacy `template-module/` tree was
-removed after the unification; every route is served by `backend/`.
+The tracked application has no Node API or auth gateway; every route is served by
+`backend/`. The original Node/Express `template-module` was retired once its behaviour
+was ported into `backend/src/workflow` and `backend/src/ai_intent`; the official
+`develop` branch never contained it. See `docs/workflow/CLEANUP_INVENTORY.md`.
 
 ---
 
@@ -31,7 +33,7 @@ CASE-Platform/
 │   │   ├── audit/               # hash chain, provenance, verification, export
 │   │   ├── storage/             # async pool, migration runner, checkpoint setup
 │   │   └── document_generators/ # PDF, Word, Excel builders
-│   ├── migrations/              # numbered SQL (001–008), applied in order
+│   ├── migrations/              # numbered SQL (001–014), applied in order
 │   ├── db/init/                 # one-time Postgres roles and database
 │   ├── tests/                   # security, workflow, AI and audit suites
 │   ├── server.py                # unified FastAPI app
@@ -134,9 +136,11 @@ cd backend
 python -m pytest tests -q
 ```
 
-The workflow tests use `MemorySaver` and stubs; they do not need a live database.
-PostgreSQL-backed audit integration tests are skipped when the database is not
-reachable.
+The suite runs against the isolated PostgreSQL test database (set
+`CASE_TEST_ADMIN_URL`); Ollama and external delivery are mocked, while audit writes are
+real. After the `origin/develop` merge (`6fe62e52`) the backend suite has **1158 passing
+tests** (Audit subset: 566), including the 132 PostgreSQL-backed integration tests. A live
+provider send, live Ollama generation and OCR are still not part of the suite.
 
 Dashboard typecheck and build:
 

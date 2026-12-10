@@ -922,24 +922,48 @@ def custom_schema(fmt: str) -> dict[str, Any]:
     return schema
 
 
+# Header words the prompt used to show as an example. A model with thinking
+# off copied them into a workbook instead of the case data (live qwen3.5:9b
+# answered headers ["Column"] and rows [["value"]] for a real complaint), so
+# they are recognised and never compiled as content.
+EXAMPLE_HEADERS = frozenset({"column", "column name", "header", "field", "value"})
+
+
+def echoes_the_shape(payload: dict[str, Any]) -> bool:
+    """True when the model copied the prompt's example cells instead of data.
+
+    Only a table answer can be checked this way: an answer whose every header is
+    an example word carries no real column names, so it is not case data.
+    """
+    headers = payload.get("headers")
+    if not isinstance(headers, list) or not headers:
+        return False
+    words = {str(item).strip().lower() for item in headers}
+    return bool(words) and words <= EXAMPLE_HEADERS
+
+
 async def synthesize_custom_payload(
     llm: LlmClient,
     fmt: str,
     context: dict[str, Any],
     instructions: str | None,
 ) -> tuple[dict[str, Any], bool, str | None]:
-    schema = custom_schema(fmt)
     chosen = fmt.upper()
     shape = (
-        '{"title": "...", "subtitle": "...", "content": "plain text with short paragraphs"}'
+        '{"title": "<short document title>", "subtitle": "<one line, optional>", '
+        '"content": "<the document body, as plain text paragraphs>"}'
         if chosen in {"DOCX", "PDF"}
-        else '{"title": "...", "headers": ["Column"], "rows": [["value"]]}'
+        else '{"title": "<short workbook title>", "headers": ["<column name>", ...], '
+        '"rows": [["<cell value>", ...], ...]}'
         if chosen == "XLSX"
-        else '{"title": "...", "content": {...or a structured JSON value...}}'
+        else '{"title": "<short title>", "content": <structured JSON value>}'
     )
     prompt = (
         "Create the data for a document from the workflow facts below. Return ONE "
-        "JSON object only. Do not invent facts.\n\n"
+        "JSON object only. Do not invent facts.\n"
+        "Fill that shape with the real values from the workflow data: each header "
+        "is a real column name for this case and each row holds that case's real "
+        "values. Never copy the field names or the example wording.\n\n"
         f"Output format: {chosen}\nRequired shape: {shape}\n"
         + (f"Instructions: {instructions.strip()}\n" if instructions and instructions.strip() else "")
         + f"Workflow data (JSON):\n{json.dumps(context, ensure_ascii=False, default=str)[:24000]}\n"
@@ -948,6 +972,10 @@ async def synthesize_custom_payload(
         payload = await llm.generate_json(prompt, temperature=0.1)
         if not isinstance(payload, dict):
             raise DocumentError("DOCUMENT_PAYLOAD_INVALID", "The AI returned an invalid payload.")
+        if chosen == "XLSX" and echoes_the_shape(payload):
+            # The answer is the prompt's example, not this case's data: compile
+            # the grounded fallback below instead of an empty table.
+            raise LlmUnavailable("OLLAMA_PLACEHOLDER_ANSWER")
         return payload, True, llm.model_name
     except LlmUnavailable:
         case = context.get("case") if isinstance(context.get("case"), dict) else {}
@@ -1121,6 +1149,7 @@ __all__ = [
     "compile_custom_document",
     "compile_document",
     "custom_schema",
+    "echoes_the_shape",
     "extract_template_schema",
     "fallback_payload",
     "format_from_filename",

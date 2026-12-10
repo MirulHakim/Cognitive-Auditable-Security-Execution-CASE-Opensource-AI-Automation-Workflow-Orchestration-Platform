@@ -144,16 +144,27 @@ class SecuritySettings:
         return bool(self.smtp_host and self.smtp_from)
 
     def resolved_jwt_secret(self) -> str:
-        """Fail closed in production; generate an ephemeral dev secret otherwise."""
+        """Fail closed in production; otherwise one ephemeral secret per process.
+
+        Generating a fresh secret per call would sign a token with one key and
+        verify it with another, so no development session could survive its own
+        first request.
+        """
+        global _EPHEMERAL_JWT_SECRET
         if self.jwt_secret:
             return self.jwt_secret
         if self.is_production:
             raise RuntimeError("AUTH_JWT_SECRET is required in production")
-        logger.warning(
-            "AUTH_JWT_SECRET is not set: using an ephemeral development secret; "
-            "all sessions end when the process restarts"
-        )
-        return secrets.token_urlsafe(48)
+        if _EPHEMERAL_JWT_SECRET is None:
+            logger.warning(
+                "AUTH_JWT_SECRET is not set: using an ephemeral development secret; "
+                "all sessions end when the process restarts"
+            )
+            _EPHEMERAL_JWT_SECRET = secrets.token_urlsafe(48)
+        return _EPHEMERAL_JWT_SECRET
+
+
+_EPHEMERAL_JWT_SECRET: str | None = None
 
 
 @lru_cache(maxsize=1)
