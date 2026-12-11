@@ -17,6 +17,7 @@ import httpx
 from ..ai_intent.content import generate_body
 from ..ai_intent.file_reader import FileReadError, read_upload
 from ..ai_intent.llm import LlmClient, LlmUnavailable
+from ..ai_intent.untrusted import UNTRUSTED_DATA_SYSTEM, wrap_document
 from ..standardization.utils import sha256_hex
 from .config import get_workflow_settings
 from .document_engine import DocumentError
@@ -77,10 +78,18 @@ _CONDITION = re.compile(
 
 
 class StepFailure(Exception):
-    def __init__(self, code: str, message: str) -> None:
+    """A deterministic step failure.
+
+    `fields` names the configured case fields that caused the failure (for a
+    validation step, the ones that are missing). It holds field *names*, never
+    their values, so it is safe to return to the caller.
+    """
+
+    def __init__(self, code: str, message: str, fields: list[str] | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.fields = list(fields) if fields else None
 
 
 def _event(step: dict[str, Any], status: str, result: dict[str, Any], by: str | None = None) -> dict[str, Any]:
@@ -101,6 +110,40 @@ def _lookup(step: dict[str, Any], key: str, default: Any = None) -> Any:
     if key in step and step[key] is not None:
         return step[key]
     return _config(step).get(key, default)
+
+
+_MISSING = object()
+
+
+def _resolve_field(case_input: dict[str, Any], field: str) -> Any:
+    """The value of a configured field, or `_MISSING`.
+
+    The complete literal key wins, because the intake step stores its reading
+    as one dotted key such as `intake.intake-1`. Only when that key does not
+    exist is the name treated as a dotted path into nested mappings.
+    """
+    if field in case_input:
+        return case_input[field]
+    value: Any = case_input
+    parts = field.split(".")
+    if len(parts) < 2:
+        return _MISSING
+    for part in parts:
+        if not isinstance(value, dict) or part not in value:
+            return _MISSING
+        value = value[part]
+    return value
+
+
+def _field_present(value: Any) -> bool:
+    """None, blank text and empty containers are missing; everything else is not."""
+    if value is _MISSING or value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple, dict, set)):
+        return bool(value)
+    return True
 
 
 def _input_text(state: dict[str, Any]) -> str:
@@ -175,11 +218,16 @@ async def execute_step(
 
     if step_type == "validation":
         required = [str(item) for item in (config.get("requiredFields") or [])]
-        missing = [field for field in required if not str(case_input.get(field, "")).strip()]
+        missing = [
+            field
+            for field in required
+            if not _field_present(_resolve_field(case_input, field))
+        ]
         if missing:
             raise StepFailure(
                 "VALIDATION_FAILED",
                 f"Required case details are missing: {', '.join(missing)}.",
+                fields=missing,
             )
         return _event(step, "COMPLETED", {"note": "All required details are present.", "checked": required})
 
@@ -207,8 +255,9 @@ async def execute_step(
             raise StepFailure("LLM_INSTRUCTION_MISSING", "This AI step needs an instruction.")
         try:
             text = await llm.generate_text(
-                f"Instruction: {instruction}\n\nCase data:\n{_input_text(state)}"
+                f"Instruction: {instruction}\n\nCase data:\n{wrap_document(_input_text(state))}"
                 f"{_automatic_delivery_contract(state, step)}\n\nAnswer:",
+                system=UNTRUSTED_DATA_SYSTEM,
                 temperature=float(config.get("temperature") or 0.2),
             )
             return _event(
@@ -427,6 +476,8 @@ def attachment_event(step: dict[str, Any], submission: dict[str, Any]) -> dict[s
             "text": submission.get("text", "")[:4000],
             "aiSummary": submission.get("aiSummary"),
             "fileHash": submission.get("fileHash"),
+            "factCount": int(submission.get("factCount") or 0),
+            "extractionStatus": submission.get("extractionStatus") or "SKIPPED",
         },
         by=submission.get("by"),
     )

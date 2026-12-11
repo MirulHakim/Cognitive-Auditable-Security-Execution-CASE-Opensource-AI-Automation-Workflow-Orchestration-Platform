@@ -28,6 +28,7 @@ from uuid import uuid4
 from xml.etree import ElementTree
 
 from ..ai_intent.llm import LlmClient, LlmUnavailable
+from ..ai_intent.untrusted import UNTRUSTED_DATA_SYSTEM, wrap_document
 from ..standardization.utils import sha256_hex
 from .config import get_workflow_settings
 
@@ -515,8 +516,9 @@ def schema_prompt(schema: dict[str, Any], context: dict[str, Any], instructions:
         f"Placeholders: {', '.join(fields) if fields else '(none — return an object with a content field)'}\n"
         + (("Repeating blocks:\n" + "\n".join(loop_lines) + "\n") if loop_lines else "")
         + (f"Instructions: {instructions.strip()}\n" if instructions and instructions.strip() else "")
-        + f"\nWorkflow data (JSON):\n{json.dumps(context, ensure_ascii=False, default=str)[:24000]}\n\n"
-        "Return the JSON object now:"
+        + "\nWorkflow data (JSON):\n"
+        + wrap_document(json.dumps(context, ensure_ascii=False, default=str)[:24000])
+        + "\n\nReturn the JSON object now:"
     )
 
 
@@ -583,6 +585,7 @@ async def synthesize_payload(
     try:
         payload = await llm.generate_json(
             schema_prompt(schema, context, instructions),
+            system=UNTRUSTED_DATA_SYSTEM,
             temperature=0.1,
         )
         return _normalise_payload(schema, payload), True, llm.model_name
@@ -966,10 +969,14 @@ async def synthesize_custom_payload(
         "values. Never copy the field names or the example wording.\n\n"
         f"Output format: {chosen}\nRequired shape: {shape}\n"
         + (f"Instructions: {instructions.strip()}\n" if instructions and instructions.strip() else "")
-        + f"Workflow data (JSON):\n{json.dumps(context, ensure_ascii=False, default=str)[:24000]}\n"
+        + "Workflow data (JSON):\n"
+        + wrap_document(json.dumps(context, ensure_ascii=False, default=str)[:24000])
+        + "\n"
     )
     try:
-        payload = await llm.generate_json(prompt, temperature=0.1)
+        payload = await llm.generate_json(
+            prompt, system=UNTRUSTED_DATA_SYSTEM, temperature=0.1
+        )
         if not isinstance(payload, dict):
             raise DocumentError("DOCUMENT_PAYLOAD_INVALID", "The AI returned an invalid payload.")
         if chosen == "XLSX" and echoes_the_shape(payload):

@@ -176,6 +176,7 @@ class InstanceRepo:
         failure_code: str | None = None,
         closed: bool = False,
         if_open: bool = False,
+        input_data: dict[str, Any] | None = None,
         session: AsyncConnection | None = None,
     ) -> bool:
         """Write the run's position; return whether the row was still open.
@@ -188,6 +189,7 @@ class InstanceRepo:
             cur = await conn.execute(
                 "UPDATE workflow_instances SET status = %s, current_step = %s, cursor_index = %s, "
                 "       final_status = %s, failure_code = %s, "
+                "       input = input || %s::jsonb, "
                 "       closed_at = CASE WHEN %s THEN now() ELSE closed_at END, "
                 "       updated_at = now() "
                 " WHERE instance_id = %s AND (%s = FALSE OR closed_at IS NULL)",
@@ -197,6 +199,7 @@ class InstanceRepo:
                     cursor,
                     final_status,
                     failure_code,
+                    json.dumps(input_data or {}),
                     closed,
                     instance_id,
                     if_open,

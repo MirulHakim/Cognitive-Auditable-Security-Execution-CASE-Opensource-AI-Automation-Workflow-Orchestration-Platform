@@ -51,6 +51,68 @@ this document.
 | **Locally verified** | Ran on this machine against real PostgreSQL/routes | backend 1158 tests (132 PostgreSQL-backed integration tests), audit 566 tests, dashboard build, HTTP contracts for intake/attachments/health/match/versions/document deletion |
 | **Externally verified** | A real third party accepted the action | **None.** No live Gmail, Telegram, Ollama generation, Tesseract OCR or Google sign-in was performed |
 
+### 0.1 P2 — untrusted OCR intake hardening (CLOSED 2026-12-11)
+
+**Status: closed.** P2 covered three phases, all reviewed: P2 (implementation), P2.1
+(targeted remediation of the review findings), P2.2 (independent read-only verification).
+The P2.2 verdict is **PASS WITH FINDINGS**; only low and delivery items remain.
+
+| Phase | Scope | Result |
+|---|---|---|
+| P2 | OCR reader hardening, untrusted-prompt boundary, intake fact extraction | done |
+| P2.1 | H2 delimiter escaping, M1 pre-decode guard, M2 post-upscale pixel cap | done |
+| P2.2 | Independent read-only verification, no code change | PASS WITH FINDINGS |
+
+**What changed** (branch `feature/ai-intent-2`, HEAD `294d314`, nothing committed):
+
+- `backend/src/ai_intent/untrusted.py` (new): `DELIMITER_OPEN`/`DELIMITER_CLOSE`,
+  `UNTRUSTED_DATA_SYSTEM`, `neutralise_delimiters` (regex `untrusted.py:33`, replacement
+  `:43`) and `wrap_document` (`:46-49`). Every document and sender text that reaches the
+  model is wrapped in exactly one real `<document_data>` boundary.
+- `backend/src/ai_intent/file_reader.py`: rewrite. `Image.open` header read, then the pixel
+  guard (`:190-195`), then `image.load()` (`:198`) and `ImageOps.exif_transpose` (`:201`).
+  `DecompressionBombError` maps to `IMAGE_TOO_LARGE` 413 (`:181-186`). `_upscale` (`:88-110`)
+  caps at 3x and at `ocr_max_pixels`, computes the size before the resize, floors both sides
+  and keeps aspect ratio. New `lowConfidence`, `language`, `totalChars`, `truncated` fields.
+- `backend/src/ai_intent/config.py`: `ocr_lang`, `ocr_max_pixels` (40,000,000),
+  `ocr_min_width` (0), `tesseract_cmd` (`CASE_TESSERACT_CMD`).
+- `backend/src/workflow/steps.py`, `engine.py`, `document_engine.py`, `instance_service.py`:
+  untrusted wrapping on every model path; intake facts extracted with the existing
+  `extract_request` and merged into the instance input and graph state without overwriting.
+  `attachment_result` reports `factCount` and `extractionStatus`.
+- `backend/src/workflow/instance_repo.py`: `update(..., input_data=None)` merges with
+  `input = input || %s::jsonb`.
+
+**Security behaviour:** the model never approves, rejects, activates or sends. The gates,
+message flow and template lifecycle are unchanged and do not read document text. Audit
+details still carry only ids, counts, hashes and field names (for example
+`attachment_count`, `file_hashes`, `extracted_chars` at `instance_service.py:734-738`).
+No audit event, migration, second OCR pipeline, second database or second model client was
+added.
+
+**Verification at closure** (`backend/`, real Tesseract 5.4.0, no live Gmail/Telegram):
+
+| Target | Result |
+|---|---|
+| `tests/ai_intent/test_p2_remediation.py` | 10 passed |
+| `tests/ai_intent/test_ocr_pipeline.py` | 17 passed |
+| `tests/ai_intent/test_ocr_engine.py` | 5 passed |
+| `tests/workflow/integration/test_ocr_validation_flow.py` | 3 passed |
+| `tests/workflow/test_validation_fields.py` (P1) | 12 passed |
+| `tests/ai_intent tests/workflow -m "not integration"` | 264 passed |
+| `tests/workflow/integration` | 145 passed |
+| `tests/ingress` (except reliability) | 60 passed |
+
+**Carried forward (not defects in P2):**
+
+- `untrusted.py` and the five P2/P1 test files are still **untracked**. A commit of the
+tracked diff alone will fail on import, so they must be included in the change set.
+- Low: tag-like text that is not an exact tag (comment-split `</document_da<!--x-->ta>`,
+  the entity form, an opening tag with attributes) is left literal. It cannot end the
+  boundary and stays inside it `[untrusted.py:33]`.
+- Low: floor rounding in `_upscale` can skew the aspect ratio by one pixel `[file_reader.py:107]`.
+- The pre-existing ingress collection error (`CLAIM_DEAD_LETTER`) is unrelated and still open.
+
 ## 1. Module Overview
 
 The Workflow Module turns an incoming request (Gmail/Telegram message or a dashboard start) into an
@@ -442,8 +504,10 @@ reports no whitespace errors and `git diff --cached` is empty. Nothing is staged
 9. **Duplicate `DocumentError` classes (P1).** `backend/src/workflow/document_engine.py` and
    `backend/src/workflow/documents.py`. *Fix:* unify on one class, keep failure codes stable.
 10. **Environment-only paths are unverified (P1).** WeasyPrint native libraries are absent
-    (ReportLab fallback), Tesseract is missing (no OCR), live Gmail/Telegram sends have never
-    run, and on Windows the API only starts through `backend/run.py` (Selector loop).
+    (ReportLab fallback), live Gmail/Telegram sends have never run, and on Windows the API only
+    starts through `backend/run.py` (Selector loop). Tesseract 5.4.0 is now installed, so OCR
+    runs locally with `eng`/`osd` only; `msa` is absent and returns `OCR_LANGUAGE_UNAVAILABLE`
+    (503) by design. See §0.1.
 11. **Provenance is an in-process mirror (P2).** It reports `UNKNOWN` after a restart; Audit
     remains the durable source. *Fix:* read the seal status back from Audit.
 12. **`UNIFICATION_PLAN.md` D1 is stale** for develop's `012` manual auto-approval decision

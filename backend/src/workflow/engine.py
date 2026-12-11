@@ -27,6 +27,16 @@ from .schemas import TERMINAL_TYPES
 logger = logging.getLogger(__name__)
 
 
+def _step_failure_result(exc: StepFailure) -> dict[str, Any]:
+    """The step result for a failed step: its code, and for a validation
+    failure the missing field names and the safe message."""
+    result: dict[str, Any] = {"reason": exc.code}
+    if exc.fields is not None:
+        result["missing_fields"] = list(exc.fields)
+        result["message"] = exc.message
+    return result
+
+
 class ExecutionState(TypedDict, total=False):
     instanceId: str
     operatorId: str
@@ -121,6 +131,11 @@ def build_execution_graph(
                     ],
                 }
             updated_input = dict(state.get("input") or {})
+            # Grounded facts from the intake text become case fields, but never
+            # overwrite a value the case already holds.
+            for key, value in (submission.get("facts") or {}).items():
+                if not str(updated_input.get(key) or "").strip():
+                    updated_input[key] = value
             updated_input[f"intake.{step['id']}"] = submission.get("aiSummary") or submission.get("text", "")[:4000]
             return {
                 "cursor": cursor + 1,
@@ -147,7 +162,7 @@ def build_execution_graph(
                         "stepType": step["type"],
                         "status": "FAILED",
                         "performedBy": None,
-                        "result": {"reason": exc.code},
+                        "result": _step_failure_result(exc),
                     }
                 ],
             }
@@ -209,7 +224,7 @@ def build_execution_graph(
                                 "stepType": step["type"],
                                 "status": "FAILED",
                                 "performedBy": None,
-                                "result": {"reason": exc.code},
+                                "result": _step_failure_result(exc),
                             }
                         ],
                     }

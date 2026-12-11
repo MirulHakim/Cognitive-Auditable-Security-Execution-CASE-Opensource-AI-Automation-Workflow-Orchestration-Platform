@@ -19,8 +19,10 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from ..ai_intent.extraction import ExtractionError, extract_request
 from ..ai_intent.llm import LlmClient, LlmUnavailable
 from ..ai_intent.file_reader import FileReadError, read_upload
+from ..ai_intent.untrusted import UNTRUSTED_DATA_SYSTEM, wrap_document
 from ..audit.catalogue import AuditAction
 from ..audit.port import AuditLogger, NullAuditLogger
 from ..security.models import CurrentUser
@@ -191,6 +193,19 @@ class InstanceService:
         """Audit vocabulary for who chose the destination."""
         mode = str(payload.get("recipientMode") or "manual").strip().lower()
         return "AI_DECIDED" if mode == "ai" else "MANUAL"
+
+    async def _extract_facts(self, text: str) -> tuple[dict[str, str], str]:
+        """Read grounded facts from the intake text; never fail the upload.
+
+        Only facts the extractor could find in the text itself are kept, so a
+        validation step can still refuse a detail the document never stated.
+        """
+        try:
+            extraction = await extract_request(text, self._llm)
+        except (LlmUnavailable, ExtractionError):
+            return {}, "FAILED"
+        facts = {fact.field: fact.value for fact in extraction.facts}
+        return facts, "EXTRACTED" if facts else "NO_FACTS"
 
     async def _query_runner(self, table: str, column: str, value: str, limit: int) -> list[dict[str, Any]]:
         if table not in QUERYABLE_TABLES:
@@ -673,13 +688,17 @@ class InstanceService:
         if instruction:
             try:
                 ai_summary = await self._llm.generate_text(
-                    f"Instruction: {instruction}\n\nDocument:\n{reading['text'][:12_000]}\n\nAnswer:",
+                    f"Instruction: {instruction}\n\nDocument:\n"
+                    f"{wrap_document(reading['text'][:12_000])}\n\nAnswer:",
+                    system=UNTRUSTED_DATA_SYSTEM,
                     temperature=0.2,
                 )
             except LlmUnavailable:
                 ai_summary = None
         reading["aiSummary"] = ai_summary
         reading["fileHash"] = digest
+
+        facts, extraction_status = await self._extract_facts(reading["text"])
 
         submission = {
             "by": user.user_id,
@@ -691,6 +710,9 @@ class InstanceService:
             "text": reading["text"],
             "aiSummary": ai_summary,
             "fileHash": digest,
+            "facts": facts,
+            "factCount": len(facts),
+            "extractionStatus": extraction_status,
         }
 
         # Pattern B under a row lock: the attachment event is committed before
@@ -734,11 +756,18 @@ class InstanceService:
                     source="SYSTEM",
                     session=tx,
                 )
+            # Grounded facts are stored with the case, but an existing value
+            # always wins over one read from the upload.
+            merged_input = dict(claimed.get("input") or {})
+            for key, value in facts.items():
+                if not str(merged_input.get(key) or "").strip():
+                    merged_input[key] = value
             await self._instances.update(
                 instance_id,
                 status="RUNNING",
                 current_step=claimed.get("currentStep"),
                 cursor=int(claimed["cursorIndex"]),
+                input_data=merged_input,
                 session=tx,
             )
 
