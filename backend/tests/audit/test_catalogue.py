@@ -45,6 +45,8 @@ PLAN_ACTIONS = {
     "OPERATOR_INVITATION_WITHDRAWN": "SECURITY_EVENT", "INVITATION_ACCEPTED": "SECURITY_EVENT",
     "OPERATOR_REVOKED": "SECURITY_EVENT", "OPERATOR_ROLE_CHANGED": "SECURITY_EVENT",
     "OPERATOR_PROFILE_UPDATED": "USER_ACTION",
+    # Ingress listener failures (AUDIT_GAPS gap 1)
+    "INGRESS_POLL_FAILED": "SYSTEM_ACTION",
 }
 
 PLAN_REQUIRED_KEYS = {
@@ -86,13 +88,14 @@ PLAN_REQUIRED_KEYS = {
     "DOCUMENT_TEMPLATE_UPLOADED": {"scope", "size_bytes"},
     "DOCUMENT_DOWNLOADED": {"scope", "format", "size_bytes"},
     "DOCUMENT_GENERATION_FAILED": {"template_id", "error_code"},
+    "INGRESS_POLL_FAILED": {"channel", "error_code"},
 }
 
 
 class TestActions:
     def test_actions_match_the_plan(self):
         assert {a.value for a in AuditAction} == set(PLAN_ACTIONS)
-        assert len(AuditAction) == 62
+        assert len(AuditAction) == 63
 
     def test_every_action_has_the_planned_event_type(self):
         assert set(EVENT_TYPES) == set(AuditAction)

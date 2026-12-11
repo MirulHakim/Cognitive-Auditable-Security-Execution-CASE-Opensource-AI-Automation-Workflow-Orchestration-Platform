@@ -397,6 +397,31 @@ async def test_a_failed_baseline_is_audited_and_sets_no_cursor(monkeypatch, capl
     assert "IMAP_CONNECT_FAILED" in caplog.text
 
 
+async def test_a_failed_poll_is_persisted_in_the_audit_trail(monkeypatch, caplog):
+    async def failing_fetch(**kwargs: Any):
+        raise ImapError(sources.IMAP_TIMEOUT)
+
+    monkeypatch.setattr("src.ingress.worker.fetch_gmail_messages", failing_fetch)
+    repository = InMemoryAuditRepository()
+    service = AuditService(repository)
+    cursors = Cursors({(OPERATOR_ID, "GMAIL"): 10})
+
+    with caplog.at_level(logging.WARNING):
+        await _gmail_cycle(
+            _runtime(dispatcher=RecordingDispatcher(), cursors=cursors, audit=service)
+        )
+
+    events = await repository.list_events(UUID(WS))
+    assert [event.action for event in events] == ["INGRESS_POLL_FAILED"]
+    event = events[0]
+    assert event.details == {"channel": "GMAIL", "error_code": "IMAP_TIMEOUT"}
+    assert event.outcome.value == "FAILURE"
+    assert event.actor_id == OPERATOR_ID
+    # Catalogued now: the pending-mapping fallback must not fire.
+    assert "audit.mapping_pending" not in caplog.text
+    assert cursors.values[(OPERATOR_ID, "GMAIL")] == 10
+
+
 # ---------------------------------------------------------------------------
 # End-to-end: intake, standardisation and gate decisions reach the audit log
 # ---------------------------------------------------------------------------

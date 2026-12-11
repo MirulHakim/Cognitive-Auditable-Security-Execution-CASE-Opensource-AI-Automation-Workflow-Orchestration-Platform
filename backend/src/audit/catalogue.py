@@ -35,6 +35,8 @@ class AuditAction(str, Enum):
     # Ingress workflow-trigger routing (dispatcher.py) - amirul
     WORKFLOW_TRIGGER_SCOPE_SKIPPED = "WORKFLOW_TRIGGER_SCOPE_SKIPPED"  # sender passed the gate, not this template's scope
     WORKFLOW_TRIGGER_NO_MATCH = "WORKFLOW_TRIGGER_NO_MATCH"            # whitelisted message, no template triggered
+    # Ingress listener (worker.py) - amirul
+    INGRESS_POLL_FAILED = "INGRESS_POLL_FAILED"  # a poll or credential read failed; no message was read
     # Standardization - ain
     MESSAGE_STANDARDIZED = "MESSAGE_STANDARDIZED"
     STANDARDIZATION_FAILED = "STANDARDIZATION_FAILED"
@@ -116,6 +118,7 @@ EVENT_TYPES: Mapping[AuditAction, AuditEventTypeEnum] = {
     A.INGRESS_REJECTED_DKIM_FAIL: T.SECURITY_EVENT,
     A.WORKFLOW_TRIGGER_SCOPE_SKIPPED: T.SECURITY_EVENT,
     A.WORKFLOW_TRIGGER_NO_MATCH: T.SYSTEM_ACTION,
+    A.INGRESS_POLL_FAILED: T.SYSTEM_ACTION,
     A.MESSAGE_STANDARDIZED: T.SYSTEM_ACTION,
     A.STANDARDIZATION_FAILED: T.SYSTEM_ACTION,
     A.DATA_STANDARDIZED: T.SYSTEM_ACTION,
@@ -426,6 +429,13 @@ class WorkflowTriggerDetails(_Details):
     request_ref: Hash  # already hashed by the dispatcher (a Telegram id embeds the chat id)
 
 
+class IngressPollFailedDetails(_Details):
+    # Only the channel and a stable code: never the mailbox, the token or the
+    # exception text (an IMAP reply can echo the address).
+    channel: Literal["GMAIL", "TELEGRAM"]
+    error_code: Code
+
+
 class AttachmentUploadedDetails(_Details):
     attachment_id: Id
     mime_type: Label
@@ -510,6 +520,7 @@ REQUIRED_DETAILS: Mapping[AuditAction, type[BaseModel]] = {
     A.INGRESS_REJECTED_NOT_WHITELISTED: IngressRejectedNotWhitelistedDetails,
     A.WORKFLOW_TRIGGER_SCOPE_SKIPPED: WorkflowTriggerDetails,
     A.WORKFLOW_TRIGGER_NO_MATCH: WorkflowTriggerDetails,
+    A.INGRESS_POLL_FAILED: IngressPollFailedDetails,
     A.ATTACHMENT_UPLOADED: AttachmentUploadedDetails,
     A.DOCUMENT_TEMPLATE_DELETED: DocumentTemplateDeletedDetails,
     A.DOCUMENT_TEMPLATE_UPLOADED: DocumentTemplateUploadedDetails,

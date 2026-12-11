@@ -35,10 +35,9 @@ logger = logging.getLogger(__name__)
 # worker thread and cannot be interrupted, but the loop stops waiting for it.
 OPERATOR_TIMEOUT_SECONDS = 60
 
-# TODO(audit-catalogue): ask the Audit owner to add
-# `INGRESS_POLL_FAILED` (SYSTEM_ACTION) with required details
-# {channel, error_code}. Until it exists this event is written to the
-# application log with the same PII-free fields.
+# Catalogued in src/audit/catalogue.py (SYSTEM_ACTION, required details
+# {channel, error_code}). A runtime built without an AuditService still writes
+# the same PII-free fields to the application log.
 INGRESS_POLL_FAILED = "INGRESS_POLL_FAILED"
 
 
