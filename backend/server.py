@@ -48,7 +48,6 @@ from src.audit.routes import (
     router as audit_router,
 )
 from src.audit.service import AuditService
-from src.secure_api import router as resources_router
 from src.security import attach_security, setup_router
 from src.security.config import get_settings
 from src.security.deps import SecurityError
@@ -62,6 +61,7 @@ from src.workflow.routes import router as workflow_router
 from src.ingress import (
     build_ingress_runtime,
     get_ingress_settings,
+    ingress_router,
     start_ingress_workers,
     stop_ingress_workers,
 )
@@ -143,6 +143,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         ),
                         start_workflow=lambda **kwargs: workflow.instance_service.start(
                             **kwargs
+                        ),
+                        # A replayed message adopts the run it already
+                        # started instead of creating a second one.
+                        existing_workflow=lambda instance_id: (
+                            workflow.instance_service.detail(instance_id)
                         ),
                         # A free-form inbound request (no trigger template for
                         # its channel) is classified by the same AI Intent flow
@@ -268,11 +273,11 @@ register_audit_errors(app)
 app.include_router(audit_router)
 app.include_router(security_router)
 app.include_router(whitelist_router)
+app.include_router(ingress_router)
 app.include_router(setup_router)
 app.include_router(workflow_router)
 app.include_router(document_router)
 app.include_router(ai_router)
-app.include_router(resources_router)
 
 
 @app.get("/health")

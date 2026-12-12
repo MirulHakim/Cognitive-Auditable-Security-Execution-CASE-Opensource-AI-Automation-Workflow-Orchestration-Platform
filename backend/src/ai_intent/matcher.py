@@ -7,7 +7,10 @@ Two stages (UNIFICATION_PLAN §S3):
   returns an id that is not in the list, or is not configured at all.
 
 Only active templates are candidates, and a weak score is an explicit NO_MATCH,
-never the "least bad" template.
+never the "least bad" template. A model choice must also be grounded: if the
+chosen template shares no word with the request, the choice is refused (F7), even
+when the model reports a high confidence. The confidence threshold itself is not
+changed.
 
 `confidence` is always a string (``"0.87"``): Audit rejects floats.
 """
@@ -21,6 +24,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable
 
 from .llm import LlmClient, LlmUnavailable
+from .untrusted import wrap_document
 
 logger = logging.getLogger(__name__)
 
@@ -266,7 +270,7 @@ Templates:
 {json.dumps(catalogue, indent=1, ensure_ascii=False)}
 
 Request:
-{(request_text or "").strip()[:4000]}"""
+{wrap_document((request_text or "").strip()[:4000])}"""
 
 
 def build_intent_prompt(request_text: str) -> str:
@@ -279,7 +283,7 @@ Use a plain noun phrase such as "leave application" or "pothole complaint".
 Never copy names, emails, phone numbers, amounts or other personal data.
 
 Request:
-{(request_text or "").strip()[:4000]}"""
+{wrap_document((request_text or "").strip()[:4000])}"""
 
 
 async def classify_intent(
@@ -378,6 +382,26 @@ async def match_template(
             confidence=confidence,
             candidates_checked=len(candidates),
             reason_code="BELOW_THRESHOLD",
+            intent_label=intent_label,
+            method=LLM_METHOD,
+        )
+
+    # F7: a confident choice is only evidence of intent when the template and
+    # the request share at least one real word (after the Malay synonyms are
+    # applied). Reject an ungrounded choice instead of inventing a match. When
+    # the deterministic score found a grounded template, that one is used.
+    if not (_tokens(request_text) & _tokens(_template_text(chosen))):
+        logger.warning("template.match.ungrounded fallback=TOKENS")
+        if baseline.matched:
+            return baseline
+        return MatchResult(
+            status=NO_MATCH,
+            template_id=None,
+            template_version=None,
+            source_template_hash=None,
+            confidence=confidence,
+            candidates_checked=len(candidates),
+            reason_code="NO_TOKEN_GROUNDING",
             intent_label=intent_label,
             method=LLM_METHOD,
         )

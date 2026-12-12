@@ -3,6 +3,7 @@ import {
   ApiError,
   createTemplate,
   downloadDocument,
+  getIngressStatus,
   getMe,
   listTemplateVersions,
   listTemplates,
@@ -224,5 +225,63 @@ describe("documents", () => {
     expect(click).toHaveBeenCalled();
     expect(createObjectURL).toHaveBeenCalled();
     expect(revokeObjectURL).toHaveBeenCalled();
+  });
+});
+
+describe("ingress listener status", () => {
+  it("fetches the caller's listener health with the session cookie", async () => {
+    const fetchMock = mockFetch(
+      reply({
+        enabled: true,
+        listeners: [
+          {
+            channel: "TELEGRAM",
+            label: "Telegram",
+            state: "CONFLICT",
+            healthy: false,
+            stale: false,
+            connected: true,
+            pollIntervalSeconds: 15,
+            lastPollAt: null,
+            lastSuccessAt: "2026-12-07T10:00:00Z",
+            lastErrorCode: "TELEGRAM_CONFLICT",
+            lastErrorAt: "2026-12-07T10:00:03Z",
+            queue: { claimed: 1, failed: 0, deadLetter: 2 },
+          },
+        ],
+        reliability: {
+          leaseSeconds: 120,
+          claimStaleSeconds: 300,
+          maxClaimAttempts: 5,
+          gmailAuthRequired: true,
+        },
+        checkedAt: "2026-12-07T10:00:05Z",
+      }),
+    );
+
+    const status = await getIngressStatus();
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/ingress/status",
+      expect.objectContaining({ credentials: "include" }),
+    );
+    expect(status.listeners[0].state).toBe("CONFLICT");
+    expect(status.listeners[0].lastPollAt).toBeNull();
+    expect(status.listeners[0].queue.deadLetter).toBe(2);
+    expect(status.reliability.maxClaimAttempts).toBe(5);
+  });
+
+  it("surfaces a refused read as an ApiError instead of empty health", async () => {
+    mockFetch(
+      reply(
+        { error: { code: "PERMISSION_DENIED", message: "You cannot read this." } },
+        403,
+      ),
+    );
+
+    await expect(getIngressStatus()).rejects.toMatchObject({
+      status: 403,
+      code: "PERMISSION_DENIED",
+    });
   });
 });

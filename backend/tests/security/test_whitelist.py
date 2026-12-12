@@ -488,8 +488,8 @@ def test_pending_mapping_fallback_logs_hash_only(caplog):
     raw_email = "future.person@example.com"
     digest = sha256_hex(raw_email)
 
-    # TODO(audit-catalogue): this is the fallback path for an action the Audit
-    # owner has not added yet. It must never carry the raw sender.
+    # A deliberately unlisted action exercises the fallback kept for future,
+    # uncatalogued actions. It must never carry the raw sender.
     log_pending_mapping(
         "WHITELIST_FUTURE_ACTION",
         actor=ADMIN_ID,

@@ -375,7 +375,8 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
                   },
                 ]
               : []),
-            ...(onRename
+            // An approved template is frozen: renaming it needs a new version.
+            ...(onRename && activeMenu.item.reviewStatus !== "APPROVED"
               ? [
                   {
                     label: "Rename",
@@ -397,12 +398,18 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
               icon: FiDownload,
               onClick: () => onExportJson(activeMenu.item),
             },
-            {
-              label: "Delete",
-              icon: FiTrash2,
-              variant: "danger",
-              onClick: () => onDelete(activeMenu.item.id),
-            },
+            // Only an approved template can be deactivated; a draft waits for
+            // review instead (P3.2 F6).
+            ...(activeMenu.item.reviewStatus === "APPROVED"
+              ? [
+                  {
+                    label: "Delete",
+                    icon: FiTrash2,
+                    variant: "danger" as const,
+                    onClick: () => onDelete(activeMenu.item.id),
+                  },
+                ]
+              : []),
           ]}
         />
       )}

@@ -35,8 +35,8 @@ this document.
   runtime, so a channel with **no trigger template** is classified by the shared AI Intent
   flow; a channel with a trigger keeps trigger-first routing. This supersedes §2a's older
   "not on this path" statement and resolves old §6 item 1.
-- **Audit handoff:** the three uncatalogued actions are prepared in
-  [`AUDIT_HANDOFF.md`](AUDIT_HANDOFF.md); no audit file was modified.
+- **Audit handoff (resolved, December 2026):** the three actions requested in
+  [`AUDIT_HANDOFF.md`](AUDIT_HANDOFF.md) are in the Audit catalogue and persisted.
 - **Cleanup:** legacy, placeholder and unused surfaces are classified in
   [`CLEANUP_INVENTORY.md`](CLEANUP_INVENTORY.md); nothing was deleted or disconnected.
 - **Dashboard review:** reject, pending-template review, version history and provenance are
@@ -50,6 +50,302 @@ this document.
 | **Simulated** | Production code intentionally does not send | `notification` steps; delivery when no integration is configured (`mode: simulated`, no ledger row) |
 | **Locally verified** | Ran on this machine against real PostgreSQL/routes | backend 1158 tests (132 PostgreSQL-backed integration tests), audit 566 tests, dashboard build, HTTP contracts for intake/attachments/health/match/versions/document deletion |
 | **Externally verified** | A real third party accepted the action | **None.** No live Gmail, Telegram, Ollama generation, Tesseract OCR or Google sign-in was performed |
+
+### 0.1 P2 — untrusted OCR intake hardening (CLOSED 2026-12-11)
+
+**Status: closed.** P2 covered three phases, all reviewed: P2 (implementation), P2.1
+(targeted remediation of the review findings), P2.2 (independent read-only verification).
+The P2.2 verdict is **PASS WITH FINDINGS**; only low and delivery items remain.
+
+| Phase | Scope | Result |
+|---|---|---|
+| P2 | OCR reader hardening, untrusted-prompt boundary, intake fact extraction | done |
+| P2.1 | H2 delimiter escaping, M1 pre-decode guard, M2 post-upscale pixel cap | done |
+| P2.2 | Independent read-only verification, no code change | PASS WITH FINDINGS |
+
+**What changed** (branch `feature/ai-intent-2`, HEAD `294d314`, nothing committed):
+
+- `backend/src/ai_intent/untrusted.py` (new): `DELIMITER_OPEN`/`DELIMITER_CLOSE`,
+  `UNTRUSTED_DATA_SYSTEM`, `neutralise_delimiters` (regex `untrusted.py:33`, replacement
+  `:43`) and `wrap_document` (`:46-49`). Every document and sender text that reaches the
+  model is wrapped in exactly one real `<document_data>` boundary.
+- `backend/src/ai_intent/file_reader.py`: rewrite. `Image.open` header read, then the pixel
+  guard (`:190-195`), then `image.load()` (`:198`) and `ImageOps.exif_transpose` (`:201`).
+  `DecompressionBombError` maps to `IMAGE_TOO_LARGE` 413 (`:181-186`). `_upscale` (`:88-110`)
+  caps at 3x and at `ocr_max_pixels`, computes the size before the resize, floors both sides
+  and keeps aspect ratio. New `lowConfidence`, `language`, `totalChars`, `truncated` fields.
+- `backend/src/ai_intent/config.py`: `ocr_lang`, `ocr_max_pixels` (40,000,000),
+  `ocr_min_width` (0), `tesseract_cmd` (`CASE_TESSERACT_CMD`).
+- `backend/src/workflow/steps.py`, `engine.py`, `document_engine.py`, `instance_service.py`:
+  untrusted wrapping on every model path; intake facts extracted with the existing
+  `extract_request` and merged into the instance input and graph state without overwriting.
+  `attachment_result` reports `factCount` and `extractionStatus`.
+- `backend/src/workflow/instance_repo.py`: `update(..., input_data=None)` merges with
+  `input = input || %s::jsonb`.
+
+**Security behaviour:** the model never approves, rejects, activates or sends. The gates,
+message flow and template lifecycle are unchanged and do not read document text. Audit
+details still carry only ids, counts, hashes and field names (for example
+`attachment_count`, `file_hashes`, `extracted_chars` at `instance_service.py:734-738`).
+No audit event, migration, second OCR pipeline, second database or second model client was
+added.
+
+**Verification at closure** (`backend/`, real Tesseract 5.4.0, no live Gmail/Telegram):
+
+| Target | Result |
+|---|---|
+| `tests/ai_intent/test_p2_remediation.py` | 10 passed |
+| `tests/ai_intent/test_ocr_pipeline.py` | 17 passed |
+| `tests/ai_intent/test_ocr_engine.py` | 5 passed |
+| `tests/workflow/integration/test_ocr_validation_flow.py` | 3 passed |
+| `tests/workflow/test_validation_fields.py` (P1) | 12 passed |
+| `tests/ai_intent tests/workflow -m "not integration"` | 264 passed |
+| `tests/workflow/integration` | 145 passed |
+| `tests/ingress` (except reliability) | 60 passed |
+
+**Carried forward (not defects in P2):**
+
+- `untrusted.py` and the five P2/P1 test files are still **untracked**. A commit of the
+tracked diff alone will fail on import, so they must be included in the change set.
+- Low: tag-like text that is not an exact tag (comment-split `</document_da<!--x-->ta>`,
+  the entity form, an opening tag with attributes) is left literal. It cannot end the
+  boundary and stays inside it `[untrusted.py:33]`.
+- Low: floor rounding in `_upscale` can skew the aspect ratio by one pixel `[file_reader.py:107]`.
+- The pre-existing ingress collection error (`CLAIM_DEAD_LETTER`) is unrelated and still open.
+
+### 0.2 P3.1 — template integrity, immutability and untrusted prompt boundaries (done 2026-12-11)
+
+**Status: implemented and verified, not committed.** Branch `feature/ai-intent-2`, starting HEAD
+`4729f52`. Only P3 findings F1, F2 and F3 were addressed.
+
+- **F1 — template hash enforcement** (`src/workflow/instance_service.py`, `InstanceService.respond`):
+  at Gate 1 approval, under the existing row lock and in the same transaction, the working copy
+  is re-hashed with `compute_template_hash` and compared with `approvedTemplateHash`. If they
+  differ the run is refused before `EXECUTION_STARTED`: the existing
+  `EXECUTION_TEMPLATE_MODIFY_REJECTED` action is recorded (`reason_code`, `revision`,
+  `approved_template_hash`, `working_copy_hash` — no content), then `EXECUTION_FAILED` and
+  `EXECUTION_CLOSED`; the instance becomes `FAILED` / `TEMPLATE_MODIFY_REJECTED`, no step run is
+  recorded, the graph is not resumed, and the caller gets a 409. No audit action was added.
+- **F2 — approved template immutability** (`src/workflow/template_service.py`):
+  **Approved templates are immutable regardless of origin.** Changes require a new version and the
+  required approval lifecycle. `update()` now refuses every `APPROVED` row, `MANUAL` and
+  `AI_DRAFTED` alike (409, unchanged contract); drafts and rejected rows stay editable.
+  `create_version()` re-runs structural and business-rule validation and creates the new version
+  as `PENDING` and inactive for both origins, so a change to an approved workflow always waits
+  for a person. The old approved row and its content are kept, and running executions keep their
+  own step snapshot and hash.
+- **F3 — untrusted sender text** (`src/ai_intent/matcher.py`, `extraction.py`):
+  `build_match_prompt`, `build_intent_prompt` and `build_extraction_prompt` now put the sender's
+  request through the shared `wrap_document` helper (truncate first, then wrap). System
+  instructions and the template catalogue stay outside the boundary; thresholds and model
+  selection are unchanged.
+
+The two engine gates, the audit module, migrations and the ingress files were not changed.
+
+| Target | Result |
+|---|---|
+| `tests/ai_intent/test_untrusted_prompts.py` (new, F3) | 7 passed |
+| `tests/workflow/integration/test_template_integrity.py` (new, F1+F2) | 7 passed |
+| `tests/workflow/test_template_review_origin.py` (F2) | 4 passed |
+| `tests/ai_intent` + new prompt tests | 149 passed |
+| `tests/workflow` | 211 passed |
+| `tests --ignore=tests/ingress/test_ingress_reliability.py` | 1268 passed, 5 failed |
+
+The 5 failures are the pre-existing `tests/audit/integration/test_pattern_a.py` `WHITELIST_ADDED`
+details failures, unchanged by this work.
+
+**Contract note:** creating a version of a manual template used to return an `APPROVED` copy, so
+the copy could never be edited — with F2 in place that would make any manual content change
+impossible. A new version is therefore `PENDING` for both origins, and two existing tests were
+updated to the approval flow (`test_route_contracts.py`, `test_execution_history_audit.py`).
+
+### 0.3 P3.1.3 — complete template lifecycle (2026-12-11)
+
+**Status: implemented, not committed.** P3.1.2 (H-1 audit fix) is preserved.
+
+- **Manual creation now starts `PENDING` + inactive.** `initial_review("MANUAL")` returns
+  `PENDING`; `origin` stays `MANUAL`. A human approval is the only path to activation
+  (`template_service.py`). Every manual template therefore goes through review; the review
+  comment reads "Manual template awaiting operator approval."
+- **Immutability is unchanged.** `update()` still refuses every `APPROVED` row with 409, and a
+  new version is still `PENDING` + inactive for both origins.
+- **Dashboard lifecycle completed.** The editor shows the review status and version, turns Save
+  into an explicit **Create new version** action for an approved template, carries the canvas
+  edits into the new version's id, and refuses an inline rename of an approved title.
+  `TemplateReviewPanel` has **Open in editor** for editable versions and navigates to the new
+  version after creating it. The table hides Rename for approved rows. The status switch no
+  longer approves a PENDING template; it opens review instead (`WorkflowsView`).
+- **Tests:** `tests/workflow` **219 passed**, `tests/ai_intent` **144 passed**, combined
+  **363 passed**; dashboard `npm test` **53 passed** (9 files); `npx tsc -b` reports no error in
+  the workflow or API files (the remaining errors are the untracked ingress panel's missing
+  `IngressStatus` types). No live Gmail, Telegram, Ollama or OCR call was made.
+- **Fixtures updated to the approval flow** (no assertion weakened): the shared
+  `approved_template` fixture and every `create → activate` helper now `create → approve`.
+
+### 0.4 P3.4 — selection conditions (A, B and C accepted 2026-12-12)
+
+**Status: P3.4-A and P3.4-B are COMPLETED and ACCEPTED (2026-12-11). P3.4-C is COMPLETED and
+independently VERIFIED (2026-12-12, verdict PASS WITH FINDINGS).** Branch `feature/ai-intent-2`,
+HEAD `4729f52`, nothing committed. The Phase C code is in the working tree; only this progress
+file was changed by the documentation task.
+
+A **selection condition** is a `logic_condition` node with `config.mode = "selection"`. It asks
+whether an incoming message qualifies for a template. It does **not** branch inside a running
+execution. That is the `branch` mode, which is unchanged.
+
+| Phase | Scope | Status |
+|---|---|---|
+| P3.4-A | Shared condition evaluator, selection mode, validation, feature flag | COMPLETED / ACCEPTED |
+| P3.4-B | Pre-matching enforcement and capability reporting | COMPLETED / ACCEPTED |
+| P3.4-C | Trigger-first ingress selection enforcement | COMPLETED / VERIFIED |
+
+#### P3.4-A — selection condition foundation
+
+- **Shared safe condition evaluator** (`backend/src/workflow/conditions.py`): one parser and one
+  comparison set, used by both in-execution `logic_condition` steps and the new selection filter.
+  No model call, no code evaluation.
+- **Selection mode** (`backend/src/workflow/schemas.py`): `CONDITION_MODES = ("selection", "branch")`.
+  The two meanings are never interchangeable.
+- **Supported fields** (`SELECTION_FIELDS`): `source`, `subject`, `body` only. There is no case
+  data and no document text at selection time.
+- **Structural and business-rule validation** (`backend/src/workflow/rules.py`):
+  `selection-condition-single` (one selection condition per template) and
+  `selection-condition-position` (it must be the first decision). A selection condition cannot
+  carry execution routes.
+- **Feature flag** `SELECTION_CONDITIONS_ENABLED` (`backend/src/workflow/config.py`), default
+  **off**, read once through `get_workflow_settings()`.
+- **Legacy behaviour preserved:** an IF/ELSE `branch` node keeps its old validation and routing.
+- **No in-execution branching:** a selection condition never routes a run. It is not an engine
+  gate.
+
+#### P3.4-B — pre-matching selection enforcement
+
+Implementation: `backend/src/ai_intent/selection.py` (new), `TemplateService._match_for_selection()`
+and `select(..., selection_values=...)` in `template_service.py`, and one
+`message_values(message)` call per request in `request_flow.py`.
+
+1. Selection conditions are evaluated **before** the existing template matching.
+2. A candidate whose condition is FALSE, or whose field value is invalid or missing, is
+   declined.
+3. The filter **fails closed**: an evaluation error declines the candidate.
+4. A candidate with **no** selection condition stays eligible.
+5. When the flag is on, the existing matcher receives only the qualifying candidates. The
+   matcher itself, its thresholds and its prompt are unchanged.
+6. Deterministic order applies only when the flag is on: `createdAt` descending, then
+   `templateId` ascending.
+7. Flag **off** preserves the original candidate order and matching behaviour exactly.
+8. If every candidate is declined, the result is `NO_SELECTION_MATCH`, reported through the
+   existing `AI_TEMPLATE_NO_MATCH` event with that reason code.
+9. **No workflow instance is created** when no candidate qualifies; the flow returns before
+   `instances.start()`.
+10. Draft run-once and preview behaviour are unchanged. `preview()` was not touched, so preview
+    matching stays unfiltered.
+
+#### Capability reporting correction
+
+- `/api/nodes` now reports `selectionConditions` from the **runtime setting**
+  (`context.settings.selection_conditions_enabled`), the same value the matcher reads. It used
+  to report configuration only, so the dashboard could show "enforced" while the matcher was
+  not filtering.
+- `selectionConditionsConfigured` stays a separate response field with its own API key.
+- Dashboard warning visibility follows the backend response. The existing
+  `loadNodeCapabilities()` → `WorkflowEditor` → `NodeSettingsModal` path fails safe: a missing or
+  failed response leaves both flags false, so the warning is shown. No dashboard code changed
+  for this correction.
+
+#### Verification evidence
+
+| Verification | Result |
+|---|---|
+| `tests/workflow/test_selection_conditions.py` | 38 passed |
+| `tests/workflow tests/ai_intent` | 441 passed |
+| `WorkflowEditor.test.tsx` (vitest) | 13 passed |
+| P3.4-B.3 independent review | PASS WITH FINDINGS |
+| P3.4-B.5 independent review | PASS WITH FINDINGS |
+| Final Phase B acceptance | ACCEPTED |
+
+The dashboard **build** was not verified: `tsc -b` stops on four pre-existing TypeScript errors in
+the untracked ingress panel files (`IngressListenerStatusPanel.tsx`, `.test.tsx`). These errors
+are outside P3.4-B and were not fixed. The Phase B change did not add, remove or weaken a test.
+
+#### Non-blocking follow-up items
+
+- A stale comment in `dashboard/src/features/workflows/WorkflowEditor.tsx` (around lines 151-152)
+  still describes the old configuration-only meaning of `selectionConditions`.
+- A stale comment in `backend/src/workflow/config.py` (around lines 35-37) says enforcement is
+  absent; enforcement now exists behind the flag.
+- The endpoint tests use a `SimpleNamespace` settings stub, so real context wiring is proven by
+  reading `build_workflow_context()`, not by a test. A stronger endpoint test with the real
+  settings object would close this.
+- The dashboard build stays blocked by the four pre-existing ingress TypeScript errors.
+- `selectionConditions` and `selectionConditionsConfigured` now read the same underlying setting,
+  although they keep separate API keys. The "configured but not enforced" state is no longer
+  reachable on this server.
+
+#### P3.4-C — trigger-first selection enforcement
+
+**Status: COMPLETED and independently verified (2026-12-12).** Amirul gave written agreement to
+this scope, and a read-only architecture review came before the code. The protected-file
+exception covered `backend/src/ingress/dispatcher.py` only.
+
+Implementation: `allows_template_selection()` in `backend/src/ai_intent/selection.py`, and the
+trigger loop in `IngressDispatcher.handle()`.
+
+1. The shared helper is reused by the trigger-first dispatcher. It calls the Phase B
+   `passes_selection()`, so there is one condition parser and one evaluation engine.
+2. Selection runs **after** the sender-scope check and **before** instance creation.
+3. Every eligible trigger candidate whose selection condition passes may start its own workflow.
+   Multiple-trigger behaviour is unchanged.
+4. A declined candidate creates no instance and never reaches Gate 1.
+5. When trigger candidates exist but all are declined, there is no content-matching fallback.
+6. `WORKFLOW_TRIGGER_NO_MATCH` uses `reason_code=NO_SELECTION_MATCH` when every evaluated
+   candidate was declined. An ordinary no-trigger outcome keeps `NO_MATCHING_TRIGGER`.
+7. Audit contracts are unchanged: no new event, field, schema or migration.
+8. The feature flag **OFF** preserves the previous trigger behaviour.
+9. Phase B content-based selection and draft run-once behaviour are unchanged.
+
+#### P3.4-C.4 — corrected selection counters
+
+- `selection_evaluated` counts only candidates that reached the selection check.
+- `selection_declined` counts only candidates the condition declined.
+- `NO_SELECTION_MATCH` is written only when `selection_declined == selection_evaluated` and at
+  least one candidate was declined.
+- A candidate that passes selection but is refused by the engine (inactive or unapproved) is not
+  counted as a selection decline, so the outcome keeps `NO_MATCHING_TRIGGER`.
+- Sender-scope skips return before the counters, so they are never counted as selection declines.
+
+#### P3.4-C.5 — independent verification
+
+Verdict **PASS WITH FINDINGS**. No blocker, high or medium finding.
+
+| Verification | Result |
+|---|---|
+| `tests/ingress/test_ingress.py` | 63 passed |
+| `tests/ai_intent/test_selection_engine.py` + `tests/workflow/test_selection_conditions.py` | 74 passed |
+| `tests/workflow tests/ai_intent -m "not integration"` | 351 passed, 97 deselected |
+| `test_ai_audit_lifecycle.py` + `test_request_matching.py` | 11 passed |
+
+The whole `tests/ingress` folder still cannot be collected. `tests/ingress/test_ingress_reliability.py`
+cannot import `CLAIM_DEAD_LETTER` from `src.ingress.state`. This error is pre-existing and outside
+Phase C. It was not fixed.
+
+#### Remaining Phase C findings (low priority, not blockers)
+
+- A candidate skipped by sender scope combined with a selection-declined candidate can still give
+  `NO_SELECTION_MATCH`. The mixed case has no dedicated test.
+- A trigger candidate without a template id keeps the request out of content matching. This is
+  pre-existing, and the validated routes cannot create such a record.
+- Audit persistence of `reason_code=NO_SELECTION_MATCH` was checked with the real `AuditService`
+  and `InMemoryAuditRepository`. PostgreSQL persistence and the hash chain were not verified.
+- `message_values()` is still built when the feature flag is OFF. This has no functional effect.
+
+#### Other limitations (not Phase B failures)
+
+- A `subject` condition is only meaningful for Gmail, because the existing source validation
+  rejects a subject for other sources.
+- A change to `SELECTION_CONDITIONS_ENABLED` needs an application restart: the setting is cached
+  (`lru_cache`) and snapshotted in the lifespan.
+- Preview matching (`TemplateService.preview()`) stays unfiltered by design.
 
 ## 1. Module Overview
 
@@ -149,10 +445,9 @@ when no integration credential is configured.
 (extraction/compile). `steps.py:22-25` imports all three and both `DocumentError`
 classes.
 
-**Placeholder API:** `src/secure_api/` is still registered
-(`server.py:275`, `/api/v1/resources`) although its `DatabaseConnection.connect()` is a
-no-op and `init_database`/`shutdown_database` are never called; `tests/secure_api/`
-contains only fixture tests. See `CLEANUP_INVENTORY.md`.
+**Placeholder API (removed, December 2026):** `src/secure_api/` and its
+`/api/v1/resources` router were removed from `server.py`, together with the unused
+`tests/secure_api/` fixtures (AUDIT_GAPS gap 2). See `CLEANUP_INVENTORY.md`.
 
 Legend for the table in §4a/§3: **implemented** = code exists and is reachable,
 **tested** = a test exercises it, **verified** = a run in this repository proved it.
@@ -164,7 +459,7 @@ Legend for the table in §4a/§3: **implemented** = code exists and is reachable
 | AI matching over approved+active templates, token-score fallback when the model is down or names a non-candidate | yes | yes | yes (stub model) |
 | `NO_MATCH` with `candidates_checked` + `reason_code`, and the operator's accept / manual switch / request-new / reject | yes | yes | yes |
 | AI drafting, clarifying question, `NODE_CATALOGUE` + business-rule validation, `PENDING` + inactive, one-run use under Gate 1 | yes | yes | yes |
-| Template lifecycle: manual create (APPROVED on save per develop), AI draft `PENDING` → approve/reject, activate/deactivate, versioning (D6), hash-based immutability | yes | yes | yes |
+| Template lifecycle: every new template (manual or AI-drafted) starts `PENDING` + inactive (P3.1.3) → approve/reject, activate/deactivate, versioning (D6), hash-based immutability | yes | yes | yes |
 | Gate 1 and Gate 2 as fixed engine interrupts, decisions claimed once under a row lock, `pendingApproval` with `gate` | yes | yes | yes |
 | Sequential execution, `EXECUTION_STARTED`, checkpointing, restart recovery, no repeated completed steps | yes | yes | yes |
 | Pause / resume / cancel / failure, one terminal `EXECUTION_CLOSED`, cancel-vs-failure race protection | yes | yes | yes |
@@ -285,8 +580,8 @@ authenticated flow could be run because no sign-in path succeeds here.
 | Async contract tests with mocked Ollama and real audit validation | `tests/ai_intent/`, delivery/outbox suites and the current 1158-test run | ✅ |
 
 - **Tests adapted to the merged contracts** (no assertion weakened or deleted): fixtures
-  `create → activate`; manual-create expectations now APPROVED+inactive; rejection/versioning cases
-  use AI drafts, which stay PENDING; the AI document tests patch `generate_legacy_document`; the
+  `create → approve` (P3.1.3: every new template starts PENDING + inactive); rejection/versioning cases
+  keep using both origins; the AI document tests patch `generate_legacy_document`; the
   document node default is now `outputFormat: DOCX`; the failed-delivery case now expects
   `FAILED` + `INTEGRATION_NOT_CONNECTED` and no `JOB_DELIVERED` row.
 
@@ -405,7 +700,8 @@ reports no whitespace errors and `git diff --cached` is empty. Nothing is staged
    `start_request` into `build_ingress_runtime`; the dispatcher uses it when a channel has no
    trigger template, so `AI_TEMPLATE_SELECTED`/`AI_TEMPLATE_NO_MATCH` are reachable for
    free-form inbound requests. Trigger-first routing is preserved. See §0 and §2a.
-2. **`src/secure_api/` is a registered placeholder (P0).** `resources_router` is mounted at
+2. ~~**`src/secure_api/` is a registered placeholder (P0).**~~ **Done (December 2026):** the
+   router and the package were removed. Original finding: `resources_router` was mounted at
    `/api/v1/resources` (not `/api/resources`) with a stub DB layer (`no-op connect`, its own
    `init_database` never called) and only fixture tests. *Fix:* remove `resources_router` from
    `backend/server.py` and the package, or port it to the shared `Database` with tests. See
@@ -423,11 +719,10 @@ reports no whitespace errors and `git diff --cached` is empty. Nothing is staged
    (`CODE-GUIDE.pdf`, `COMMIT-PLAN.md`, `DEMO-SCRIPT.md`, `RUNNING-THE-SOFTWARE.pdf`) are
    tracked but already deleted on disk; that deletion stays unstaged until it is committed.
 5. **The merge is committed but not pushed** (needs explicit approval to push).
-6. **Three audit actions are not in the Audit catalogue (P1).** `WORKFLOW_TRIGGER_SCOPE_SKIPPED`,
-   `WORKFLOW_TRIGGER_NO_MATCH` and `ATTACHMENT_UPLOADED` fall back to `log_pending_mapping`.
-   Handoff prepared in [`AUDIT_HANDOFF.md`](AUDIT_HANDOFF.md) with proposed enum members and
-   strict details models; approval and the catalogue edit belong to the Audit owner. Callers
-   already degrade safely and need no change once the actions exist.
+6. ~~**Three audit actions are not in the Audit catalogue (P1).**~~ **Done (December 2026).**
+   `WORKFLOW_TRIGGER_SCOPE_SKIPPED`, `WORKFLOW_TRIGGER_NO_MATCH` and `ATTACHMENT_UPLOADED` are
+   catalogued, persisted and hash-chained; the `log_pending_mapping` fallback was removed from
+   the attachment route. See [`AUDIT_HANDOFF.md`](AUDIT_HANDOFF.md) (resolved).
 7. **The dashboard cannot sign in without the external gateway (P1).** It sends `x-operator-id`,
    which `backend/src/security/deps.py` ignores (live 401); Google returns
    `GOOGLE_NOT_CONFIGURED` (503) and the dev-identity form is hidden. No authenticated screen
@@ -442,8 +737,10 @@ reports no whitespace errors and `git diff --cached` is empty. Nothing is staged
 9. **Duplicate `DocumentError` classes (P1).** `backend/src/workflow/document_engine.py` and
    `backend/src/workflow/documents.py`. *Fix:* unify on one class, keep failure codes stable.
 10. **Environment-only paths are unverified (P1).** WeasyPrint native libraries are absent
-    (ReportLab fallback), Tesseract is missing (no OCR), live Gmail/Telegram sends have never
-    run, and on Windows the API only starts through `backend/run.py` (Selector loop).
+    (ReportLab fallback), live Gmail/Telegram sends have never run, and on Windows the API only
+    starts through `backend/run.py` (Selector loop). Tesseract 5.4.0 is now installed, so OCR
+    runs locally with `eng`/`osd` only; `msa` is absent and returns `OCR_LANGUAGE_UNAVAILABLE`
+    (503) by design. See §0.1.
 11. **Provenance is an in-process mirror (P2).** It reports `UNKNOWN` after a restart; Audit
     remains the durable source. *Fix:* read the seal status back from Audit.
 12. **`UNIFICATION_PLAN.md` D1 is stale** for develop's `012` manual auto-approval decision
@@ -455,8 +752,8 @@ reports no whitespace errors and `git diff --cached` is empty. Nothing is staged
   with a `.gitignore` change in its own commit.
 - ~~**P0** Wire ingress classification to `start_request`~~ — done; trigger-first routing is
   preserved and free-form channels are classified.
-- **P1** Remove the `/api/v1/resources` placeholder or port `src/secure_api/` to the shared
-  `Database` (owner approval required; see `CLEANUP_INVENTORY.md`).
+- ~~**P1** Remove the `/api/v1/resources` placeholder or port `src/secure_api/` to the shared
+  `Database`~~ — done; removed (AUDIT_GAPS gap 2).
 - **P1** Decide and implement the dashboard sign-in path (gateway or a real legacy endpoint);
   then add the delivery-ledger panel.
 - **P1** Resolve the dead dashboard catalogue closure; use `GET /api/nodes` as the editor's
@@ -466,6 +763,8 @@ reports no whitespace errors and `git diff --cached` is empty. Nothing is staged
   one real Telegram send behind an opt-in marker.
 - **P2** Record the `012` decision in `UNIFICATION_PLAN.md`; read provenance from Audit.
   (`SAMANTHA PROMPT.txt` is already tracked and kept as the task boundary.)
+- **P2** P3.4-C (trigger-first ingress selection enforcement) is **done**: implemented and
+  independently verified (PASS WITH FINDINGS) on 2026-12-12; see §0.4.
 - **P3** Split the dashboard bundle (588 kB chunk warning).
 
 ## 8. Overall Completion Assessment

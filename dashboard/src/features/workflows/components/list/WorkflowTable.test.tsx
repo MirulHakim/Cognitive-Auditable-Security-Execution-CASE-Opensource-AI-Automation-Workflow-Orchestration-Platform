@@ -61,6 +61,40 @@ describe("WorkflowTable", () => {
     expect(screen.getByRole("button", { name: "Review" })).toBeInTheDocument();
   });
 
+  it("hides Rename and Delete for a pending draft, and offers both when approved", async () => {
+    const user = userEvent.setup();
+    const baseProps = {
+      canMutate: true,
+      onToggleStatus: vi.fn(),
+      onDuplicate: vi.fn(),
+      onExportJson: vi.fn(),
+      onDelete: vi.fn(),
+      onNavigateToWorkflows: vi.fn(),
+      onRename: vi.fn(),
+    };
+
+    const { unmount } = render(<WorkflowTable workflows={[row]} {...baseProps} />);
+    await user.click(
+      screen.getByRole("button", { name: "Actions for Refund approval" }),
+    );
+    expect(screen.queryByText("Rename")).not.toBeInTheDocument();
+    // Only an approved template can be deactivated (P3.2 F6).
+    expect(screen.getByText("Delete")).toBeInTheDocument();
+    unmount();
+
+    render(
+      <WorkflowTable
+        workflows={[{ ...row, status: "inactive", reviewStatus: "PENDING" }]}
+        {...baseProps}
+      />,
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Actions for Refund approval" }),
+    );
+    expect(screen.getByText("Rename")).toBeInTheDocument();
+    expect(screen.queryByText("Delete")).not.toBeInTheDocument();
+  });
+
   it("flags a rejected template and does not offer its status toggle", () => {
     render(
       <WorkflowTable

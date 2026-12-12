@@ -33,9 +33,11 @@ A = AuditAction
 
 
 async def _approved(stack, user, steps, name: str):
-    # develop approves a manual template on save; activating makes it runnable.
+    # A new template starts PENDING; a human approval makes it runnable.
     created = await stack.template_service.create(name, steps, user)
-    return await stack.template_service.activate(created["templateId"], user)
+    return await stack.template_service.approve(
+        created["templateId"], user, "Approved for the test."
+    )
 
 
 def _delivery_steps() -> list[WorkflowStep]:
@@ -173,7 +175,9 @@ async def test_a_failing_delivery_boundary_fails_the_run_without_sending(
     created = await stack.template_service.create(
         "Delivery boundary case", _delivery_steps(), user
     )
-    template = await stack.template_service.activate(created["templateId"], user)
+    template = await stack.template_service.approve(
+        created["templateId"], user, "Approved for the test."
+    )
 
     started = await service.start(
         template_id=template["templateId"],

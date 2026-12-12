@@ -37,12 +37,14 @@ import { TOUR_SECTIONS, WORKFLOW_BUILDER_TOUR } from "../../components/tour/tour
 import {
   ApiError,
   createTemplate,
+  createTemplateVersion,
   errorMessage,
   getTemplate,
   updateTemplate,
 } from "../../api/client";
 import type {
   FileType,
+  NodeCapabilities,
   StepType,
   Template,
   WorkflowStep,
@@ -118,6 +120,44 @@ const UI_TYPE_BY_API: Record<StepType, string> = {
   gmail: "connector-gmail",
   telegram: "connector-telegram",
 };
+
+/** Every capability is off until the server says otherwise (older servers omit it). */
+export const NO_NODE_CAPABILITIES: NodeCapabilities = {
+  selectionConditions: false,
+  selectionConditionsConfigured: false,
+  branchConditions: false,
+};
+
+/**
+ * Read the optional flags from `GET /api/nodes`.
+ *
+ * The node catalogue itself is not needed here: the editor still draws
+ * `NODE_REGISTRY`. Only the flags matter, and a missing field, an older server
+ * or a failed request all mean "everything is off", never "enabled".
+ */
+export async function loadNodeCapabilities(): Promise<NodeCapabilities> {
+  if (typeof fetch !== "function") return NO_NODE_CAPABILITIES;
+  try {
+    const response = await fetch("/api/nodes", {
+      headers: { accept: "application/json" },
+      credentials: "include",
+    });
+    if (!response.ok) return NO_NODE_CAPABILITIES;
+    const payload = (await response.json()) as {
+      capabilities?: Partial<NodeCapabilities> | null;
+    };
+    const flags = payload?.capabilities;
+    return {
+      // `selectionConditions` is enforcement, not configuration. The server
+      // keeps it false until the matching layer actually filters messages.
+      selectionConditions: flags?.selectionConditions === true,
+      selectionConditionsConfigured: flags?.selectionConditionsConfigured === true,
+      branchConditions: flags?.branchConditions === true,
+    };
+  } catch {
+    return NO_NODE_CAPABILITIES;
+  }
+}
 
 /** Cards with one input and one output, rendered by ManualStepNode. */
 const MANUAL_UI_TYPES = new Set([
@@ -405,11 +445,92 @@ function graphFromTemplate(template: Template): {
   return { nodes, edges };
 }
 
+/**
+ * A branch is stored as condition, TRUE block, FALSE block, join, in that
+ * order. The canvas may draw the two paths in any position, so follow each
+ * path's wires from its named first step and rebuild that order. A branch whose
+ * routes are not all set is left alone: the backend validation reports it.
+ */
+function branchOrderedNodes(
+  nodes: CanvasNodeData[],
+  edges: CanvasEdge[],
+): CanvasNodeData[] {
+  const ordered = orderedNodes(nodes, edges);
+  const byId = new Map(ordered.map((node) => [node.id, node]));
+  const outgoing = new Map<string, string[]>();
+  for (const edge of edges) {
+    outgoing.set(edge.fromNodeId, [
+      ...(outgoing.get(edge.fromNodeId) ?? []),
+      edge.toNodeId,
+    ]);
+  }
+
+  const walk = (startId: string, joinId: string, stop: Set<string>): string[] => {
+    const ids: string[] = [];
+    let current: string | undefined = startId;
+    while (
+      current &&
+      current !== joinId &&
+      byId.has(current) &&
+      !stop.has(current) &&
+      !ids.includes(current)
+    ) {
+      ids.push(current);
+      current = (outgoing.get(current) ?? [])[0];
+    }
+    return ids;
+  };
+
+  let result = ordered;
+  const placed = new Set<string>();
+  for (const node of ordered) {
+    const config = (node.config ?? {}) as Record<string, unknown>;
+    if (config.mode !== "branch" || placed.has(node.id)) continue;
+    const routes = (config.routes ?? {}) as Record<string, string>;
+    const { true: trueId, false: falseId, join: joinId } = routes;
+    if (
+      !trueId ||
+      !falseId ||
+      !joinId ||
+      !byId.has(trueId) ||
+      !byId.has(falseId) ||
+      !byId.has(joinId)
+    ) {
+      continue;
+    }
+    const trueChain = walk(trueId, joinId, new Set([node.id]));
+    const falseChain = walk(
+      falseId,
+      joinId,
+      new Set([node.id, ...trueChain]),
+    );
+    if (trueChain.length === 0 || falseChain.length === 0) continue;
+    const joinNode = byId.get(joinId);
+    if (!joinNode) continue;
+
+    const block = new Set([...trueChain, ...falseChain]);
+    const rest = result.filter(
+      (item) => item.id !== joinId && !block.has(item.id),
+    );
+    const conditionAt = rest.findIndex((item) => item.id === node.id);
+    if (conditionAt < 0) continue;
+    result = [
+      ...rest.slice(0, conditionAt + 1),
+      ...trueChain.map((id) => byId.get(id)!),
+      ...falseChain.map((id) => byId.get(id)!),
+      joinNode,
+      ...rest.slice(conditionAt + 1),
+    ];
+    for (const id of [...block, joinId]) placed.add(id);
+  }
+  return result;
+}
+
 function stepsFromGraph(
   nodes: CanvasNodeData[],
   edges: CanvasEdge[],
 ): WorkflowStep[] {
-  return orderedNodes(nodes, edges).map((node) => {
+  return branchOrderedNodes(nodes, edges).map((node) => {
     const type = API_TYPE_BY_UI[node.type] ?? (node.type as StepType);
     const definition = NODE_REGISTRY.find((item) => item.type === node.type);
     const config: Record<string, unknown> = { ...(node.config ?? {}) };
@@ -479,6 +600,18 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   const [nodes, setNodes] = useState<CanvasNodeData[]>([]);
   const [edges, setEdges] = useState<CanvasEdge[]>([]);
   const [settingsNodeId, setSettingsNodeId] = useState<string | null>(null);
+  const [capabilities, setCapabilities] =
+    useState<NodeCapabilities>(NO_NODE_CAPABILITIES);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadNodeCapabilities().then((flags) => {
+      if (!cancelled) setCapabilities(flags);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const isNew = !workflowId || workflowId === "new";
   const [templateId, setTemplateId] = useState<string | null>(
@@ -574,7 +707,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
       setNotice(
         templateId
           ? "Saved. The template was revalidated."
-          : "Template created and approved — activate it when you're ready to run it.",
+          : "Template created as PENDING — a person must approve it before it can run.",
       );
       return result;
     } catch (caught) {
@@ -585,8 +718,57 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     }
   }, [workflowName, nodes, edges, templateId, onTemplateIdChange]);
 
+  /**
+   * D6: an approved template is frozen. The only way to change its content is
+   * a new version, which starts PENDING and inactive. The canvas edits that are
+   * already made are carried into the new version with one PUT, so the user
+   * never has to retype them, and the approved row is never written.
+   */
+  const createVersionFromCanvas = useCallback(async (): Promise<Template | null> => {
+    if (!templateId) return null;
+    const name = workflowName.trim();
+    if (!name) {
+      setIssues(["Give the workflow a name before saving."]);
+      return null;
+    }
+    if (nodes.length === 0) {
+      setIssues(["Add at least one node before saving."]);
+      return null;
+    }
+    setBusy(true);
+    setIssues([]);
+    setNotice(null);
+    try {
+      const created = await createTemplateVersion(templateId);
+      const saved = await updateTemplate(created.templateId, {
+        name,
+        steps: stepsFromGraph(nodes, edges),
+      });
+      setTemplate(saved);
+      setTemplateId(saved.templateId);
+      onTemplateIdChange?.(saved.templateId);
+      setWorkflowName(saved.name);
+      setRenameDraft(saved.name);
+      setDirty(false);
+      setNotice(
+        `Version ${saved.version} created and saved as PENDING. A person must approve it before it can run.`,
+      );
+      return saved;
+    } catch (caught) {
+      setIssues(issuesFrom(caught));
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }, [templateId, workflowName, nodes, edges, onTemplateIdChange]);
+
   const status = template?.reviewStatus;
-  const saveLabel = busy ? "Saving…" : "Save";
+  const isApproved = status === "APPROVED";
+  const saveLabel = busy
+    ? "Working…"
+    : isApproved
+      ? "Create new version"
+      : "Save";
 
   // Monotonic creation stamps for wires: Date.now() can collide within a
   // single millisecond, so force strictly increasing values to keep
@@ -1313,10 +1495,20 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    if (isApproved) {
+                      setNotice(
+                        "Approved workflows are frozen. Use Create new version to change this content or its name.",
+                      );
+                      return;
+                    }
                     setRenameDraft(workflowName);
                     setIsRenaming(true);
                   }}
-                  title="Click to rename this workflow"
+                  title={
+                    isApproved
+                      ? "Approved — create a new version to rename it"
+                      : "Click to rename this workflow"
+                  }
                   className="group flex items-center gap-1.5 min-w-0 rounded border border-transparent px-1.5 py-0.5 -ml-1.5 hover:border-subtle hover:bg-surface-hover/60 transition-colors"
                 >
                   <span className="text-xs font-semibold text-primary truncate group-hover:text-accent-primary transition-colors">
@@ -1334,15 +1526,24 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
               >
                 {status ?? "DRAFT"}
               </span>
+              {template && (
+                <span className="hidden sm:block px-1.5 py-0.5 rounded text-[10px] font-mono border border-subtle bg-surface-hover text-muted">
+                  v{template.version}
+                </span>
+              )}
             </div>
             <p className="text-[10px] text-faint hidden sm:block">
               {loading
                 ? "Loading from the template API…"
-                : dirty
-                  ? "Unsaved changes"
-                  : template
-                    ? "Saved to the template API"
-                    : "New workflow"}
+                : isApproved
+                  ? "Approved and frozen — create a new version to change it"
+                  : dirty
+                    ? "Unsaved changes"
+                    : template
+                      ? template.reviewStatus === "PENDING"
+                        ? "PENDING — not active until a person approves it"
+                        : "Saved to the template API"
+                      : "New workflow"}
             </p>
           </div>
         </div>
@@ -1369,7 +1570,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => void save()}
+            onClick={() => void (isApproved ? createVersionFromCanvas() : save())}
             disabled={busy || loading}
             aria-label={saveLabel}
             className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover disabled:opacity-60 disabled:cursor-not-allowed text-accent-contrast font-semibold text-xs transition-colors shadow-sm shadow-accent-primary/40"
@@ -1756,6 +1957,8 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           node={settingsNode}
           onClose={handleCloseSettings}
           onUpdateConfig={handleUpdateNodeConfig}
+          capabilities={capabilities}
+          nodes={nodes}
         />
       )}
     </div>

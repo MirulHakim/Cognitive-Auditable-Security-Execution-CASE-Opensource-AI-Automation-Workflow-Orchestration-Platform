@@ -19,8 +19,12 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from psycopg import errors as pg_errors
+
+from ..ai_intent.extraction import ExtractionError, extract_request
 from ..ai_intent.llm import LlmClient, LlmUnavailable
 from ..ai_intent.file_reader import FileReadError, read_upload
+from ..ai_intent.untrusted import UNTRUSTED_DATA_SYSTEM, wrap_document
 from ..audit.catalogue import AuditAction
 from ..audit.port import AuditLogger, NullAuditLogger
 from ..security.models import CurrentUser
@@ -191,6 +195,19 @@ class InstanceService:
         """Audit vocabulary for who chose the destination."""
         mode = str(payload.get("recipientMode") or "manual").strip().lower()
         return "AI_DECIDED" if mode == "ai" else "MANUAL"
+
+    async def _extract_facts(self, text: str) -> tuple[dict[str, str], str]:
+        """Read grounded facts from the intake text; never fail the upload.
+
+        Only facts the extractor could find in the text itself are kept, so a
+        validation step can still refuse a detail the document never stated.
+        """
+        try:
+            extraction = await extract_request(text, self._llm)
+        except (LlmUnavailable, ExtractionError):
+            return {}, "FAILED"
+        facts = {fact.field: fact.value for fact in extraction.facts}
+        return facts, "EXTRACTED" if facts else "NO_FACTS"
 
     async def _query_runner(self, table: str, column: str, value: str, limit: int) -> list[dict[str, Any]]:
         if table not in QUERYABLE_TABLES:
@@ -402,19 +419,28 @@ class InstanceService:
         executed_hash = compute_template_hash(steps)
 
         async with self._db.transaction() as tx:
-            instance = await self._instances.create(
-                template_id=template["templateId"],
-                template_name=template["name"],
-                template_version=template["version"],
-                steps=steps,
-                input_data=dict(case_input or {}),
-                created_by=user.user_id,
-                approved_template_hash=template_hash,
-                executed_template_hash=executed_hash,
-                source=source,
-                instance_id=instance_id,
-                session=tx,
-            )
+            try:
+                instance = await self._instances.create(
+                    template_id=template["templateId"],
+                    template_name=template["name"],
+                    template_version=template["version"],
+                    steps=steps,
+                    input_data=dict(case_input or {}),
+                    created_by=user.user_id,
+                    approved_template_hash=template_hash,
+                    executed_template_hash=executed_hash,
+                    source=source,
+                    instance_id=instance_id,
+                    session=tx,
+                )
+            except pg_errors.UniqueViolation:
+                # F5: the execution id is already taken (a retried ingress
+                # delivery, or two requests at once). The existing run is never
+                # overwritten; the caller gets a conflict, not a 500.
+                raise conflict(
+                    "This execution id is already in use. The existing run was not changed.",
+                    {"instanceId": instance_id},
+                ) from None
             if source != "WEB_APP" and request_ref:
                 # Ingress already logged JOB_RECEIVED before the run existed
                 # (execution_id=None). This copy carries the run's id, so the
@@ -513,6 +539,7 @@ class InstanceService:
     ) -> dict[str, Any]:
         comment_hash = self._comment_hash(comments)
         decision = {"approved": approved, "by": user.user_id, "comments": comments}
+        modified = False
 
         # Claim the decision under a row lock. The status change, the step run
         # and the audit rows share one transaction, so two people answering the
@@ -534,7 +561,56 @@ class InstanceService:
                 )
             gate = 1 if current == "gate_1" else 2
 
-            if gate == 1:
+            if gate == 1 and approved:
+                # §S2: the working copy must still be the content Gate 1
+                # approves. The row is locked here, so nothing can change it
+                # between this check and the resume that follows the commit.
+                working_copy_hash = compute_template_hash(instance["steps"])
+                if instance["approvedTemplateHash"] != working_copy_hash:
+                    # Only identifiers, hashes and a reason code: never the
+                    # template content itself.
+                    await self._log(
+                        user=user,
+                        action=AuditAction.EXECUTION_TEMPLATE_MODIFY_REJECTED,
+                        instance_id=instance_id,
+                        details={
+                            "reason_code": "WORKING_COPY_MODIFIED",
+                            "revision": 0,
+                            "approved_template_hash": instance["approvedTemplateHash"],
+                            "working_copy_hash": working_copy_hash,
+                        },
+                        outcome="FAILURE",
+                        session=tx,
+                    )
+                    await self._log(
+                        user=user,
+                        action=AuditAction.EXECUTION_FAILED,
+                        instance_id=instance_id,
+                        details={"reason_code": "TEMPLATE_MODIFY_REJECTED"},
+                        outcome="FAILURE",
+                        session=tx,
+                    )
+                    await self._instances.update(
+                        instance_id,
+                        status="FAILED",
+                        current_step=current,
+                        cursor=int(instance["cursorIndex"]),
+                        final_status="FAILED",
+                        failure_code="TEMPLATE_MODIFY_REJECTED",
+                        closed=True,
+                        session=tx,
+                    )
+                    await self._log(
+                        user=user,
+                        action=AuditAction.EXECUTION_CLOSED,
+                        instance_id=instance_id,
+                        details={"final_status": "FAILED"},
+                        outcome="FAILURE",
+                        session=tx,
+                    )
+                    modified = True
+
+            if gate == 1 and not modified:
                 action = AuditAction.GATE1_APPROVED if approved else AuditAction.GATE1_REJECTED
                 details: dict[str, Any] = {"revision": 0, "approved_template_hash": instance["approvedTemplateHash"]}
                 if not approved:
@@ -560,7 +636,9 @@ class InstanceService:
                         },
                         session=tx,
                     )
-            else:
+            elif gate == 2:
+                # Gate 2 only. A refused Gate 1 approval is logged above and
+                # must never be recorded as a Gate 2 decision.
                 action = AuditAction.GATE2_APPROVED if approved else AuditAction.GATE2_REJECTED
                 details = {"document_hash": await self._latest_document_hash(instance_id)}
                 if comment_hash:
@@ -574,7 +652,11 @@ class InstanceService:
                     session=tx,
                 )
 
-            if approved:
+            if modified:
+                # The run is closed and the rejection audited above. Nothing is
+                # resumed and no step run is recorded.
+                pass
+            elif approved:
                 await self._instances.update(
                     instance_id,
                     status="RUNNING",
@@ -610,6 +692,13 @@ class InstanceService:
                     details={"final_status": final_status},
                     session=tx,
                 )
+
+        if modified:
+            await self._seal(instance_id)
+            raise conflict(
+                "The working copy changed after approval; execution was refused.",
+                {"instanceId": instance_id, "reasonCode": "WORKING_COPY_MODIFIED"},
+            )
 
         if not approved:
             await self._seal(instance_id)
@@ -673,13 +762,17 @@ class InstanceService:
         if instruction:
             try:
                 ai_summary = await self._llm.generate_text(
-                    f"Instruction: {instruction}\n\nDocument:\n{reading['text'][:12_000]}\n\nAnswer:",
+                    f"Instruction: {instruction}\n\nDocument:\n"
+                    f"{wrap_document(reading['text'][:12_000])}\n\nAnswer:",
+                    system=UNTRUSTED_DATA_SYSTEM,
                     temperature=0.2,
                 )
             except LlmUnavailable:
                 ai_summary = None
         reading["aiSummary"] = ai_summary
         reading["fileHash"] = digest
+
+        facts, extraction_status = await self._extract_facts(reading["text"])
 
         submission = {
             "by": user.user_id,
@@ -691,6 +784,9 @@ class InstanceService:
             "text": reading["text"],
             "aiSummary": ai_summary,
             "fileHash": digest,
+            "facts": facts,
+            "factCount": len(facts),
+            "extractionStatus": extraction_status,
         }
 
         # Pattern B under a row lock: the attachment event is committed before
@@ -734,11 +830,18 @@ class InstanceService:
                     source="SYSTEM",
                     session=tx,
                 )
+            # Grounded facts are stored with the case, but an existing value
+            # always wins over one read from the upload.
+            merged_input = dict(claimed.get("input") or {})
+            for key, value in facts.items():
+                if not str(merged_input.get(key) or "").strip():
+                    merged_input[key] = value
             await self._instances.update(
                 instance_id,
                 status="RUNNING",
                 current_step=claimed.get("currentStep"),
                 cursor=int(claimed["cursorIndex"]),
+                input_data=merged_input,
                 session=tx,
             )
 

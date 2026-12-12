@@ -410,9 +410,10 @@ def log_pending_mapping(
 ) -> None:
     """Structured, PII-free fallback for an action not yet in the catalogue.
 
-    TODO(audit-catalogue): the Audit owner should add the action and a
-    REQUIRED_DETAILS schema; this logger is replaced by a real log_event call
-    once it exists. Callers must only pass identifier_hash, never raw senders.
+    General safety net for a future action: every action emitted today is
+    catalogued, so nothing is waiting on it. A new action should be added to
+    src/audit/catalogue.py (with a REQUIRED_DETAILS model) rather than left
+    here. Callers must only pass identifier_hash, never raw senders.
     """
     logger.warning(
         "audit.mapping_pending action=%s actor=%s role=%s source=%s target=%s "

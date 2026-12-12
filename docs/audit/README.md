@@ -190,7 +190,9 @@ After `EXECUTION_CLOSED`, call `await audit.seal_provenance(workspace_id, execut
 | DKIM-SPF fails | `INGRESS_REJECTED_DKIM_FAIL` | free (store a hash, never the address) | C |
 | Whitelisted message skipped by one template's sender scope | `WORKFLOW_TRIGGER_SCOPE_SKIPPED` | `channel`, `identifier_hash`, `reason_code`, `request_ref` (hashed) | C |
 | Whitelisted message, no template triggered | `WORKFLOW_TRIGGER_NO_MATCH` | `channel`, `identifier_hash`, `reason_code`, `request_ref` (hashed) | C |
+| Gmail / Telegram listener could not poll or read its credential | `INGRESS_POLL_FAILED` | `channel` (`GMAIL` \| `TELEGRAM`), `error_code` (a stable code such as `IMAP_TIMEOUT`, never the exception text or mailbox) | C |
 | Whitelist entry added / removed | `WHITELIST_ADDED` / `WHITELIST_REMOVED` | `scope` (`WORKSPACE` \| `PERSONAL`), `channel` (`GMAIL` \| `TELEGRAM`), `match_type` (`EXACT` \| `DOMAIN`), `identifier_hash` | A |
+| Workspace setup wizard finished, or workspace settings edited later | `WORKSPACE_SETTINGS_UPDATED` | `section` (`SETUP` \| `SETTINGS`), `changed_fields` (at least one of `workspace_name`, `ollama_base_url`, `ollama_model`, `ollama_api_key`, `smtp_user`, `smtp_app_password`). **Names only, never the values** | A |
 | Gmail / Telegram connected or disconnected | `INTEGRATION_CONNECTED` / `INTEGRATION_DISCONNECTED` | `integration_id`, `channel` (`GMAIL` \| `TELEGRAM`), `scope_label`. **Never the token** | A |
 | Logged-in user lacks a permission | `ACCESS_FORBIDDEN` | free | C |
 | Login fails | `AUTH_FAILED` | free | C |

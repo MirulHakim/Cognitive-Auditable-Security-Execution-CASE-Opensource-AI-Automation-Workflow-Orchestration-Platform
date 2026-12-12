@@ -128,16 +128,16 @@ async def _pending_draft(stack, db, user, name: str) -> dict:
 
 
 @pytest.mark.anyio
-async def test_a_manual_template_is_persisted_approved_inactive_and_version_1(
+async def test_a_manual_template_is_persisted_pending_inactive_and_version_1(
     stack, db, user
 ) -> None:
     template = await stack.template_service.create("Manual refund case", _steps(), user)
     template_id = template["templateId"]
 
-    # develop's migration 012 approves a manual template on save; a manual
-    # template is the author's own work, so it only still needs activating.
+    # Every new template starts PENDING and inactive: a person approves it
+    # before it can be activated or run, whatever its origin.
     assert template["origin"] == "MANUAL"
-    assert template["reviewStatus"] == "APPROVED"
+    assert template["reviewStatus"] == "PENDING"
     assert template["isActive"] is False
     assert template["version"] == 1
     assert template["basedOnVersion"] is None
@@ -162,18 +162,52 @@ async def test_a_manual_template_is_persisted_approved_inactive_and_version_1(
     assert row["template_hash"] == template["templateHash"]
 
     reviews = await _reviews(db, template_id)
-    assert [review["status"] for review in reviews] == ["APPROVED"]
+    assert [review["status"] for review in reviews] == ["PENDING"]
     assert reviews[0]["reviewed_by"] is None
-    assert reviews[0]["comments"] == "Manual template — review not required."
+    assert reviews[0]["comments"] == "Manual template awaiting operator approval."
 
     # The returned data is exactly what was persisted, and still PENDING.
     stored = await stack.template_service.get(template_id)
     assert stored["templateHash"] == template["templateHash"]
-    assert stored["reviewStatus"] == "APPROVED"
+    assert stored["reviewStatus"] == "PENDING"
     assert stored["isActive"] is False
-    assert [review["status"] for review in stored["reviews"]] == ["APPROVED"]
+    assert [review["status"] for review in stored["reviews"]] == ["PENDING"]
 
     assert await _target_actions(db, template_id) == [A.TEMPLATE_CREATED.value]
+
+
+@pytest.mark.anyio
+async def test_a_manual_template_is_edited_while_pending_then_approved_and_activated(
+    stack, db, user, approver
+) -> None:
+    created = await stack.template_service.create("Editable manual case", _steps(), user)
+    template_id = created["templateId"]
+
+    with pytest.raises(WorkflowError) as refuses_activate:
+        await stack.template_service.activate(template_id, approver)
+    assert refuses_activate.value.status_code == 409
+
+    # A PENDING manual template may still change; the change keeps it PENDING.
+    changed = _steps()
+    changed[0] = WorkflowStep(id="review-1", name="Review twice", type="review")
+    edited = await stack.template_service.update(
+        template_id, UpdateTemplateRequest(steps=changed), user
+    )
+    assert edited["reviewStatus"] == "PENDING"
+    assert edited["isActive"] is False
+    assert edited["templateHash"] != created["templateHash"]
+
+    # Approval is the only path to an active template, and it activates it.
+    approved = await stack.template_service.approve(template_id, approver, "Looks right.")
+    assert approved["reviewStatus"] == "APPROVED"
+    assert approved["isActive"] is True
+    assert approved["reviewedBy"] == approver.user_id
+
+    started = await stack.instance_service.start(
+        template_id=template_id, case_input={"complainant": "A"}, user=user
+    )
+    assert started["instance"]["status"] == "PAUSED"
+    assert started["pendingApproval"]["step"]["id"] == "gate_1"
 
 
 @pytest.mark.anyio
@@ -486,7 +520,7 @@ async def test_deactivation_removes_a_template_from_matching_and_from_new_runs(
 ) -> None:
     created = await stack.template_service.create("Deactivatable case", _steps(), user)
     template_id = created["templateId"]
-    await stack.template_service.activate(template_id, approver)
+    await stack.template_service.approve(template_id, approver, "Approved for the test.")
 
     deactivated = await stack.template_service.deactivate(template_id, approver)
 
@@ -494,7 +528,7 @@ async def test_deactivation_removes_a_template_from_matching_and_from_new_runs(
     assert deactivated["reviewStatus"] == "APPROVED"
     assert await _target_actions(db, template_id) == [
         A.TEMPLATE_CREATED.value,
-        A.TEMPLATE_ACTIVATED.value,
+        A.TEMPLATE_APPROVED.value,
         A.TEMPLATE_DEACTIVATED.value,
     ]
 
@@ -517,11 +551,9 @@ async def test_deactivation_removes_a_template_from_matching_and_from_new_runs(
     # Only an APPROVED template may be activated again, and it then runs.
     reactivated = await stack.template_service.activate(template_id, approver)
     assert reactivated["isActive"] is True
-    # develop approves a manual template on save, so creation itself is
-    # TEMPLATE_CREATED; activating and deactivating are the only decisions.
     assert await _target_actions(db, template_id) == [
         A.TEMPLATE_CREATED.value,
-        A.TEMPLATE_ACTIVATED.value,
+        A.TEMPLATE_APPROVED.value,
         A.TEMPLATE_DEACTIVATED.value,
         A.TEMPLATE_ACTIVATED.value,
     ]
@@ -650,3 +682,64 @@ async def test_an_existing_run_keeps_the_template_version_it_started_with(
     )
     assert fresh["instance"]["templateVersion"] == 2
     assert fresh["instance"]["templateId"] == v2["templateId"]
+
+
+# ---------------------------------------------------------------------------
+# 5. Deactivation is an approved-only transition (P3.2 F6)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_a_pending_or_rejected_template_cannot_be_deactivated(
+    stack, db, user, approver
+) -> None:
+    pending = await stack.template_service.create("Pending deactivate case", _steps(), user)
+    template_id = pending["templateId"]
+
+    with pytest.raises(WorkflowError) as refused_pending:
+        await stack.template_service.deactivate(template_id, user)
+    assert refused_pending.value.status_code == 409
+    assert refused_pending.value.details["reviewStatus"] == "PENDING"
+
+    stored = await stack.template_service.get(template_id)
+    assert stored["isActive"] is False
+    assert stored["reviewStatus"] == "PENDING"
+    assert A.TEMPLATE_DEACTIVATED.value not in await _target_actions(db, template_id)
+
+    await stack.template_service.reject(template_id, approver, "Needs work.")
+    with pytest.raises(WorkflowError) as refused_rejected:
+        await stack.template_service.deactivate(template_id, user)
+    assert refused_rejected.value.status_code == 409
+    assert refused_rejected.value.details["reviewStatus"] == "REJECTED"
+    assert A.TEMPLATE_DEACTIVATED.value not in await _target_actions(db, template_id)
+
+
+@pytest.mark.anyio
+async def test_deactivation_does_not_change_a_run_that_already_started(
+    stack, db, user, approver
+) -> None:
+    created = await stack.template_service.create("Running during deactivation", _steps(), user)
+    template_id = created["templateId"]
+    await stack.template_service.approve(template_id, approver, "Approved.")
+    started = await stack.instance_service.start(
+        template_id=template_id, case_input={"complainant": "A"}, user=user
+    )
+    instance_id = started["instance"]["instanceId"]
+    snapshot = started["instance"]["steps"]
+
+    await stack.template_service.deactivate(template_id, approver)
+
+    # The paused run keeps its own snapshot and still reaches Gate 2.
+    detail = await stack.instance_service.respond(
+        instance_id, approved=True, comments=None, user=user
+    )
+    assert detail["pendingApproval"]["step"]["id"] == "gate_2"
+    assert detail["instance"]["steps"] == snapshot
+    assert detail["instance"]["templateVersion"] == 1
+
+    # But no new run may start from the deactivated template.
+    with pytest.raises(WorkflowError) as refused:
+        await stack.instance_service.start(
+            template_id=template_id, case_input={"complainant": "B"}, user=user
+        )
+    assert refused.value.status_code == 409

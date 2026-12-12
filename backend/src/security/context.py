@@ -43,7 +43,7 @@ def build_security_context(database: Database, audit: AuditLogger) -> SecurityCo
         invitations=InvitationService(settings, store, Mailer(settings), audit),
         presence=PresenceService(store),
         vault=VaultService(settings, store, audit),
-        workspace=WorkspaceSettingsService(settings, WorkspaceStore(database)),
+        workspace=WorkspaceSettingsService(settings, WorkspaceStore(database), audit),
     )
 
 

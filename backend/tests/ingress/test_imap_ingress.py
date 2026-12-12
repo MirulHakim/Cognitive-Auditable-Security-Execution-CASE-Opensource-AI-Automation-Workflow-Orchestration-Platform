@@ -151,12 +151,32 @@ class FakeVault:
 class Cursors:
     def __init__(self, values: dict[tuple[str, str], int] | None = None) -> None:
         self.values = dict(values or {})
+        self.health: list[tuple[str, str, str]] = []
 
-    async def get(self, operator_id: str, channel: str) -> int:
+    async def get(self, operator_id: str, channel: str, account_key: str = "") -> int:
         return self.values.get((operator_id, channel), 0)
 
-    async def set(self, operator_id: str, channel: str, value: int) -> None:
+    async def set(
+        self, operator_id: str, channel: str, value: int, account_key: str = ""
+    ) -> None:
         self.values[(operator_id, channel)] = value
+
+    async def adopt_legacy(
+        self, operator_id: str, channel: str, account_key: str
+    ) -> int:
+        return self.values.get((operator_id, channel), 0)
+
+    async def record_health(
+        self,
+        operator_id: str,
+        channel: str,
+        account_key: str,
+        *,
+        status: str,
+        error_code: str | None = None,
+        polled: bool = False,
+    ) -> None:
+        self.health.append((operator_id, channel, status))
 
 
 class Operators:
@@ -333,7 +353,15 @@ class RecordingDispatcher:
     def __init__(self) -> None:
         self.messages: list[dict[str, Any]] = []
 
-    async def handle(self, *, channel: str, raw: dict[str, Any], operator: dict[str, Any], templates=None):
+    async def handle(
+        self,
+        *,
+        channel: str,
+        raw: dict[str, Any],
+        operator: dict[str, Any],
+        templates=None,
+        claim_id: str | None = None,
+    ):
         self.messages.append(raw)
         return None
 
@@ -395,6 +423,112 @@ async def test_a_failed_baseline_is_audited_and_sets_no_cursor(monkeypatch, capl
 
     assert cursors.values == {}
     assert "IMAP_CONNECT_FAILED" in caplog.text
+
+
+async def test_a_failed_poll_is_persisted_in_the_audit_trail(monkeypatch, caplog):
+    async def failing_fetch(**kwargs: Any):
+        raise ImapError(sources.IMAP_TIMEOUT)
+
+    monkeypatch.setattr("src.ingress.worker.fetch_gmail_messages", failing_fetch)
+    repository = InMemoryAuditRepository()
+    service = AuditService(repository)
+    cursors = Cursors({(OPERATOR_ID, "GMAIL"): 10})
+
+    with caplog.at_level(logging.WARNING):
+        await _gmail_cycle(
+            _runtime(dispatcher=RecordingDispatcher(), cursors=cursors, audit=service)
+        )
+
+    events = await repository.list_events(UUID(WS))
+    assert [event.action for event in events] == ["INGRESS_POLL_FAILED"]
+    event = events[0]
+    assert event.details == {"channel": "GMAIL", "error_code": "IMAP_TIMEOUT"}
+    assert event.outcome.value == "FAILURE"
+    assert event.actor_id == OPERATOR_ID
+    # Catalogued now: the pending-mapping fallback must not fire.
+    assert "audit.mapping_pending" not in caplog.text
+    assert cursors.values[(OPERATOR_ID, "GMAIL")] == 10
+
+
+class _ScriptedFetch:
+    """Each call takes the next outcome: an ImapError code, or [] for a good poll."""
+
+    def __init__(self, *outcomes: str | list) -> None:
+        self.outcomes = list(outcomes)
+
+    async def __call__(self, **kwargs: Any):
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, str):
+            raise ImapError(outcome)
+        return outcome
+
+
+async def _poll_failures_after(monkeypatch, *outcomes: str | list) -> list:
+    monkeypatch.setattr("src.ingress.worker.fetch_gmail_messages", _ScriptedFetch(*outcomes))
+    repository = InMemoryAuditRepository()
+    runtime = _runtime(
+        dispatcher=RecordingDispatcher(),
+        cursors=Cursors({(OPERATOR_ID, "GMAIL"): 10}),
+        audit=AuditService(repository),
+    )
+    for _ in outcomes:
+        await _gmail_cycle(runtime)
+    events = await repository.list_events(UUID(WS))
+    return [e.details["error_code"] for e in events if e.action == "INGRESS_POLL_FAILED"]
+
+
+async def test_the_same_failure_every_cycle_is_audited_once(monkeypatch):
+    codes = await _poll_failures_after(
+        monkeypatch, sources.IMAP_AUTH_FAILED, sources.IMAP_AUTH_FAILED, sources.IMAP_AUTH_FAILED
+    )
+    assert codes == [sources.IMAP_AUTH_FAILED]
+
+
+async def test_a_different_failure_is_a_new_state_and_is_audited(monkeypatch):
+    codes = await _poll_failures_after(
+        monkeypatch, sources.IMAP_TIMEOUT, sources.IMAP_TIMEOUT, sources.IMAP_AUTH_FAILED
+    )
+    assert codes == [sources.IMAP_TIMEOUT, sources.IMAP_AUTH_FAILED]
+
+
+async def test_a_failure_after_recovery_is_audited_again(monkeypatch):
+    codes = await _poll_failures_after(
+        monkeypatch, sources.IMAP_TIMEOUT, [], sources.IMAP_TIMEOUT
+    )
+    assert codes == [sources.IMAP_TIMEOUT, sources.IMAP_TIMEOUT]
+
+
+class _FlakyAudit:
+    """Fails the first write, then records into the real service."""
+
+    def __init__(self, service: AuditService) -> None:
+        self.service = service
+        self.calls = 0
+
+    async def log_event(self, **kwargs: Any) -> None:
+        self.calls += 1
+        if self.calls == 1:
+            raise RuntimeError("audit store unavailable")
+        await self.service.log_event(**kwargs)
+
+
+async def test_a_failed_audit_write_is_retried_on_the_next_cycle(monkeypatch):
+    monkeypatch.setattr(
+        "src.ingress.worker.fetch_gmail_messages",
+        _ScriptedFetch(sources.IMAP_TIMEOUT, sources.IMAP_TIMEOUT),
+    )
+    repository = InMemoryAuditRepository()
+    runtime = _runtime(
+        dispatcher=RecordingDispatcher(),
+        cursors=Cursors({(OPERATOR_ID, "GMAIL"): 10}),
+        audit=_FlakyAudit(AuditService(repository)),
+    )
+
+    await _gmail_cycle(runtime)  # the audit write fails: nothing remembered
+    await _gmail_cycle(runtime)  # same failure, so it is recorded now
+
+    events = await repository.list_events(UUID(WS))
+    assert [e.action for e in events] == ["INGRESS_POLL_FAILED"]
 
 
 # ---------------------------------------------------------------------------
