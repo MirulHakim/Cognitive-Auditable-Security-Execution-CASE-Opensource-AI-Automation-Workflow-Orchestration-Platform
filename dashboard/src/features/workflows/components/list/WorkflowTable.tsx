@@ -403,7 +403,7 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
             ...(activeMenu.item.reviewStatus === "APPROVED"
               ? [
                   {
-                    label: "Delete",
+                    label: "Deactivate",
                     icon: FiTrash2,
                     variant: "danger" as const,
                     onClick: () => onDelete(activeMenu.item.id),

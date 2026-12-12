@@ -1,0 +1,64 @@
+import { render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { NodeCatalog } from "./NodeCatalog";
+
+function renderCatalog() {
+  const onSelectNode = vi.fn();
+  render(
+    <NodeCatalog isOpen onClose={vi.fn()} onSelectNode={onSelectNode} />,
+  );
+  return { onSelectNode };
+}
+
+describe("NodeCatalog palette", () => {
+  it("hides HTTP Request and Database query from the palette", () => {
+    renderCatalog();
+
+    expect(screen.queryByText("HTTP Request")).not.toBeInTheDocument();
+    expect(screen.queryByText("Database query")).not.toBeInTheDocument();
+  });
+
+  it("does not offer Read a folder", () => {
+    renderCatalog();
+
+    expect(screen.queryByText("Read a folder")).not.toBeInTheDocument();
+    expect(screen.queryByText(/shared folder/i)).not.toBeInTheDocument();
+  });
+
+  it("hides Webhook Trigger and Schedule / Cron completely", () => {
+    renderCatalog();
+
+    expect(screen.queryByText("Webhook Trigger")).not.toBeInTheDocument();
+    expect(screen.queryByText("Schedule / Cron")).not.toBeInTheDocument();
+    expect(screen.queryByText("Not available yet")).not.toBeInTheDocument();
+    const disabled = screen
+      .queryAllByRole("button")
+      .filter((button) => (button as HTMLButtonElement).disabled);
+    expect(disabled).toHaveLength(0);
+  });
+
+  it("keeps the other available nodes visible", () => {
+    renderCatalog();
+
+    for (const title of [
+      "Email Received",
+      "Telegram Bot",
+      "LLM Reasoner",
+      "File intake",
+      "Gmail",
+      "Human Review",
+      "Check Information",
+    ]) {
+      expect(screen.getByText(title)).toBeInTheDocument();
+    }
+  });
+
+  it("shows the new human-step labels and keeps LLM Reasoner", () => {
+    renderCatalog();
+
+    expect(screen.getByText("Check Information")).toBeInTheDocument();
+    expect(screen.getByText("Human Review")).toBeInTheDocument();
+    expect(screen.getByText("LLM Reasoner")).toBeInTheDocument();
+    expect(screen.queryByText("Validation")).not.toBeInTheDocument();
+  });
+});

@@ -15,7 +15,6 @@ import {
   FiTerminal,
   FiGitBranch,
   FiShare2,
-  FiFolder,
   FiDatabase,
   FiShield,
 } from "react-icons/fi";
@@ -72,7 +71,7 @@ const PROVENANCE_STYLE: Record<WorkflowProvenance["status"], string> = {
   UNKNOWN: "border-strong bg-surface-hover text-muted",
 };
 
-const STEP_ICON: Record<StepType, React.ComponentType<{ className?: string }>> = {
+const STEP_ICON: Partial<Record<StepType, React.ComponentType<{ className?: string }>>> = {
   review: FiCheckCircle,
   validation: FiRefreshCw,
   approval: FiClock,
@@ -87,7 +86,6 @@ const STEP_ICON: Record<StepType, React.ComponentType<{ className?: string }>> =
   agent_react: FiTerminal,
   logic_condition: FiGitBranch,
   http_request: FiShare2,
-  document_reader: FiFolder,
   db_query: FiDatabase,
   gmail: FiMail,
   telegram: FiSend,
@@ -513,7 +511,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
             const readText = typeof run?.result.text === "string" ? run.result.text : "";
             const readFileName =
               typeof run?.result.fileName === "string" ? run.result.fileName : "the uploaded file";
-            const Icon = STEP_ICON[step.type];
+            const Icon = STEP_ICON[step.type] ?? FiFileText;
 
             return (
               <li

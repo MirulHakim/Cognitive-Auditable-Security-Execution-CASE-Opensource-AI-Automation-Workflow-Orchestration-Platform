@@ -9,7 +9,6 @@ import {
   FiTerminal,
   FiGitBranch,
   FiShare2,
-  FiFolder,
   FiFileText,
   FiCheckSquare,
   FiUploadCloud,
@@ -36,6 +35,10 @@ export interface NodeDefinition {
   order?: number;
   /** Terminal nodes (Gmail/Telegram) have no output port — chain ends here. */
   isTerminal?: boolean;
+  /** Kept for existing templates, but not offered in the Node Library palette. */
+  hidden?: boolean;
+  /** Shown in the palette as a disabled card with this label (e.g. "Not available yet"). */
+  unavailable?: string;
   defaultConfig?: Record<string, any>;
 }
 
@@ -91,7 +94,7 @@ export interface LogicConfig {
    Drives ConnectorNode: branded service icon + editable, dynamic
    input-mapping rows.
 */
-export type ConnectorService = "gmail" | "telegram" | "rest-api" | "docs";
+export type ConnectorService = "gmail" | "telegram" | "rest-api";
 
 export interface FieldMapping {
   /** Field on the incoming payload. */
@@ -109,10 +112,6 @@ export interface ConnectorConfig {
   endpoint?: string;
   /** Dynamic input-mapping rows rendered as editable fields. */
   mapping: FieldMapping[];
-  /** Document Reader: shared folder the AI is allowed to read. */
-  folderPath?: string;
-  /** Document Reader: mock files granted by the operator. */
-  grantedFiles?: string[];
   /* Plain-English fields edited in the Node Settings panel. */
   /** "manual": the operator names the destination. "ai": the last AI step does. */
   recipientMode?: "manual" | "ai";
@@ -153,6 +152,7 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     category: "triggers",
     title: "Webhook Trigger",
     badge: "POST",
+    hidden: true,
     description:
       "Listens for incoming HTTP POST payloads from external systems.",
     icon: FiGlobe,
@@ -167,6 +167,7 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     category: "triggers",
     title: "Schedule / Cron",
     badge: "SCHEDULE",
+    hidden: true,
     description: "Triggers on a repeating cron interval or scheduled cadence.",
     icon: FiClock,
     color: "text-warning bg-warning/10 border-warning/20",
@@ -281,6 +282,7 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     type: "connector-http",
     category: "tools",
     title: "HTTP Request",
+    hidden: true,
     description: "Dispatches authenticated REST requests to external APIs.",
     icon: FiShare2,
     color: "text-info bg-info/10 border-info/20",
@@ -293,22 +295,6 @@ export const NODE_REGISTRY: NodeDefinition[] = [
         { source: "payload.id", target: "order_id" },
         { source: "payload.amount", target: "total" },
       ],
-    } satisfies Partial<ConnectorConfig>,
-  },
-  {
-    type: "connector-docs",
-    category: "database",
-    title: "Read a folder",
-    description:
-      "Gives the AI PDFs and images from a shared folder.",
-    icon: FiFolder,
-    color: "text-success bg-success/10 border-success/20",
-    defaultConfig: {
-      service: "docs",
-      operation: "Read Documents",
-      mapping: [],
-      folderPath: "/Shared/Documents",
-      grantedFiles: ["financial_report.xlsx", "policy.pdf"],
     } satisfies Partial<ConnectorConfig>,
   },
   {
@@ -359,7 +345,7 @@ export const NODE_REGISTRY: NodeDefinition[] = [
   {
     type: "review",
     category: "logic",
-    title: "Review",
+    title: "Human Review",
     description: "Someone looks at the case. The run keeps going.",
     icon: FiCheckSquare,
     color: "text-warning bg-warning/10 border-warning/20",
@@ -372,7 +358,7 @@ export const NODE_REGISTRY: NodeDefinition[] = [
   {
     type: "validation",
     category: "logic",
-    title: "Validation",
+    title: "Check Information",
     description: "Checks the case details before the run continues.",
     icon: FiCheckSquare,
     color: "text-demo bg-demo/10 border-demo/20",
@@ -415,6 +401,7 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     type: "db_query",
     category: "database",
     title: "Database query",
+    hidden: true,
     description: "Reads a safe, read-only table from the case database.",
     icon: FiDatabase,
     color: "text-demo bg-demo/10 border-demo/20",

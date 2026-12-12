@@ -364,3 +364,289 @@ describe("IF/ELSE save and reload", () => {
     expect(saved?.config.mode).toBe("if-else");
   });
 });
+
+describe("hidden palette nodes in an existing template", () => {
+  it("keeps http_request and db_query readable and saves them unchanged", async () => {
+    const legacy = template({
+      reviewStatus: "PENDING",
+      isActive: false,
+      steps: [
+        {
+          id: "review-1",
+          name: "Review the case",
+          type: "review",
+          description: "",
+          config: {},
+          position: { x: 80, y: 80 },
+        },
+        {
+          id: "http-1",
+          name: "Send to records",
+          type: "http_request" as const,
+          description: "",
+          config: {
+            method: "POST",
+            endpoint: "https://example.test/records",
+            mapping: [],
+          },
+          position: { x: 80, y: 260 },
+        },
+        {
+          id: "db-1",
+          name: "Look up records",
+          type: "db_query" as const,
+          description: "",
+          config: {
+            table: "workflow_instances",
+            filterColumn: "status",
+            filterValue: "PAUSED",
+            limit: 10,
+          },
+          position: { x: 80, y: 440 },
+        },
+      ],
+    });
+    api.getTemplate.mockResolvedValue(legacy);
+    api.updateTemplate.mockResolvedValue(legacy);
+    const user = userEvent.setup();
+
+    render(<WorkflowEditor workflowId="t-1" onBack={vi.fn()} />);
+
+    // The old template loads (it is editable) even though both node types are
+    // hidden from the palette; saving must preserve them unchanged.
+    await user.click(await screen.findByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.updateTemplate).toHaveBeenCalled());
+
+    const payload = api.updateTemplate.mock.calls[0][1] as {
+      steps: { type: string; config: Record<string, unknown> }[];
+    };
+    const http = payload.steps.find((step) => step.type === "http_request");
+    const query = payload.steps.find((step) => step.type === "db_query");
+    expect(http?.config.endpoint).toBe("https://example.test/records");
+    expect(query?.config.table).toBe("workflow_instances");
+  });
+
+  it("keeps a trigger_webhook template readable and saves it unchanged", async () => {
+    const legacy = template({
+      reviewStatus: "PENDING",
+      isActive: false,
+      steps: [
+        {
+          id: "hook-1",
+          name: "Incoming webhook",
+          type: "trigger_webhook",
+          description: "",
+          config: { httpMethod: "POST", endpointPath: "/webhook" },
+          position: { x: 80, y: 80 },
+        },
+        {
+          id: "review-1",
+          name: "Review the case",
+          type: "review",
+          description: "",
+          config: {},
+          position: { x: 80, y: 260 },
+        },
+      ],
+    });
+    api.getTemplate.mockResolvedValue(legacy);
+    api.updateTemplate.mockResolvedValue(legacy);
+    const user = userEvent.setup();
+
+    render(<WorkflowEditor workflowId="t-1" onBack={vi.fn()} />);
+
+    await user.click(await screen.findByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.updateTemplate).toHaveBeenCalled());
+
+    const payload = api.updateTemplate.mock.calls[0][1] as {
+      steps: { type: string; config: Record<string, unknown> }[];
+    };
+    const hook = payload.steps.find((step) => step.type === "trigger_webhook");
+    expect(hook?.config.endpointPath).toBe("/webhook");
+  });
+
+  it("keeps a stored document_reader step when saving an old template", async () => {
+    const legacy = template({
+      reviewStatus: "PENDING",
+      isActive: false,
+      steps: [
+        {
+          id: "review-1",
+          name: "Review the case",
+          type: "review",
+          description: "",
+          config: {},
+          position: { x: 80, y: 80 },
+        },
+        {
+          id: "reader-1",
+          name: "Read the folder",
+          type: "document_reader",
+          description: "",
+          config: {
+            folderPath: "/Shared/Documents",
+            grantedFiles: ["policy.pdf"],
+          },
+          position: { x: 80, y: 260 },
+        },
+      ],
+    });
+    api.getTemplate.mockResolvedValue(legacy);
+    api.updateTemplate.mockResolvedValue(legacy);
+    const user = userEvent.setup();
+
+    render(<WorkflowEditor workflowId="t-1" onBack={vi.fn()} />);
+
+    await user.click(await screen.findByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.updateTemplate).toHaveBeenCalled());
+
+    const payload = api.updateTemplate.mock.calls[0][1] as {
+      steps: { type: string; config: Record<string, unknown> }[];
+    };
+    const reader = payload.steps.find((step) => step.type === "document_reader");
+    expect(reader?.config.folderPath).toBe("/Shared/Documents");
+  });
+
+  it("keeps a trigger_cron template readable and saves it unchanged", async () => {
+    const legacy = template({
+      reviewStatus: "PENDING",
+      isActive: false,
+      steps: [
+        {
+          id: "cron-1",
+          name: "Every weekday",
+          type: "trigger_cron",
+          description: "",
+          config: { cronExpression: "0 9 * * 1-5", humanTime: "Every weekday @ 9:00 AM" },
+          position: { x: 80, y: 80 },
+        },
+        {
+          id: "review-1",
+          name: "Review the case",
+          type: "review",
+          description: "",
+          config: {},
+          position: { x: 80, y: 260 },
+        },
+      ],
+    });
+    api.getTemplate.mockResolvedValue(legacy);
+    api.updateTemplate.mockResolvedValue(legacy);
+    const user = userEvent.setup();
+
+    render(<WorkflowEditor workflowId="t-1" onBack={vi.fn()} />);
+
+    await user.click(await screen.findByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.updateTemplate).toHaveBeenCalled());
+
+    const payload = api.updateTemplate.mock.calls[0][1] as {
+      steps: { type: string; config: Record<string, unknown> }[];
+    };
+    const cron = payload.steps.find((step) => step.type === "trigger_cron");
+    expect(cron?.config.cronExpression).toBe("0 9 * * 1-5");
+  });
+});
+
+describe("File Intake sample documents", () => {
+  const sample = (id: string, name: string) => ({
+    id,
+    name,
+    mimeType: "application/pdf",
+    bytes: 2048,
+  });
+
+  it("keeps a separate sample on each File Intake node", async () => {
+    const user = userEvent.setup();
+    const withSamples = template({
+      reviewStatus: "PENDING",
+      isActive: false,
+      steps: [
+        {
+          id: "review-1",
+          name: "Review the case",
+          type: "review",
+          description: "",
+          config: {},
+          position: { x: 80, y: 80 },
+        },
+        {
+          id: "intake-1",
+          name: "Upload the invoice",
+          type: "intake",
+          description: "",
+          config: {
+            acceptedFileTypes: ["pdf"],
+            instruction: "Read the invoice.",
+            sample: sample("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf", "invoice.pdf"),
+          },
+          position: { x: 80, y: 260 },
+        },
+        {
+          id: "intake-2",
+          name: "Upload the receipt",
+          type: "intake",
+          description: "",
+          config: {
+            acceptedFileTypes: ["pdf"],
+            instruction: "Read the receipt.",
+            sample: sample("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.pdf", "receipt.pdf"),
+          },
+          position: { x: 80, y: 440 },
+        },
+      ],
+    });
+    vi.mocked(api.getTemplate).mockResolvedValue(withSamples);
+
+    render(<WorkflowEditor workflowId="t-1" onBack={vi.fn()} />);
+
+    await user.click(await screen.findByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.updateTemplate).toHaveBeenCalled());
+
+    const payload = api.updateTemplate.mock.calls[0][1] as {
+      steps: { id: string; config: Record<string, unknown> }[];
+    };
+    const first = payload.steps.find((step) => step.id === "intake-1");
+    const second = payload.steps.find((step) => step.id === "intake-2");
+    expect((first?.config.sample as { name: string }).name).toBe("invoice.pdf");
+    expect((second?.config.sample as { name: string }).name).toBe("receipt.pdf");
+  });
+
+  it("saves a File Intake node that has no sample", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getTemplate).mockResolvedValue(
+      template({
+        reviewStatus: "PENDING",
+        isActive: false,
+        steps: [
+          {
+            id: "review-1",
+            name: "Review the case",
+            type: "review",
+            description: "",
+            config: {},
+            position: { x: 80, y: 80 },
+          },
+          {
+            id: "intake-1",
+            name: "Upload the invoice",
+            type: "intake",
+            description: "",
+            config: { acceptedFileTypes: ["pdf"], instruction: "Read the invoice." },
+            position: { x: 80, y: 260 },
+          },
+        ],
+      }),
+    );
+
+    render(<WorkflowEditor workflowId="t-1" onBack={vi.fn()} />);
+
+    await user.click(await screen.findByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.updateTemplate).toHaveBeenCalled());
+
+    const payload = api.updateTemplate.mock.calls[0][1] as {
+      steps: { id: string; config: Record<string, unknown> }[];
+    };
+    const intake = payload.steps.find((step) => step.id === "intake-1");
+    expect(intake?.config.sample).toBeUndefined();
+  });
+});

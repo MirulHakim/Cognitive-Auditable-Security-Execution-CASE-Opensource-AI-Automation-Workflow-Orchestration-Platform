@@ -6,7 +6,6 @@ import {
   FiCpu,
   FiDatabase,
   FiFileText,
-  FiFolder,
   FiGitBranch,
   FiGlobe,
   FiMail,
@@ -42,7 +41,6 @@ export type StepType =
   | "agent_react"
   | "logic_condition"
   | "http_request"
-  | "document_reader"
   | "db_query"
   | "gmail"
   | "telegram";
@@ -119,12 +117,11 @@ const ROLE_LABELS = {
   coordinator: "Coordinator",
 };
 
-const CASE_SOURCES = ["none", "case_input", "previous_step", "folder", "database"];
+const CASE_SOURCES = ["none", "case_input", "previous_step", "database"];
 const CASE_SOURCE_LABELS = {
   none: "Nothing",
   case_input: "The case details",
   previous_step: "The step before",
-  folder: "A folder",
   database: "The database",
 };
 
@@ -259,14 +256,6 @@ export const NODE_META: Record<StepType, NodeMeta> = {
     category: "tools",
     icon: FiShare2,
     color: INFO,
-  },
-  document_reader: {
-    label: "Read a folder",
-    description: "Reads the files you allowed in a folder.",
-    category: "database",
-    icon: FiFolder,
-    color: SUCCESS,
-    badge: "FILES",
   },
   db_query: {
     label: "Look up records",
@@ -581,29 +570,6 @@ export const FALLBACK_NODES: NodeDefinition[] = [
     ],
   },
   {
-    type: "document_reader",
-    category: "database",
-    title: "Read a folder",
-    description: NODE_META.document_reader.description,
-    badge: "FILES",
-    acceptsInput: true,
-    defaults: {
-      folderPath: "",
-      grantedFiles: ["invoice.pdf"],
-      instruction: "Pick out the key numbers.",
-    },
-    fields: [
-      field("folderPath", "Folder", "text", {
-        default: "",
-        help: "Leave empty to read the main folder.",
-      }),
-      field("grantedFiles", "Files to read", "chips", { default: ["invoice.pdf"] }),
-      field("instruction", "What to look for", "textarea", {
-        default: "Pick out the key numbers.",
-      }),
-    ],
-  },
-  {
     type: "db_query",
     category: "database",
     title: "Look up records",
@@ -695,8 +661,6 @@ export function summariseConfig(type: StepType, config: Record<string, unknown> 
       return [pick("command")].filter(Boolean);
     case "document":
       return [pick("templateFormat"), pick("title")].filter(Boolean);
-    case "document_reader":
-      return [pick("folderPath")].filter(Boolean);
     case "db_query":
       return [pick("table")].filter(Boolean);
     case "http_request":

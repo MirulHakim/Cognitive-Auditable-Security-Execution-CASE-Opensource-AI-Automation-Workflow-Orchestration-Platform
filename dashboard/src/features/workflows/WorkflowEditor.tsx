@@ -27,7 +27,6 @@ import TriggerNode, {
 import AINode from "./components/editor/nodes/AINode";
 import LogicNode from "./components/editor/nodes/LogicNode";
 import ConnectorNode from "./components/editor/nodes/ConnectorNode";
-import ApprovalNode from "./components/editor/nodes/ApprovalNode";
 import DocumentNode from "./components/editor/nodes/DocumentNode";
 import ManualStepNode from "./components/editor/nodes/ManualStepNode";
 import NodeCatalogModal from "./components/editor/NodeCatalog";
@@ -87,10 +86,8 @@ const API_TYPE_BY_UI: Record<string, StepType> = {
   "agent-llm": "llm_agent",
   "agent-tool-use": "agent_react",
   "logic-condition": "logic_condition",
-  "approval-human": "approval",
   "document-generator": "document",
   "connector-http": "http_request",
-  "connector-docs": "document_reader",
   "connector-gmail": "gmail",
   "connector-telegram": "telegram",
   review: "review",
@@ -100,10 +97,9 @@ const API_TYPE_BY_UI: Record<string, StepType> = {
   db_query: "db_query",
 };
 
-const UI_TYPE_BY_API: Record<StepType, string> = {
+const UI_TYPE_BY_API: Partial<Record<StepType, string>> = {
   review: "review",
   validation: "validation",
-  approval: "approval-human",
   intake: "intake",
   document: "document-generator",
   notification: "notification",
@@ -115,7 +111,6 @@ const UI_TYPE_BY_API: Record<StepType, string> = {
   agent_react: "agent-tool-use",
   logic_condition: "logic-condition",
   http_request: "connector-http",
-  document_reader: "connector-docs",
   db_query: "db_query",
   gmail: "connector-gmail",
   telegram: "connector-telegram",
@@ -199,20 +194,12 @@ function fallbackPosition(index: number): { x: number; y: number } {
 const VERTICAL_PORTS = new Set(["data", "gen", "tool"]);
 
 // Canvas types whose top-centre `tool` port pairs with an AI agent's bottom
-// `data`/`gen` ports. `connector-docs` feeds the agent; the other two consume
-// its output, so a wire between them always runs in that semantic direction.
+// `gen` port. Both consume the agent's output, so a wire between them always
+// runs in that semantic direction.
 const AI_TOOL_NODE_TYPES = new Set([
   "document-generator",
-  "connector-docs",
   "connector-http",
 ]);
-const AI_DATA_TOOL_TYPES = new Set(["connector-docs"]);
-
-function toolWireColor(nodeType: string): string {
-  return AI_DATA_TOOL_TYPES.has(nodeType)
-    ? "var(--success)"
-    : "var(--info)";
-}
 
 interface EdgeEnds {
   fromNodeId: string;
@@ -247,21 +234,12 @@ function normaliseToolEdge(
     isAiToolPort(edge.fromPort) &&
     isToolPort(edge.toPort)
   ) {
-    if (AI_DATA_TOOL_TYPES.has(toType)) {
-      return {
-        fromNodeId: edge.toNodeId,
-        fromPort: "tool",
-        toNodeId: edge.fromNodeId,
-        toPort: "data",
-        color: toolWireColor(toType),
-      };
-    }
     return {
       fromNodeId: edge.fromNodeId,
       fromPort: "gen",
       toNodeId: edge.toNodeId,
       toPort: "tool",
-      color: toolWireColor(toType),
+      color: "var(--info)",
     };
   }
 
@@ -271,21 +249,12 @@ function normaliseToolEdge(
     isToolPort(edge.fromPort) &&
     isAiToolPort(edge.toPort)
   ) {
-    if (AI_DATA_TOOL_TYPES.has(fromType)) {
-      return {
-        fromNodeId: edge.fromNodeId,
-        fromPort: "tool",
-        toNodeId: edge.toNodeId,
-        toPort: "data",
-        color: toolWireColor(fromType),
-      };
-    }
     return {
       fromNodeId: edge.toNodeId,
       fromPort: "gen",
       toNodeId: edge.fromNodeId,
       toPort: "tool",
-      color: toolWireColor(fromType),
+      color: "var(--info)",
     };
   }
 
@@ -1379,16 +1348,6 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
         y: n.position.y + 72 + branchIndex * 40,
       };
     }
-    if (n.type === "approval-human") {
-      // Same branch-zone layout as the If/Else node.
-      if (portId === "input")
-        return { x: n.position.x, y: n.position.y + 30 };
-      const row = portId === "output-rejected" ? 1 : 0;
-      return {
-        x: n.position.x + measuredWidth,
-        y: n.position.y + 72 + row * 40,
-      };
-    }
     if (MANUAL_UI_TYPES.has(n.type)) {
       return {
         x: portId === "output" ? n.position.x + measuredWidth : n.position.x,
@@ -1793,26 +1752,6 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
                     onConnectTarget={handleConnectTarget}
                     onTargetPortMouseDown={handleTargetPortMouseDown}
                     onBiDiPortMouseDown={handleBiDiPortMouseDown}
-                    toCanvasCoords={screenToCanvasCoords}
-                    onOpenSettings={handleOpenSettings}
-                    onDragStart={handleNodeDragStart}
-                    onDragMove={handleNodeDragMove}
-                    onDragEnd={handleNodeDragEnd}
-                  />
-                );
-              }
-              if (node.type === "approval-human") {
-                return (
-                  <ApprovalNode
-                    key={node.id}
-                    node={node}
-                    scale={scale}
-                    onUpdateSize={handleUpdateNodeSize}
-                    onUpdatePosition={handleUpdateNodePosition}
-                    onUpdateConfig={handleUpdateNodeConfig}
-                    onStartConnection={handleStartConnection}
-                    onConnectTarget={handleConnectTarget}
-                    onTargetPortMouseDown={handleTargetPortMouseDown}
                     toCanvasCoords={screenToCanvasCoords}
                     onOpenSettings={handleOpenSettings}
                     onDragStart={handleNodeDragStart}
