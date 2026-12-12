@@ -8,6 +8,7 @@ here re-implements crypto, whitelist matching or channel parsing.
 
 from .config import IngressSettings, get_ingress_settings
 from .dispatcher import IngressDispatcher, IngressOutcome
+from .routes import router as ingress_router
 from .state import CursorStore, IngressOperatorStore
 from .worker import (
     IngressRuntime,
@@ -22,6 +23,7 @@ __all__ = [
     "IngressDispatcher",
     "IngressOutcome",
     "CursorStore",
+    "ingress_router",
     "IngressOperatorStore",
     "IngressRuntime",
     "build_ingress_runtime",

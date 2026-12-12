@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { FiShield, FiLock, FiAlertCircle, FiRefreshCw } from "react-icons/fi";
 import TelegramIntegrationCard from "./components/TelegramIntegrationCard";
 import GmailIntegrationCard from "./components/GmailIntegrationCard";
+import IngressListenerStatusPanel from "./components/IngressListenerStatusPanel";
 import ConfirmModal from "../../components/ConfirmModal";
 import { useSectionTour } from "../../components/tour/useTour";
 import { INTEGRATIONS_TOUR, TOUR_SECTIONS } from "../../components/tour/tourSteps";
@@ -9,9 +10,10 @@ import {
   connectVaultSecret,
   disconnectVaultSecret,
   errorMessage,
+  getIngressStatus,
   getVaultStatus,
 } from "../../api/client";
-import type { VaultProvider, VaultStatus } from "../../api/types";
+import type { IngressStatus, VaultProvider, VaultStatus } from "../../api/types";
 
 const EMPTY_STATUS: VaultStatus = {
   telegram: { connected: false, label: null, updatedAt: null },
@@ -23,6 +25,10 @@ const EMPTY_STATUS: VaultStatus = {
  *  - GET /api/auth/vault returns connection booleans, never the credential;
  *  - POST seals the pasted value with AES-256-GCM in the gateway;
  *  - DELETE removes the row.
+ *
+ * The listener panel below the cards reads GET /api/ingress/status. It reports
+ * whether each connected channel actually polls, which a connection flag alone
+ * cannot say.
  *
  * No secret is written to localStorage or kept in React state after submit.
  */
@@ -37,6 +43,9 @@ export const IntegrationsView: React.FC = () => {
   );
   const [isDisconnecting, setIsDisconnecting] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+  const [ingressStatus, setIngressStatus] = useState<IngressStatus | null>(null);
+  const [ingressError, setIngressError] = useState<string | null>(null);
+  const [ingressLoading, setIngressLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
@@ -57,8 +66,31 @@ export const IntegrationsView: React.FC = () => {
     };
   }, [reloadKey]);
 
+  // Listener health is a separate read: the vault can load while the ingress
+  // API is unavailable, and vice versa. Refetched by the same reload key, so a
+  // retry or a credential change refreshes both.
+  useEffect(() => {
+    let cancelled = false;
+    getIngressStatus()
+      .then((next) => {
+        if (cancelled) return;
+        setIngressStatus(next);
+        setIngressError(null);
+      })
+      .catch((error) => {
+        if (!cancelled) setIngressError(errorMessage(error));
+      })
+      .finally(() => {
+        if (!cancelled) setIngressLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadKey]);
+
   const retryLoad = () => {
     setIsLoading(true);
+    setIngressLoading(true);
     setReloadKey((key) => key + 1);
   };
 
@@ -78,6 +110,9 @@ export const IntegrationsView: React.FC = () => {
           updatedAt: result.updatedAt,
         },
       }));
+      // A new credential can change the listener's state or its mailbox.
+      setIngressLoading(true);
+      setReloadKey((key) => key + 1);
     } catch (error) {
       // Rethrown so the modal stays open and renders the server's message.
       if (error instanceof Error) throw error;
@@ -97,6 +132,9 @@ export const IntegrationsView: React.FC = () => {
         [provider]: { connected: false, label: null, updatedAt: null },
       }));
       setDisconnectType(null);
+      // The listener for this channel stops; show its new state now.
+      setIngressLoading(true);
+      setReloadKey((key) => key + 1);
     } catch (error) {
       setActionError(errorMessage(error));
       setDisconnectType(null);
@@ -217,6 +255,22 @@ export const IntegrationsView: React.FC = () => {
             }}
           />
         </div>
+      )}
+
+      {/* Listener health: shows whether a connected channel actually polls. */}
+      {ingressLoading && !ingressStatus ? (
+        <div
+          className="bg-surface border border-subtle rounded-xl p-5 shadow-sm animate-pulse"
+          aria-label="Loading listener health"
+        >
+          <div className="h-3 w-32 rounded bg-surface-hover" />
+          <div className="mt-4 h-10 rounded-lg bg-surface-hover" />
+        </div>
+      ) : (
+        <IngressListenerStatusPanel
+          status={ingressStatus}
+          error={ingressError}
+        />
       )}
 
       {/* Disconnect Confirmation Modal */}

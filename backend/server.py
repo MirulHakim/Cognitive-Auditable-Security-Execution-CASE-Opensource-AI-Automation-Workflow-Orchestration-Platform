@@ -61,6 +61,7 @@ from src.workflow.routes import router as workflow_router
 from src.ingress import (
     build_ingress_runtime,
     get_ingress_settings,
+    ingress_router,
     start_ingress_workers,
     stop_ingress_workers,
 )
@@ -272,6 +273,7 @@ register_audit_errors(app)
 app.include_router(audit_router)
 app.include_router(security_router)
 app.include_router(whitelist_router)
+app.include_router(ingress_router)
 app.include_router(setup_router)
 app.include_router(workflow_router)
 app.include_router(document_router)
