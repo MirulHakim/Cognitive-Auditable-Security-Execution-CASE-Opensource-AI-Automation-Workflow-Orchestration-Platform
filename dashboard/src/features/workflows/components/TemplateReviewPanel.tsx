@@ -7,6 +7,7 @@ import {
   FiXCircle,
   FiLayers,
   FiLock,
+  FiEdit2,
 } from "react-icons/fi";
 import {
   ApiError,
@@ -26,6 +27,8 @@ interface TemplateReviewPanelProps {
   canApprove: boolean;
   /** The session's `template:edit` permission. */
   canEdit: boolean;
+  /** Opens this (editable) version in the canvas editor. */
+  onEditTemplate?: (templateId: string) => void;
   onClose: () => void;
   /** Refreshes the list and shows a notice after a successful mutation. */
   onChanged: (message: string) => void;
@@ -62,6 +65,7 @@ export const TemplateReviewPanel: React.FC<TemplateReviewPanelProps> = ({
   templateId,
   canApprove,
   canEdit,
+  onEditTemplate,
   onClose,
   onChanged,
 }) => {
@@ -156,6 +160,8 @@ export const TemplateReviewPanel: React.FC<TemplateReviewPanelProps> = ({
           ? `Version ${created.version} of ${created.name} created — it needs review.`
           : `Version ${created.version} of ${created.name} created.`,
       );
+      // Straight to the new PENDING version, which is the row the user edits.
+      onEditTemplate?.(created.templateId);
     } catch (caught) {
       if (caught instanceof ApiError && caught.details.reviewStatus) {
         setActionError(
@@ -398,8 +404,28 @@ export const TemplateReviewPanel: React.FC<TemplateReviewPanelProps> = ({
                 </p>
               )}
 
-              {template.reviewStatus !== "PENDING" && canEdit && (
+              {canEdit && onEditTemplate && template.reviewStatus !== "APPROVED" && (
                 <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+                  <button
+                    type="button"
+                    onClick={() => onEditTemplate(template.templateId)}
+                    disabled={busy}
+                    className="inline-flex min-h-11 items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast text-xs font-semibold disabled:opacity-60"
+                  >
+                    <FiEdit2 className="w-3.5 h-3.5" />
+                    Open in editor
+                  </button>
+                </div>
+              )}
+
+              {template.reviewStatus !== "PENDING" && canEdit && (
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
+                  {template.reviewStatus === "APPROVED" && (
+                    <p className="text-[11px] text-faint sm:mr-auto">
+                      Approved versions are frozen. A new version starts PENDING and
+                      inactive until a person approves it again.
+                    </p>
+                  )}
                   <button
                     type="button"
                     onClick={() => void createVersion()}

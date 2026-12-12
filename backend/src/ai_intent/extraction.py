@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .drafter import clarify_question
 from .llm import LlmClient
+from .untrusted import wrap_document
 
 EXTRACTION_SYSTEM = (
     "You extract case facts from an incoming request. Answer with JSON only, no prose. "
@@ -211,7 +212,7 @@ Rules:
 - Values are plain strings; never output numbers with decimal points.
 
 Request:
-{text.strip()[:8000]}"""
+{wrap_document(text.strip()[:8000])}"""
 
 
 def _norm(value: str) -> str:

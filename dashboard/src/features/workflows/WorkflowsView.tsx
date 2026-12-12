@@ -234,7 +234,13 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) =
           canMutate={canMutate}
           onToggleStatus={(id) => {
             const template = data.byId(id);
-            if (template) void data.toggleActive(template);
+            if (!template) return;
+            // A PENDING draft must be read and approved, never switched on.
+            if (template.reviewStatus === "PENDING") {
+              setReviewTemplateId(id);
+              return;
+            }
+            void data.toggleActive(template);
           }}
           onDuplicate={(row) => {
             const template = data.byId(row.id);
@@ -281,6 +287,10 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) =
           templateId={reviewTemplateId}
           canApprove={can("template:approve")}
           canEdit={can("template:edit")}
+          onEditTemplate={(id) => {
+            setReviewTemplateId(null);
+            onOpenBuilder?.(id);
+          }}
           onClose={() => setReviewTemplateId(null)}
           onChanged={(message) => {
             data.setNotice(message);

@@ -155,7 +155,9 @@ async def _template(stack, user, required: list[str]) -> dict:
     created = await stack.template_service.create(
         "Maintenance OCR case", _steps(required), user
     )
-    return await stack.template_service.activate(created["templateId"], user)
+    return await stack.template_service.approve(
+        created["templateId"], user, "Approved for the test."
+    )
 
 
 @pytest.mark.anyio
@@ -292,7 +294,9 @@ async def test_a_run_started_with_empty_input_still_fails_validation(
     ]
     stack = custom_stack(_FlowLlm())
     created = await stack.template_service.create("Empty input case", steps, user)
-    template = await stack.template_service.activate(created["templateId"], user)
+    template = await stack.template_service.approve(
+        created["templateId"], user, "Approved for the test."
+    )
     started = await stack.instance_service.start(
         template_id=template["templateId"], case_input={}, user=user
     )

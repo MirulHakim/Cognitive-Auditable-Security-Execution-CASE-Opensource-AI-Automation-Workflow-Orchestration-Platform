@@ -105,7 +105,9 @@ async def _run_to_document(document_stack, user, fmt: str, llm: _JsonLlm):
     """Start a run, approve Gate 1 and return it paused at Gate 2."""
     stack = document_stack(llm)
     created = await stack.template_service.create(f"Phase 7 custom {fmt}", _custom_steps(fmt), user)
-    template = await stack.template_service.activate(created["templateId"], user)
+    template = await stack.template_service.approve(
+        created["templateId"], user, "Approved for the test."
+    )
     started = await stack.instance_service.start(
         template_id=template["templateId"], case_input=dict(CASE), user=user
     )

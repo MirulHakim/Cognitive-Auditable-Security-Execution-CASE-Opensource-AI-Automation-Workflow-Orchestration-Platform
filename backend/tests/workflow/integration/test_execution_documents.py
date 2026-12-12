@@ -127,7 +127,9 @@ def _letter_pdf() -> bytes:
 
 async def _approved(stack, user, name: str, steps: list[WorkflowStep]) -> dict:
     created = await stack.template_service.create(name, steps, user)
-    return await stack.template_service.activate(created["templateId"], user)
+    return await stack.template_service.approve(
+        created["templateId"], user, "Approved for the test."
+    )
 
 
 async def _started(stack, user, template: dict) -> str:

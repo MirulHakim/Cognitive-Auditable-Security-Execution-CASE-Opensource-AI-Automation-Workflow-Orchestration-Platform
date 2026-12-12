@@ -266,7 +266,9 @@ async def test_the_match_confidence_is_stored_as_the_required_string(
     stack = custom_stack(_StubLlm())
     name = f"Blocked drain complaint {uuid4().hex[:8]}"
     created = await stack.template_service.create(name, _review_steps(), user)
-    template = await stack.template_service.activate(created["templateId"], user)
+    template = await stack.template_service.approve(
+        created["templateId"], user, "Approved for the test."
+    )
     stack.llm.chosen = template["templateId"]
     run_id = str(uuid4())
 
@@ -410,7 +412,9 @@ async def test_the_classification_events_keep_the_ai_contract(
     # AI_TEMPLATE_SELECTED
     name = f"Blocked drain complaint {uuid4().hex[:8]}"
     created = await stack.template_service.create(name, _review_steps(), user)
-    template = await stack.template_service.activate(created["templateId"], user)
+    template = await stack.template_service.approve(
+        created["templateId"], user, "Approved for the test."
+    )
     stack.llm.chosen = template["templateId"]
     selected_run = str(uuid4())
     started = await start_request(
@@ -460,7 +464,9 @@ async def test_content_generation_is_logged_after_gate1_with_only_hashes(
     stack = custom_stack(_StubLlm())
     name = f"Blocked drain case {uuid4().hex[:8]}"
     created = await stack.template_service.create(name, _content_steps(), user)
-    template = await stack.template_service.activate(created["templateId"], user)
+    template = await stack.template_service.approve(
+        created["templateId"], user, "Approved for the test."
+    )
     run_id = str(uuid4())
 
     started = await stack.instance_service.start(
@@ -559,7 +565,9 @@ async def test_one_draft_per_request_and_a_run_links_its_own_template(
     run_id = str(uuid4())
     name = f"Blocked drain case {uuid4().hex[:8]}"
     created = await stack.template_service.create(name, _review_steps(), user)
-    template = await stack.template_service.activate(created["templateId"], user)
+    template = await stack.template_service.approve(
+        created["templateId"], user, "Approved for the test."
+    )
     stack.llm.chosen = template["templateId"]
     started = await start_request(
         templates=stack.template_service,
@@ -617,7 +625,9 @@ async def test_an_ai_started_run_records_its_request_reference_once(
     stack = custom_stack(_StubLlm())
     name = f"Blocked drain provenance {uuid4().hex[:8]}"
     created = await stack.template_service.create(name, _review_steps(), user)
-    template = await stack.template_service.activate(created["templateId"], user)
+    template = await stack.template_service.approve(
+        created["templateId"], user, "Approved for the test."
+    )
     stack.llm.chosen = template["templateId"]
 
     run_id = str(uuid4())
@@ -644,11 +654,10 @@ async def test_an_ai_started_run_records_its_request_reference_once(
     assert received["details"]["request_ref"] == request_ref
     assert received["details"]["std_message_output_hash"] == std_hash
 
-    # A retried start fails on the run's own id and must not add a second
-    # run-level JOB_RECEIVED (the copy is written in the rolled-back transaction).
-    from psycopg.errors import UniqueViolation
-
-    with pytest.raises(UniqueViolation):
+    # A retried start is a clean conflict on the run's own id (P3.2 F5) and
+    # must not add a second run-level JOB_RECEIVED (the copy is written in the
+    # rolled-back transaction).
+    with pytest.raises(WorkflowError) as refused:
         await start_request(
             templates=stack.template_service,
             instances=stack.instance_service,
@@ -658,6 +667,7 @@ async def test_an_ai_started_run_records_its_request_reference_once(
             request_ref=request_ref,
             std_message_output_hash=std_hash,
         )
+    assert refused.value.status_code == 409
     assert await _count(
         db,
         "SELECT count(*) FROM audit_events WHERE execution_id = %s AND action = %s",

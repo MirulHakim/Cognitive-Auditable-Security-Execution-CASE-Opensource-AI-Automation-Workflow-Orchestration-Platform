@@ -25,7 +25,9 @@ A = AuditAction
 
 async def _approved(stack, user, steps, name: str):
     created = await stack.template_service.create(name, steps, user)
-    return await stack.template_service.activate(created["templateId"], user)
+    return await stack.template_service.approve(
+        created["templateId"], user, "Approved for the test."
+    )
 
 
 def _document_steps(template_format: str) -> list[WorkflowStep]:

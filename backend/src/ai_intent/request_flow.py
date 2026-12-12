@@ -24,6 +24,7 @@ from ..security.models import CurrentUser
 from ..standardization.schemas import StandardMessage
 from ..workflow.config import get_workflow_settings
 from ..workflow.errors import conflict, not_found
+from .selection import audit_source, message_values
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids an import cycle
     from ..storage.database import Database
@@ -31,21 +32,6 @@ if TYPE_CHECKING:  # pragma: no cover - typing only, avoids an import cycle
     from ..workflow.template_service import TemplateService
 
 logger = logging.getLogger(__name__)
-
-SOURCE_LABELS = {
-    "gmail": "GMAIL",
-    "telegram": "TELEGRAM",
-    "web_form": "WEB_APP",
-    "web": "WEB_APP",
-    "api": "WEB_APP",
-}
-
-
-def audit_source(message: StandardMessage) -> str:
-    """Map a StandardMessage source to the audit `source` vocabulary."""
-    raw = getattr(message.source, "value", message.source)
-    return SOURCE_LABELS.get(str(raw).lower(), "WEB_APP")
-
 
 def request_text(message: StandardMessage) -> str:
     return "\n".join(
@@ -95,7 +81,14 @@ async def start_request(
     else:
         run_id = str(uuid4())
     source = audit_source(message)
-    decision = await templates.select(request_text(message), user, execution_id=run_id)
+    # Built once: the same source/subject/body answer every candidate's
+    # selection condition. It is read only when the feature flag is on.
+    decision = await templates.select(
+        request_text(message),
+        user,
+        execution_id=run_id,
+        selection_values=message_values(message),
+    )
     if not decision.get("matched"):
         if draft_template_id is None:
             return {

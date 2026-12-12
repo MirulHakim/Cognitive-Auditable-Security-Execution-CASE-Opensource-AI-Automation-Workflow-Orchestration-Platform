@@ -51,12 +51,17 @@ const pending: Template = {
   reviews: [],
 };
 
-function renderPanel(canApprove = true, onChanged = vi.fn()) {
+function renderPanel(
+  canApprove = true,
+  onChanged = vi.fn(),
+  onEditTemplate = vi.fn(),
+) {
   return render(
     <TemplateReviewPanel
       templateId="t-1"
       canApprove={canApprove}
       canEdit
+      onEditTemplate={onEditTemplate}
       onClose={vi.fn()}
       onChanged={onChanged}
     />,
@@ -158,6 +163,41 @@ describe("TemplateReviewPanel", () => {
     expect(api.createTemplateVersion).toHaveBeenCalledWith("t-1");
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
     expect(onChanged.mock.calls[0][0]).toContain("Version 2");
+  });
+
+  it("opens the new version in the editor after creating it", async () => {
+    const approved = { ...pending, reviewStatus: "APPROVED" as const, isActive: true };
+    const onEditTemplate = vi.fn();
+    api.getTemplate.mockResolvedValue(approved);
+    api.createTemplateVersion.mockResolvedValue({
+      ...approved,
+      templateId: "t-2",
+      version: 2,
+      basedOnVersion: 1,
+      reviewStatus: "PENDING",
+      isActive: false,
+    });
+    const user = userEvent.setup();
+
+    renderPanel(true, vi.fn(), onEditTemplate);
+    await screen.findByText("Refund draft");
+
+    await user.click(screen.getByRole("button", { name: "Create new version" }));
+
+    await waitFor(() => expect(onEditTemplate).toHaveBeenCalledWith("t-2"));
+  });
+
+  it("offers Open in editor for a pending version", async () => {
+    const onEditTemplate = vi.fn();
+    api.getTemplate.mockResolvedValue(pending);
+    const user = userEvent.setup();
+
+    renderPanel(true, vi.fn(), onEditTemplate);
+    await screen.findByText("Refund draft");
+
+    await user.click(screen.getByRole("button", { name: "Open in editor" }));
+
+    expect(onEditTemplate).toHaveBeenCalledWith("t-1");
   });
 
   it("keeps an auditor read-only", async () => {

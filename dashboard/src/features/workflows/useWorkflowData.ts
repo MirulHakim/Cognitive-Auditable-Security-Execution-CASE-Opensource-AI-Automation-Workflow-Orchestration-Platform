@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   activateTemplate,
-  approveTemplate,
   createTemplate,
   deactivateTemplate,
   errorMessage,
@@ -106,6 +105,16 @@ export function useWorkflowData() {
 
   const toggleActive = useCallback(
     (template: Template) => {
+      // A PENDING template is never approved through the status switch: only
+      // the explicit approval action in the review panel may approve it. This
+      // keeps the human review in the path and preserves the server's checks.
+      if (!template.isActive && template.reviewStatus === "PENDING") {
+        setNotice(null);
+        setError(
+          `${template.name} is waiting for review. Open Review to approve or reject it.`,
+        );
+        return;
+      }
       // A rejected template can never be approved: the server answers 409. Send
       // the reviewer to the review panel instead of firing a doomed request.
       if (!template.isActive && template.reviewStatus === "REJECTED") {
@@ -119,9 +128,7 @@ export function useWorkflowData() {
         () =>
           template.isActive
             ? deactivateTemplate(template.templateId)
-            : template.reviewStatus === "APPROVED"
-              ? activateTemplate(template.templateId)
-              : approveTemplate(template.templateId),
+            : activateTemplate(template.templateId),
         template.isActive
           ? `${template.name} deactivated — its history is kept.`
           : `${template.name} is active.`,
@@ -147,7 +154,7 @@ export function useWorkflowData() {
             name: `${template.name} (Copy)`,
             steps: template.steps.map((step) => ({ ...step })),
           }),
-        `Copied ${template.name} — the copy is approved and ready to activate.`,
+        `Copied ${template.name} — the copy is pending review and inactive.`,
       ),
     [run],
   );

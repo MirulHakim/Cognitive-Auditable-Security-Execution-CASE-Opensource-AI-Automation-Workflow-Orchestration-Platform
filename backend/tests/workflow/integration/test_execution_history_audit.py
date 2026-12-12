@@ -178,7 +178,9 @@ async def _audit_rows(db, execution_id: str) -> list[dict]:
 
 async def _approved(stack, user, name: str, steps: list[WorkflowStep]) -> dict:
     created = await stack.template_service.create(name, steps, user)
-    return await stack.template_service.activate(created["templateId"], user)
+    return await stack.template_service.approve(
+        created["templateId"], user, "Approved for the test."
+    )
 
 
 def _steps(document_format: str = "HTML") -> list[WorkflowStep]:
@@ -352,8 +354,9 @@ async def test_the_history_records_the_template_version_that_executed(
     stack, user, approver, db
 ) -> None:
     v1 = await _approved(stack, user, "Versioned history case", _steps())
+    # P3.1 F2: a new version waits for review; a person makes it the approved one.
     v2 = await stack.template_service.create_version(v1["templateId"], approver)
-    v2 = await stack.template_service.activate(v2["templateId"], approver)
+    v2 = await stack.template_service.approve(v2["templateId"], approver, "Version two.")
 
     started = await stack.instance_service.start(
         template_id=v2["templateId"], case_input={"complainant": "A"}, user=user
@@ -387,7 +390,9 @@ async def test_ai_template_selection_uses_the_exact_contract(
     custom_stack, user, db
 ) -> None:
     stack = custom_stack(_ChooseLlm())
-    template = await _approved(stack, user, "Selected contract case", _steps())
+    # The name shares words with REQUEST_BODY so the model choice is grounded
+    # (P3.2 F7); this test is about the audit contract, not the matcher score.
+    template = await _approved(stack, user, "Blocked drain contract case", _steps())
     stack.llm.chosen = template["templateId"]
 
     message = _message()

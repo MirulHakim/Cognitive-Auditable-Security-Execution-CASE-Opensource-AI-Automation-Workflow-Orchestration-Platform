@@ -149,6 +149,24 @@ class TemplateRepo:
             )
         return [template_to_json(row) for row in rows]
 
+    async def lock_versions(self, name: str, *, session: AsyncConnection) -> None:
+        """Serialize version creation for one template name.
+
+        A transaction-scoped advisory lock needs no migration, is released on
+        commit or rollback, and keeps MAX(version) stable for the transaction,
+        so two concurrent requests cannot compute the same next version.
+        """
+        await session.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (name,))
+
+    async def next_version(self, name: str, *, session: AsyncConnection) -> int:
+        row = await self._one(
+            session,
+            "SELECT COALESCE(MAX(version), 0) + 1 AS next_version "
+            "  FROM workflow_templates WHERE name = %s",
+            (name,),
+        )
+        return int(row["next_version"]) if row else 1
+
     async def reviews(self, template_id: str) -> list[dict[str, Any]]:
         async with self._db.connection() as conn:
             rows = await self._all(

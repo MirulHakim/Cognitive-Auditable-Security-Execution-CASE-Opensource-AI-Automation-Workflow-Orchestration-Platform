@@ -1,7 +1,7 @@
-"""Review is only required for AI-drafted templates.
+"""Every new template waits for a person before it can run.
 
-A manual template is authored by the operator in the canvas, so it is approved
-as soon as it is saved. An AI draft is unverified until someone reads it.
+A manual template is authored in the canvas, but it starts PENDING and inactive
+just like an AI draft. A human approval is the only path to an active template.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import pytest
 from src.security.models import CurrentUser, Role
 from src.workflow.config import get_workflow_settings
 from src.workflow.errors import WorkflowError
+from src.workflow.instance_service import template_executable
 from src.workflow.schemas import UpdateTemplateRequest, WorkflowStep
 from src.workflow.template_service import TemplateService, initial_review
 
@@ -98,26 +99,41 @@ def _steps() -> list[WorkflowStep]:
     return [WorkflowStep(id="s1", name="Review", type="review")]
 
 
-def test_manual_templates_are_approved_and_ai_drafts_wait() -> None:
-    assert initial_review("MANUAL")[0] == "APPROVED"
+def test_every_new_template_starts_pending() -> None:
+    assert initial_review("MANUAL")[0] == "PENDING"
     assert initial_review("AI_DRAFTED")[0] == "PENDING"
 
 
 @pytest.mark.anyio
-async def test_creating_a_manual_template_skips_review() -> None:
+async def test_creating_a_manual_template_waits_for_review() -> None:
     repository = _Templates()
     service = TemplateService(_Db(), repository, _Llm())  # type: ignore[arg-type]
 
     template = await service.create("Manual flow", _steps(), _user())
 
     assert repository.created is not None
-    assert repository.created["review_status"] == "APPROVED"
-    assert template["reviewStatus"] == "APPROVED"
+    assert repository.created["review_status"] == "PENDING"
+    assert repository.created["origin"] == "MANUAL"
+    assert template["reviewStatus"] == "PENDING"
+    assert template["isActive"] is False
 
 
 @pytest.mark.anyio
-async def test_an_approved_manual_template_stays_editable() -> None:
+async def test_an_approved_manual_template_cannot_be_edited() -> None:
+    # P3.1 F2: approved templates are immutable whatever their origin.
     repository = _UpdatableTemplates("APPROVED", "MANUAL")
+    service = TemplateService(_Db(), repository, _Llm())  # type: ignore[arg-type]
+
+    with pytest.raises(WorkflowError) as caught:
+        await service.update("t-1", UpdateTemplateRequest(name="Renamed flow"), _user())
+
+    assert caught.value.status_code == 409
+    assert repository.row["name"] == "Manual flow"
+
+
+@pytest.mark.anyio
+async def test_a_pending_manual_template_is_still_editable() -> None:
+    repository = _UpdatableTemplates("PENDING", "MANUAL")
     service = TemplateService(_Db(), repository, _Llm())  # type: ignore[arg-type]
 
     updated = await service.update(
@@ -125,7 +141,51 @@ async def test_an_approved_manual_template_stays_editable() -> None:
     )
 
     assert repository.row["name"] == "Renamed flow"
-    assert updated["reviewStatus"] == "APPROVED"
+    assert updated["reviewStatus"] == "PENDING"
+
+
+@pytest.mark.anyio
+async def test_creating_a_manual_template_never_calls_the_ai() -> None:
+    """Manual drafting is independent of Ollama: no model call, by construction."""
+
+    class _UnavailableLlm:
+        model_name = "offline"
+
+        def __getattr__(self, name: str):
+            raise AssertionError(f"manual creation must not use the AI ({name})")
+
+    repository = _Templates()
+    service = TemplateService(_Db(), repository, _UnavailableLlm())  # type: ignore[arg-type]
+    template = await service.create("Manual flow", _steps(), _user())
+
+    assert repository.created is not None
+    assert repository.created["origin"] == "MANUAL"
+    assert template["isActive"] is False
+
+
+def test_a_pending_manual_draft_cannot_run_even_once() -> None:
+    """Run-once is only for an AI draft of one request, never a manual draft."""
+    manual = {"origin": "MANUAL", "reviewStatus": "PENDING", "isActive": False}
+    assert template_executable(manual) is False
+    assert template_executable(manual, run_once=True) is False
+    approved = {"origin": "MANUAL", "reviewStatus": "APPROVED", "isActive": True}
+    assert template_executable(approved) is True
+
+
+@pytest.mark.anyio
+async def test_an_invalid_manual_template_is_refused_at_save() -> None:
+    repository = _Templates()
+    service = TemplateService(_Db(), repository, _Llm())  # type: ignore[arg-type]
+    # A terminal send with another step after it breaks the workflow rules.
+    steps = [
+        WorkflowStep(id="s1", name="Review", type="review"),
+        WorkflowStep(id="s2", name="Send", type="gmail", config={"recipientMode": "manual"}),
+        WorkflowStep(id="s3", name="Notify", type="notification"),
+    ]
+    with pytest.raises(WorkflowError) as caught:
+        await service.create("Broken flow", steps, _user())
+    assert caught.value.status_code == 422
+    assert repository.created is None
 
 
 @pytest.mark.anyio
