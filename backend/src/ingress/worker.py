@@ -32,7 +32,7 @@ import asyncio
 import logging
 import os
 import socket
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..audit.catalogue import AuditAction
@@ -62,10 +62,9 @@ logger = logging.getLogger(__name__)
 # worker thread and cannot be interrupted, but the loop stops waiting for it.
 OPERATOR_TIMEOUT_SECONDS = 60
 
-# TODO(audit-catalogue): ask the Audit owner to add
-# `INGRESS_POLL_FAILED` (SYSTEM_ACTION) with required details
-# {channel, error_code}. Until it exists this event is written to the
-# application log with the same PII-free fields.
+# Catalogued in src/audit/catalogue.py (SYSTEM_ACTION, required details
+# {channel, error_code}). A runtime built without an AuditService still writes
+# the same PII-free fields to the application log.
 INGRESS_POLL_FAILED = "INGRESS_POLL_FAILED"
 
 
@@ -89,6 +88,11 @@ class IngressRuntime:
     claims: ClaimStore | None = None
     leases: LeaseStore | None = None
     owner: str = ""
+    # (operator_id, channel) -> error code of the last recorded failure. A poll
+    # that keeps failing the same way is audited once, not every cycle (a broken
+    # Telegram token would otherwise write a row every few seconds). Memory only:
+    # a restart records a still-broken credential once more.
+    failures: dict[tuple[str, str], str] = field(default_factory=dict)
 
 
 def build_ingress_runtime(
@@ -149,8 +153,15 @@ async def _audit_ingress_failure(
 
     Only the channel, the operator id and a stable error code are written.
     No address, subject, body or password can reach this call.
+
+    Recorded once per change of state: the same error code again, for the same
+    operator and channel, writes nothing (the application log still has every
+    attempt). A different code is a new state and is recorded.
     """
     operator_id = str(operator.get("operator_id") or "")
+    key = (operator_id, channel)
+    if runtime.failures.get(key) == error_code:
+        return
     role = str(operator.get("role") or "operator").upper()
     details = {"channel": channel, "error_code": error_code}
     target = f"ingress:{channel}"
@@ -164,6 +175,7 @@ async def _audit_ingress_failure(
             workspace_id=runtime.workspace_id,
             details=details,
         )
+        runtime.failures[key] = error_code
         return
     try:
         action = AuditAction(INGRESS_POLL_FAILED)
@@ -178,6 +190,7 @@ async def _audit_ingress_failure(
             workspace_id=runtime.workspace_id,
             details=details,
         )
+        runtime.failures[key] = error_code
         return
     try:
         await runtime.audit.log_event(
@@ -192,8 +205,16 @@ async def _audit_ingress_failure(
             execution_id=None,
         )
     except Exception:
-        # Pattern C: a failed audit write never changes the control flow.
+        # Pattern C: a failed audit write never changes the control flow. The
+        # state is not remembered, so the next cycle tries to record it again.
         logger.warning("ingress audit write failed action=%s", INGRESS_POLL_FAILED)
+        return
+    runtime.failures[key] = error_code
+
+
+def _poll_succeeded(runtime: IngressRuntime, operator: dict[str, Any], channel: str) -> None:
+    """Forget a recorded failure, so the next failure is recorded again."""
+    runtime.failures.pop((str(operator.get("operator_id") or ""), channel), None)
 
 
 async def _record_health(
@@ -398,6 +419,7 @@ async def _telegram_operator(
             polled=True,
         )
         return
+    _poll_succeeded(runtime, operator, "TELEGRAM")
 
     await _record_health(
         runtime,
@@ -490,6 +512,7 @@ async def _gmail_operator(
                 polled=True,
             )
             return
+        _poll_succeeded(runtime, operator, "GMAIL")
         if baseline:
             await runtime.cursors.set(operator_id, "GMAIL", baseline, account)
         return
@@ -523,6 +546,7 @@ async def _gmail_operator(
             polled=True,
         )
         return
+    _poll_succeeded(runtime, operator, "GMAIL")
 
     await _record_health(
         runtime,

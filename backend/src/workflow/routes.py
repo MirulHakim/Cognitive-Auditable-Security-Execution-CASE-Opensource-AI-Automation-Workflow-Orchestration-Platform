@@ -13,7 +13,6 @@ from ..audit.catalogue import AuditAction
 from ..audit.port import AuditLogger
 from ..security.deps import get_audit, require_permission
 from ..security.models import CurrentUser
-from ..security.whitelist import log_pending_mapping
 from .attachments import MAX_ATTACHMENT_BYTES, AttachmentError, save_attachment
 from .context import WorkflowContext, get_workflow_context
 from .errors import WorkflowError, conflict
@@ -157,37 +156,21 @@ async def upload_attachment(
         "size_bytes": attachment["bytes"],
     }
     try:
-        action = AuditAction("ATTACHMENT_UPLOADED")
-    except ValueError:
-        # TODO(audit-catalogue): persists automatically once the Audit owner
-        # adds ATTACHMENT_UPLOADED; until then keep the structured log only.
-        log_pending_mapping(
-            "ATTACHMENT_UPLOADED",
+        await audit.log_event(
+            workspace_id=str(_user.workspace_id),
             actor=_user.user_id,
             role=_user.audit_role,
-            source="WEB_APP",
+            action=AuditAction.ATTACHMENT_UPLOADED.value,
             target=f"attachment:{attachment['id']}",
-            workspace_id=str(_user.workspace_id),
-            correlation_id=attachment["id"],
+            source="WEB_APP",
+            outcome="SUCCESS",
             details=details,
+            execution_id=None,
         )
-    else:
-        try:
-            await audit.log_event(
-                workspace_id=str(_user.workspace_id),
-                actor=_user.user_id,
-                role=_user.audit_role,
-                action=action.value,
-                target=f"attachment:{attachment['id']}",
-                source="WEB_APP",
-                outcome="SUCCESS",
-                details=details,
-                execution_id=None,
-            )
-        except Exception:
-            # The file is already stored; an audit write failure is reported,
-            # not turned into a misleading upload failure.
-            logger.warning("attachment audit write failed")
+    except Exception:
+        # The file is already stored; an audit write failure is reported,
+        # not turned into a misleading upload failure.
+        logger.warning("attachment audit write failed")
     return _payload({"attachment": attachment}, status=201)
 
 

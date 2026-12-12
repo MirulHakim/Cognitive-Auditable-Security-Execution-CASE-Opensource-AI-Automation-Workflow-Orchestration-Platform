@@ -31,8 +31,11 @@ import httpx
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
+from ..audit.catalogue import AuditAction
+from ..audit.port import AuditLogger, NullAuditLogger
 from ..storage.database import Database
 from .config import SecuritySettings
+from .models import CurrentUser
 from .vault import SealedSecret, SecretVault, VaultError, workspace_aad
 from .verification import (
     CredentialVerificationError,
@@ -232,6 +235,10 @@ class WorkspaceStore:
     def __init__(self, database: Database) -> None:
         self._db = database
 
+    def transaction(self):
+        """One BEGIN ... COMMIT for the settings row and its audit event (Pattern A)."""
+        return self._db.transaction()
+
     async def get(self, workspace_id: str) -> dict[str, Any] | None:
         async with self._db.connection() as conn:
             async with conn.cursor(row_factory=dict_row) as cur:
@@ -303,10 +310,48 @@ class WorkspaceStore:
 
 
 class WorkspaceSettingsService:
-    def __init__(self, settings: SecuritySettings, store: WorkspaceStore) -> None:
+    def __init__(
+        self,
+        settings: SecuritySettings,
+        store: WorkspaceStore,
+        audit: AuditLogger | None = None,
+    ) -> None:
         self.settings = settings
         self.store = store
+        self.audit = audit or NullAuditLogger()
         self.workspace_id = str(settings.workspace_id)
+
+    async def _save(
+        self,
+        record: WorkspaceRecord,
+        *,
+        user: CurrentUser,
+        section: str,
+        changed_fields: list[str],
+    ) -> dict[str, Any]:
+        """Persist the row and its audit event in one transaction (Pattern A).
+
+        If the audit write fails the settings change is rolled back, so no
+        change can exist without its record. Only setting names are recorded,
+        never their values: the list includes an API key and an app password.
+        Nothing changed means nothing to record.
+        """
+        async with self.store.transaction() as tx:
+            saved = await self.store.upsert(record, session=tx)
+            if changed_fields:
+                await self.audit.log_event(
+                    workspace_id=self.workspace_id,
+                    actor=user.user_id,
+                    role=user.audit_role,
+                    action=AuditAction.WORKSPACE_SETTINGS_UPDATED.value,
+                    target=f"workspace:{self.workspace_id}",
+                    source="WEB_APP",
+                    outcome="SUCCESS",
+                    details={"section": section, "changed_fields": changed_fields},
+                    execution_id=None,
+                    session=tx,
+                )
+        return saved
 
     # -- crypto -------------------------------------------------------
 
@@ -460,6 +505,7 @@ class WorkspaceSettingsService:
     async def complete(
         self,
         *,
+        user: CurrentUser,
         workspace_name: str,
         ollama_base_url: str,
         ollama_model: str,
@@ -490,6 +536,9 @@ class WorkspaceSettingsService:
                 ollama_auth_tag=existing.ollama_auth_tag,
             )
 
+        # The wizard always sets these three; the secrets only when entered.
+        changed = ["workspace_name", "ollama_base_url", "ollama_model"]
+
         token = (ollama_api_key or "").strip()
         if token:
             sealed = self._seal(token, "ollama")
@@ -499,6 +548,7 @@ class WorkspaceSettingsService:
                 ollama_iv=sealed.iv,
                 ollama_auth_tag=sealed.auth_tag,
             )
+            changed.append("ollama_api_key")
 
         if not skip_smtp:
             smtp_value = (smtp_user or "").strip()
@@ -521,8 +571,9 @@ class WorkspaceSettingsService:
                     smtp_iv=sealed.iv,
                     smtp_auth_tag=sealed.auth_tag,
                 )
+                changed += ["smtp_user", "smtp_app_password"]
 
-        saved = await self.store.upsert(record)
+        saved = await self._save(record, user=user, section="SETUP", changed_fields=changed)
         saved_record = record_from_row(saved)
         set_runtime(self._runtime_from(saved_record))
         return self._public_status(saved_record)
@@ -530,6 +581,7 @@ class WorkspaceSettingsService:
     async def update(
         self,
         *,
+        user: CurrentUser,
         workspace_name: str | None = None,
         ollama_base_url: str | None = None,
         ollama_model: str | None = None,
@@ -552,6 +604,13 @@ class WorkspaceSettingsService:
         if ollama_model is not None:
             updated = replace(updated, ollama_model=_clean_model(ollama_model))
 
+        # Only what actually changed: re-sending the same name is not a change.
+        changed = [
+            name
+            for name in ("workspace_name", "ollama_base_url", "ollama_model")
+            if getattr(updated, name) != getattr(current, name)
+        ]
+
         token = (ollama_api_key or "").strip()
         if token:
             sealed = self._seal(token, "ollama")
@@ -561,6 +620,8 @@ class WorkspaceSettingsService:
                 ollama_iv=sealed.iv,
                 ollama_auth_tag=sealed.auth_tag,
             )
+            # A secret is never decrypted just to compare it: entered = changed.
+            changed.append("ollama_api_key")
 
         smtp_value = (smtp_user or "").strip()
         password_value = (smtp_app_password or "").strip()
@@ -582,8 +643,16 @@ class WorkspaceSettingsService:
                 smtp_iv=sealed.iv,
                 smtp_auth_tag=sealed.auth_tag,
             )
+            if updated.smtp_user != current.smtp_user:
+                changed.append("smtp_user")
+            changed.append("smtp_app_password")
 
-        saved = await self.store.upsert(replace(updated, updated_at=None))
+        saved = await self._save(
+            replace(updated, updated_at=None),
+            user=user,
+            section="SETTINGS",
+            changed_fields=changed,
+        )
         saved_record = record_from_row(saved)
         set_runtime(self._runtime_from(saved_record))
         return self._public_status(saved_record)

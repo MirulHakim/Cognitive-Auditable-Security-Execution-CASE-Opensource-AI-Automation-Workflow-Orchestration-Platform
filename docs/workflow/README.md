@@ -4,8 +4,8 @@ This page describes what the workflow engine does **today**, as implemented in
 `backend/src/workflow/` and `backend/src/ai_intent/`. The wider unification plan
 is in [`UNIFICATION_PLAN.md`](UNIFICATION_PLAN.md); the audit rules it relies on
 are in [`../audit/README.md`](../audit/README.md). Current status, test counts and the
-verification matrix are in [`PROGRESS.md`](PROGRESS.md) §0; the audit request is in
-[`AUDIT_HANDOFF.md`](AUDIT_HANDOFF.md).
+verification matrix are in [`PROGRESS.md`](PROGRESS.md) §0; the audit request in
+[`AUDIT_HANDOFF.md`](AUDIT_HANDOFF.md) is resolved.
 
 **Ingress routing:** a channel with an active trigger template is routed trigger-first. If
 no trigger template accepts that channel, `backend/server.py` injects the shared
@@ -200,9 +200,9 @@ Known limitations:
 
 ## 7. Audit fallback
 
-Three routing/attachment actions are not yet in the Audit catalogue
-(`WORKFLOW_TRIGGER_SCOPE_SKIPPED`, `WORKFLOW_TRIGGER_NO_MATCH`, `ATTACHMENT_UPLOADED`).
-They emit a structured `audit.mapping_pending` warning through
-`src/security/whitelist.py::log_pending_mapping` and are **not** persisted or
-hash-chained. The proposed enum/details additions are in
-[`AUDIT_HANDOFF.md`](AUDIT_HANDOFF.md); no audit file is modified by Workflow.
+The three routing/attachment actions (`WORKFLOW_TRIGGER_SCOPE_SKIPPED`,
+`WORKFLOW_TRIGGER_NO_MATCH`, `ATTACHMENT_UPLOADED`) are in the Audit catalogue and are
+persisted and hash-chained like every other action. The attachment upload route calls
+`AuditLogger.log_event` directly. `src/security/whitelist.py::log_pending_mapping` remains
+only as a general fallback for a future, uncatalogued action; no Workflow action uses it
+today. The original request is kept in [`AUDIT_HANDOFF.md`](AUDIT_HANDOFF.md) (resolved).

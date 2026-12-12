@@ -1,6 +1,14 @@
 # Audit-owner handoff — three uncatalogued Workflow actions
 
-**Status:** open request to the Audit Module owner. No file under `backend/src/audit/` or
+> **Resolved (December 2026). No action needed.** All three actions are in
+> `backend/src/audit/catalogue.py` with event types and required-details models:
+> `WORKFLOW_TRIGGER_SCOPE_SKIPPED`, `WORKFLOW_TRIGGER_NO_MATCH` (`WorkflowTriggerDetails`) and
+> `ATTACHMENT_UPLOADED` (`AttachmentUploadedDetails`). They are persisted and hash-chained, and
+> the `log_pending_mapping` fallback at the call sites has been removed. The fallback test
+> (`backend/tests/ingress/test_ingress.py`) now asserts the persisted event. The text below is
+> kept as the original request, for history.
+
+**Status (original):** open request to the Audit Module owner. No file under `backend/src/audit/` or
 `docs/audit/` was modified by the Workflow Module.
 **Date:** 2026-12-04 · updated at the final pre-merge review, 2026-12-05
 **Related:** `docs/workflow/PROGRESS.md` §6, `docs/workflow/CLEANUP_INVENTORY.md`
