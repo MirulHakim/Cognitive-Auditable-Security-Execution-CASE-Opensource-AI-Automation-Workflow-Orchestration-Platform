@@ -99,6 +99,8 @@ class AuditAction(str, Enum):
     OPERATOR_REVOKED = "OPERATOR_REVOKED"
     OPERATOR_ROLE_CHANGED = "OPERATOR_ROLE_CHANGED"
     OPERATOR_PROFILE_UPDATED = "OPERATOR_PROFILE_UPDATED"
+    # Workspace setup wizard and later settings edits (security/workspace.py) - amirul
+    WORKSPACE_SETTINGS_UPDATED = "WORKSPACE_SETTINGS_UPDATED"
     # Audit - ain
     AUDIT_INTEGRITY_VERIFIED = "AUDIT_INTEGRITY_VERIFIED"
     AUDIT_INTEGRITY_FAILED = "AUDIT_INTEGRITY_FAILED"
@@ -170,6 +172,7 @@ EVENT_TYPES: Mapping[AuditAction, AuditEventTypeEnum] = {
     A.OPERATOR_REVOKED: T.SECURITY_EVENT,
     A.OPERATOR_ROLE_CHANGED: T.SECURITY_EVENT,
     A.OPERATOR_PROFILE_UPDATED: T.USER_ACTION,
+    A.WORKSPACE_SETTINGS_UPDATED: T.SECURITY_EVENT,
     A.AUDIT_INTEGRITY_VERIFIED: T.INTEGRITY_EVENT,
     A.AUDIT_INTEGRITY_FAILED: T.INTEGRITY_EVENT,
     A.LINEAGE_VERIFIED: T.INTEGRITY_EVENT,
@@ -429,6 +432,20 @@ class WorkflowTriggerDetails(_Details):
     request_ref: Hash  # already hashed by the dispatcher (a Telegram id embeds the chat id)
 
 
+# The settings this action covers. A closed list, not FieldName: these values
+# include an API key and an app password, and a key such as "sk_abc123" would
+# pass the FieldName pattern if a caller sent a value by mistake.
+WorkspaceSettingName = Literal[
+    "workspace_name", "ollama_base_url", "ollama_model", "ollama_api_key",
+    "smtp_user", "smtp_app_password",
+]
+
+
+class WorkspaceSettingsUpdatedDetails(_Details):
+    section: Literal["SETUP", "SETTINGS"]  # first-run wizard, or a later edit
+    changed_fields: Annotated[list[WorkspaceSettingName], Field(min_length=1)]  # names only, never values
+
+
 class IngressPollFailedDetails(_Details):
     # Only the channel and a stable code: never the mailbox, the token or the
     # exception text (an IMAP reply can echo the address).
@@ -521,6 +538,7 @@ REQUIRED_DETAILS: Mapping[AuditAction, type[BaseModel]] = {
     A.WORKFLOW_TRIGGER_SCOPE_SKIPPED: WorkflowTriggerDetails,
     A.WORKFLOW_TRIGGER_NO_MATCH: WorkflowTriggerDetails,
     A.INGRESS_POLL_FAILED: IngressPollFailedDetails,
+    A.WORKSPACE_SETTINGS_UPDATED: WorkspaceSettingsUpdatedDetails,
     A.ATTACHMENT_UPLOADED: AttachmentUploadedDetails,
     A.DOCUMENT_TEMPLATE_DELETED: DocumentTemplateDeletedDetails,
     A.DOCUMENT_TEMPLATE_UPLOADED: DocumentTemplateUploadedDetails,

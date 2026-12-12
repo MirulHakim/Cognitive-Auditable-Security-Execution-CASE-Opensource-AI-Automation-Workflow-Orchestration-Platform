@@ -265,6 +265,7 @@ VALID = {
     "DOCUMENT_GENERATION_FAILED": {"template_id": "doc-tpl-1", "error_code": "DOCUMENT_TEMPLATE_NOT_FOUND"},
     # Shape copied from ingress/worker.py::_audit_ingress_failure.
     "INGRESS_POLL_FAILED": {"channel": "GMAIL", "error_code": "IMAP_TIMEOUT"},
+    "WORKSPACE_SETTINGS_UPDATED": {"section": "SETTINGS", "changed_fields": ["ollama_model", "smtp_app_password"]},
 }
 
 
@@ -321,6 +322,12 @@ class TestRequiredDetails:
         ("INGRESS_POLL_FAILED", dict(VALID["INGRESS_POLL_FAILED"], channel="WEB_APP")),  # listeners only
         ("INGRESS_POLL_FAILED", dict(VALID["INGRESS_POLL_FAILED"],
                                      error_code="login failed for ali@example.com")),  # code, not exception text
+        ("WORKSPACE_SETTINGS_UPDATED", dict(VALID["WORKSPACE_SETTINGS_UPDATED"], section="WIZARD")),
+        ("WORKSPACE_SETTINGS_UPDATED", dict(VALID["WORKSPACE_SETTINGS_UPDATED"],
+                                            changed_fields=["sk_live_abc123"])),  # a value, not a setting name
+        ("WORKSPACE_SETTINGS_UPDATED", dict(VALID["WORKSPACE_SETTINGS_UPDATED"],
+                                            changed_fields=["ollama_model", "ops@example.com"])),
+        ("WORKSPACE_SETTINGS_UPDATED", dict(VALID["WORKSPACE_SETTINGS_UPDATED"], changed_fields=[])),  # nothing changed
     ])
     async def test_strict_types(self, service, action, details):
         await _rejected(service, "INVALID_REQUIRED_DETAILS", action=action, details=details)

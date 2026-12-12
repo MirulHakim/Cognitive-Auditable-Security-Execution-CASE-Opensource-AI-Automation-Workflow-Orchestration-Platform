@@ -47,6 +47,8 @@ PLAN_ACTIONS = {
     "OPERATOR_PROFILE_UPDATED": "USER_ACTION",
     # Ingress listener failures (AUDIT_GAPS gap 1)
     "INGRESS_POLL_FAILED": "SYSTEM_ACTION",
+    # Workspace setup and settings edits (AUDIT_GAPS gap 3)
+    "WORKSPACE_SETTINGS_UPDATED": "SECURITY_EVENT",
 }
 
 PLAN_REQUIRED_KEYS = {
@@ -89,13 +91,14 @@ PLAN_REQUIRED_KEYS = {
     "DOCUMENT_DOWNLOADED": {"scope", "format", "size_bytes"},
     "DOCUMENT_GENERATION_FAILED": {"template_id", "error_code"},
     "INGRESS_POLL_FAILED": {"channel", "error_code"},
+    "WORKSPACE_SETTINGS_UPDATED": {"section", "changed_fields"},
 }
 
 
 class TestActions:
     def test_actions_match_the_plan(self):
         assert {a.value for a in AuditAction} == set(PLAN_ACTIONS)
-        assert len(AuditAction) == 63
+        assert len(AuditAction) == 64
 
     def test_every_action_has_the_planned_event_type(self):
         assert set(EVENT_TYPES) == set(AuditAction)
