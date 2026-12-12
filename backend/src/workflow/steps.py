@@ -8,7 +8,6 @@ between Gate 1 and Gate 2.
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -19,6 +18,7 @@ from ..ai_intent.file_reader import FileReadError, read_upload
 from ..ai_intent.llm import LlmClient, LlmUnavailable
 from ..ai_intent.untrusted import UNTRUSTED_DATA_SYSTEM, wrap_document
 from ..standardization.utils import sha256_hex
+from .conditions import ConditionInvalid, evaluate_condition
 from .config import get_workflow_settings
 from .document_engine import DocumentError
 from .document_service import DocumentService
@@ -71,11 +71,6 @@ def _automatic_delivery_contract(state: dict[str, Any], current_step: dict[str, 
         "Put the approved deliverable/message text in body/text and include a concise subject for Gmail. "
         "The workflow's generated Document-step files will be attached automatically after the reviewer approves."
     )
-
-_CONDITION = re.compile(
-    r"^\s*([A-Za-z_][A-Za-z0-9_.]*)\s*(!=|==|>=|<=|>|<)\s*(.*?)\s*$"
-)
-
 
 class StepFailure(Exception):
     """A deterministic step failure.
@@ -176,29 +171,29 @@ def _analysis_text(text: str) -> str:
 
 
 def _condition(expression: str, case_input: dict[str, Any]) -> bool:
-    match = _CONDITION.match(expression or "")
-    if not match:
-        raise StepFailure("CONDITION_INVALID", "The condition could not be understood.")
-    field, operator, raw = match.groups()
-    actual = case_input.get(field)
-    expected: Any = raw.strip().strip("'\"")
-    if isinstance(actual, str):
-        actual_value: Any = actual
-    else:
-        try:
-            actual_value = float(actual)
-            expected = float(expected)
-        except (TypeError, ValueError):
-            actual_value = actual
-    if operator == "!=":
-        return actual_value != expected
-    if operator == "==":
-        return actual_value == expected
+    """The engine's IF/ELSE evaluation, unchanged.
+
+    The grammar and the comparisons live in `conditions.py` so the selection
+    filter can share them. The engine keeps its long-standing policy: a missing
+    field is `None`, so `!=` is true and `==` is false. Selection uses the same
+    function with `fail_closed=True`; that policy is not used here.
+    """
     try:
-        left, right = float(actual_value), float(expected)
-    except (TypeError, ValueError):
-        return False
-    return {">": left > right, "<": left < right, ">=": left >= right, "<=": left <= right}[operator]
+        return evaluate_condition(expression, case_input)
+    except ConditionInvalid:
+        raise StepFailure(
+            "CONDITION_INVALID", "The condition could not be understood."
+        ) from None
+
+
+def evaluate_case_condition(expression: str, case_input: dict[str, Any]) -> bool:
+    """The engine's IF/ELSE evaluation, for a branching step.
+
+    Same policy as the informational condition: a missing field is `None`, so
+    `==` is false and `!=` is true. An unreadable expression raises StepFailure
+    (`CONDITION_INVALID`) and fails the run instead of guessing a path.
+    """
+    return _condition(expression, case_input)
 
 
 async def execute_step(
@@ -539,6 +534,7 @@ def file_hash(data: bytes) -> str:
 
 __all__ = [
     "execute_step",
+    "evaluate_case_condition",
     "intake_payload",
     "attachment_event",
     "ai_content_details",

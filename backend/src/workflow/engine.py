@@ -19,9 +19,17 @@ from langgraph.types import Command, interrupt
 from ..ai_intent.llm import LlmClient
 from ..integrations import DeliveryService
 from ..security.services import VaultService
+from .branching import branch_plan, routes_of
 from .document_service import DocumentService
 from .outbound import DeliveryError, deliver_terminal
-from .steps import QueryRunner, StepFailure, attachment_event, execute_step, intake_payload
+from .steps import (
+    QueryRunner,
+    StepFailure,
+    attachment_event,
+    evaluate_case_condition,
+    execute_step,
+    intake_payload,
+)
 from .schemas import TERMINAL_TYPES
 
 logger = logging.getLogger(__name__)
@@ -111,6 +119,66 @@ def build_execution_graph(
         if cursor >= len(steps):
             return {}
         step = steps[cursor]
+        # Where this step continues. A branch adds jumps to this table; without
+        # one, `next_after` is simply cursor + 1.
+        plan = branch_plan(steps)
+
+        routes = routes_of(step)
+        if routes is not None:
+            expression = str((step.get("config") or {}).get("expression") or "").strip()
+            try:
+                matched = evaluate_case_condition(
+                    expression, dict(state.get("input") or {})
+                )
+            except StepFailure as exc:
+                return {
+                    "outcome": "FAILED",
+                    "finalStatus": "FAILED",
+                    "failureCode": exc.code,
+                    "events": [
+                        {
+                            "stepId": step["id"],
+                            "stepType": "logic_condition",
+                            "status": "FAILED",
+                            "performedBy": None,
+                            "result": _step_failure_result(exc),
+                        }
+                    ],
+                }
+            target = plan.target(str(step["id"]), matched)
+            if target is None:
+                # Validation refuses such a template; this guard keeps a stored
+                # bad row from sending the run down an arbitrary path.
+                return {
+                    "outcome": "FAILED",
+                    "finalStatus": "FAILED",
+                    "failureCode": "BRANCH_TARGET_MISSING",
+                    "events": [
+                        {
+                            "stepId": step["id"],
+                            "stepType": "logic_condition",
+                            "status": "FAILED",
+                            "performedBy": None,
+                            "result": {"reason": "BRANCH_TARGET_MISSING"},
+                        }
+                    ],
+                }
+            # Only the selected block is entered; the other is never visited.
+            return {
+                "cursor": target,
+                "events": [
+                    {
+                        "stepId": step["id"],
+                        "stepType": "logic_condition",
+                        "status": "COMPLETED",
+                        "performedBy": None,
+                        "result": {
+                            "branch": "True" if matched else "False",
+                            "matched": matched,
+                        },
+                    }
+                ],
+            }
 
         if step["type"] == "intake":
             submission = interrupt(intake_payload(state, step))
@@ -138,7 +206,7 @@ def build_execution_graph(
                     updated_input[key] = value
             updated_input[f"intake.{step['id']}"] = submission.get("aiSummary") or submission.get("text", "")[:4000]
             return {
-                "cursor": cursor + 1,
+                "cursor": plan.next_after(cursor),
                 "input": updated_input,
                 "events": [attachment_event(step, submission)],
             }
@@ -182,7 +250,9 @@ def build_execution_graph(
                     }
                 ],
             }
-        return {"cursor": cursor + 1, "events": [event]}
+        # Leaving the TRUE block jumps to the join; every other step continues
+        # with the next one in the list.
+        return {"cursor": plan.next_after(cursor), "events": [event]}
 
     async def gate2(state: ExecutionState) -> dict[str, Any]:
         decision = interrupt(_gate_payload(state, 2))

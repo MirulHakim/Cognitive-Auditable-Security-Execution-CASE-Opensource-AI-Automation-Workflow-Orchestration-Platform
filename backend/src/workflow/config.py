@@ -32,6 +32,10 @@ class WorkflowSettings:
     supported_roles: tuple[str, ...]
     supported_channels: tuple[str, ...]
     allow_http_steps: bool
+    # P3.4-A: selection conditions are stored and validated, but the matching
+    # layer does not consult them until Phase B. Default off, so Phase A cannot
+    # change which workflow an incoming message selects.
+    selection_conditions_enabled: bool
     workspace_id: UUID
     documents_root: Path
     max_upload_bytes: int
@@ -50,6 +54,7 @@ def get_workflow_settings() -> WorkflowSettings:
         supported_roles=_csv("SUPPORTED_ROLES", "officer,approver,coordinator"),
         supported_channels=_csv("SUPPORTED_NOTIFICATION_CHANNELS", "email,telegram"),
         allow_http_steps=_bool("ALLOW_HTTP_STEPS", False),
+        selection_conditions_enabled=_bool("SELECTION_CONDITIONS_ENABLED", False),
         workspace_id=workspace_id,
         documents_root=Path(__file__).resolve().parents[1] / "document_generators",
         max_upload_bytes=_int("MAX_UPLOAD_BYTES", 15 * 1024 * 1024, minimum=1024),

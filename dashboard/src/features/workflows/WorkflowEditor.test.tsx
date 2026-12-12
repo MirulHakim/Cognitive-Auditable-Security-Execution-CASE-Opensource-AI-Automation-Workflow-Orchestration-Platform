@@ -1,0 +1,366 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Template } from "../../api/types";
+import NodeSettingsModal from "./components/editor/NodeSettingsModal";
+import type { CanvasNodeData } from "./components/editor/nodes/TriggerNode";
+import {
+  NO_NODE_CAPABILITIES,
+  WorkflowEditor,
+  loadNodeCapabilities,
+} from "./WorkflowEditor";
+
+const api = vi.hoisted(() => ({
+  createTemplate: vi.fn(),
+  createTemplateVersion: vi.fn(),
+  getTemplate: vi.fn(),
+  updateTemplate: vi.fn(),
+}));
+
+vi.mock("../../api/client", () => {
+  class MockApiError extends Error {
+    status = 409;
+    code = "CONFLICT";
+    details: Record<string, unknown> = {};
+  }
+  return {
+    ...api,
+    ApiError: MockApiError,
+    errorMessage: (error: unknown) =>
+      error instanceof Error ? error.message : "Something went wrong.",
+  };
+});
+
+vi.mock("../../components/tour/useTour", () => ({
+  useSectionTour: () => ({ replay: () => undefined }),
+}));
+
+// The node cards measure themselves with ResizeObserver, which jsdom lacks.
+class ResizeObserverStub {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+(globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver =
+  ResizeObserverStub;
+
+function template(overrides: Partial<Template> = {}): Template {
+  return {
+    templateId: "t-1",
+    name: "Frozen case",
+    version: 1,
+    steps: [
+      {
+        id: "review-1",
+        name: "Review the case",
+        type: "review",
+        description: "",
+        config: {},
+        position: { x: 80, y: 80 },
+      },
+    ],
+    origin: "MANUAL",
+    isActive: true,
+    createdBy: "u-operator",
+    createdAt: "2026-12-04T10:00:00Z",
+    updatedAt: "2026-12-04T10:00:00Z",
+    reviewStatus: "APPROVED",
+    reviewedBy: "u-approver",
+    reviewComments: "Reviewed.",
+    reviewedAt: "2026-12-04T11:00:00Z",
+    reviews: [],
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("WorkflowEditor template lifecycle", () => {
+  it("creates a new version from an approved template and saves into its id", async () => {
+    const onTemplateIdChange = vi.fn();
+    const approved = template();
+    const created = template({
+      templateId: "t-2",
+      version: 2,
+      basedOnVersion: 1,
+      reviewStatus: "PENDING",
+      isActive: false,
+    });
+    // The URL/templateId change makes the editor reload the new row.
+    api.getTemplate.mockImplementation(async (id: string) =>
+      id === "t-2" ? created : approved,
+    );
+    api.createTemplateVersion.mockResolvedValue(created);
+    api.updateTemplate.mockResolvedValue(created);
+    const user = userEvent.setup();
+
+    render(
+      <WorkflowEditor
+        workflowId="t-1"
+        onBack={vi.fn()}
+        onTemplateIdChange={onTemplateIdChange}
+      />,
+    );
+
+    // An approved template is frozen: Save becomes an explicit version action.
+    const versionButton = await screen.findByRole("button", {
+      name: "Create new version",
+    });
+    await user.click(versionButton);
+
+    await waitFor(() => expect(api.createTemplateVersion).toHaveBeenCalledWith("t-1"));
+    // The canvas is saved into the NEW version's id, never the approved one.
+    await waitFor(() =>
+      expect(api.updateTemplate).toHaveBeenCalledWith(
+        "t-2",
+        expect.objectContaining({ name: "Frozen case" }),
+      ),
+    );
+    expect(onTemplateIdChange).toHaveBeenCalledWith("t-2");
+    // The editor now shows the pending version and offers a normal Save.
+    expect(await screen.findByText("PENDING")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
+  });
+
+  it("saves a pending template with a plain PUT and creates no version", async () => {
+    const pending = template({
+      reviewStatus: "PENDING",
+      isActive: false,
+      reviewComments: "Awaiting operator approval.",
+    });
+    api.getTemplate.mockResolvedValue(pending);
+    api.updateTemplate.mockResolvedValue(pending);
+    const user = userEvent.setup();
+
+    render(<WorkflowEditor workflowId="t-1" onBack={vi.fn()} />);
+
+    const saveButton = await screen.findByRole("button", { name: "Save" });
+    await user.click(saveButton);
+
+    await waitFor(() =>
+      expect(api.updateTemplate).toHaveBeenCalledWith("t-1", expect.any(Object)),
+    );
+    expect(api.createTemplateVersion).not.toHaveBeenCalled();
+  });
+
+  it("does not rename an approved template in place", async () => {
+    api.getTemplate.mockResolvedValue(template());
+    const user = userEvent.setup();
+
+    render(<WorkflowEditor workflowId="t-1" onBack={vi.fn()} />);
+
+    const title = await screen.findByRole("button", {
+      name: /Frozen case/,
+    });
+    await user.click(title);
+
+    // No rename textbox appears; a notice explains the version rule instead.
+    expect(screen.queryByLabelText("Workflow name")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Approved workflows are frozen/),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("IF/ELSE mode settings", () => {
+  const logicNode = (config: Record<string, unknown>) =>
+    ({
+      id: "logic-1",
+      type: "logic-condition",
+      position: { x: 0, y: 0 },
+      config,
+    }) as unknown as CanvasNodeData;
+
+  const renderModal = (
+    config: Record<string, unknown>,
+    capabilities = {
+      selectionConditions: false,
+      selectionConditionsConfigured: false,
+      branchConditions: false,
+    },
+  ) =>
+    render(
+      <NodeSettingsModal
+        node={logicNode(config)}
+        onClose={vi.fn()}
+        onUpdateConfig={vi.fn()}
+        capabilities={capabilities}
+      />,
+    );
+
+  it("warns that a selection condition is not enforced while the server flag is off", () => {
+    renderModal({ mode: "selection", expression: "source == 'GMAIL'" });
+    expect(screen.getByText(/saved but not enforced/i)).toBeInTheDocument();
+  });
+
+  it("hides the warning when the server enforces selection conditions", () => {
+    renderModal(
+      { mode: "selection", expression: "source == 'GMAIL'" },
+      {
+        selectionConditions: true,
+        selectionConditionsConfigured: true,
+        branchConditions: false,
+      },
+    );
+    expect(screen.queryByText(/saved but not enforced/i)).not.toBeInTheDocument();
+  });
+
+  it("offers execution branching with TRUE, FALSE and join targets", () => {
+    renderModal({
+      mode: "branch",
+      expression: "subject != ''",
+      routes: { true: "notify-urgent", false: "notify-normal", join: "send" },
+    });
+    expect(
+      screen.getByRole("option", { name: /Execution branching/i }),
+    ).not.toBeDisabled();
+    // The modal receives no canvas list here, so the selects are empty; what
+    // matters is that all three targets can be chosen and saved.
+    expect(screen.getByLabelText("If TRUE, go to")).toBeInTheDocument();
+    expect(screen.getByLabelText("If FALSE, go to")).toBeInTheDocument();
+    expect(screen.getByLabelText("Both paths continue at")).toBeInTheDocument();
+  });
+
+  it("shows an existing IF/ELSE step as informational", () => {
+    renderModal({ mode: "if-else", expression: "subject != ''" });
+    expect(screen.getByLabelText("What this condition decides")).toHaveValue("");
+  });
+
+  it("keeps the warning when configuration is on but enforcement is unavailable", () => {
+    renderModal(
+      { mode: "selection", expression: "source == 'GMAIL'" },
+      {
+        selectionConditions: false,
+        selectionConditionsConfigured: true,
+        branchConditions: false,
+      },
+    );
+    expect(screen.getByText(/saved but not enforced/i)).toBeInTheDocument();
+  });
+
+  it("shows an unrecognised mode as unsupported instead of informational", () => {
+    renderModal({ mode: "switch", expression: "subject != ''" });
+    expect(screen.getByLabelText("What this condition decides")).toHaveValue(
+      "__unsupported__",
+    );
+    expect(screen.getByText(/does not understand/i)).toBeInTheDocument();
+  });
+
+  it("defaults every capability to off when the server omits them", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({ ok: true, json: async () => ({ nodes: [] }) }),
+    );
+    await expect(loadNodeCapabilities()).resolves.toEqual(NO_NODE_CAPABILITIES);
+  });
+
+  it("reads the capability flags when the server sends them", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          nodes: [],
+          capabilities: {
+            selectionConditions: false,
+            selectionConditionsConfigured: true,
+            branchConditions: false,
+          },
+        }),
+      }),
+    );
+    await expect(loadNodeCapabilities()).resolves.toEqual({
+      selectionConditions: false,
+      selectionConditionsConfigured: true,
+      branchConditions: false,
+    });
+  });
+});
+
+describe("IF/ELSE save and reload", () => {
+  const selectionStep = {
+    id: "gate-1",
+    name: "Selection condition",
+    type: "logic_condition" as const,
+    description: "",
+    config: { mode: "selection", expression: "source == 'GMAIL'" },
+    position: { x: 80, y: 200 },
+  };
+
+  it("keeps a saved selection condition when the template is saved again", async () => {
+    const pending = template({
+      reviewStatus: "PENDING",
+      isActive: false,
+      steps: [
+        {
+          id: "review-1",
+          name: "Review the case",
+          type: "review",
+          description: "",
+          config: {},
+          position: { x: 80, y: 80 },
+        },
+        selectionStep,
+      ],
+    });
+    api.getTemplate.mockResolvedValue(pending);
+    api.updateTemplate.mockResolvedValue(pending);
+    const user = userEvent.setup();
+
+    render(<WorkflowEditor workflowId="t-1" onBack={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(api.updateTemplate).toHaveBeenCalled());
+    const payload = api.updateTemplate.mock.calls[0][1] as {
+      steps: { type: string; config: Record<string, unknown> }[];
+    };
+    const saved = payload.steps.find((step) => step.type === "logic_condition");
+    expect(saved?.config.mode).toBe("selection");
+    expect(saved?.config.expression).toBe("source == 'GMAIL'");
+  });
+
+  it("does not turn a legacy informational condition into a selection condition", async () => {
+    const legacyStep = {
+      id: "gate-legacy",
+      name: "Old condition",
+      type: "logic_condition" as const,
+      description: "",
+      config: { mode: "if-else", expression: "amount > 400" },
+      position: { x: 80, y: 200 },
+    };
+    const pending = template({
+      reviewStatus: "PENDING",
+      isActive: false,
+      steps: [
+        {
+          id: "review-1",
+          name: "Review the case",
+          type: "review",
+          description: "",
+          config: {},
+          position: { x: 80, y: 80 },
+        },
+        legacyStep,
+      ],
+    });
+    api.getTemplate.mockResolvedValue(pending);
+    api.updateTemplate.mockResolvedValue(pending);
+    const user = userEvent.setup();
+
+    render(<WorkflowEditor workflowId="t-1" onBack={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(api.updateTemplate).toHaveBeenCalled());
+    const payload = api.updateTemplate.mock.calls[0][1] as {
+      steps: { type: string; config: Record<string, unknown> }[];
+    };
+    const saved = payload.steps.find((step) => step.type === "logic_condition");
+    expect(saved?.config.mode).toBe("if-else");
+  });
+});
