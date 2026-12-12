@@ -117,12 +117,13 @@ async def test_ollama(
 @router.post("/complete")
 async def complete_setup(
     body: SetupCompleteBody,
-    _user: CurrentUser = Depends(require_admin),
+    user: CurrentUser = Depends(require_admin),
     context: Any = Depends(get_security_context),
 ):
     service = _service(context)
     result = await _call(
         service.complete(
+            user=user,  # the audited actor of WORKSPACE_SETTINGS_UPDATED
             workspace_name=body.workspace_name,
             ollama_base_url=body.ollama_base_url,
             ollama_model=body.ollama_model,
@@ -140,12 +141,13 @@ async def complete_setup(
 @router.patch("/settings")
 async def update_setup(
     body: SetupUpdateBody,
-    _user: CurrentUser = Depends(require_admin),
+    user: CurrentUser = Depends(require_admin),
     context: Any = Depends(get_security_context),
 ):
     service = _service(context)
     result = await _call(
         service.update(
+            user=user,  # the audited actor of WORKSPACE_SETTINGS_UPDATED
             workspace_name=body.workspace_name,
             ollama_base_url=body.ollama_base_url,
             ollama_model=body.ollama_model,
