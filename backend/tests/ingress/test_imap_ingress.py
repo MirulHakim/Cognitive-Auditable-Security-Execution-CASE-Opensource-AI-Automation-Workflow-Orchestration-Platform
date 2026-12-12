@@ -422,6 +422,87 @@ async def test_a_failed_poll_is_persisted_in_the_audit_trail(monkeypatch, caplog
     assert cursors.values[(OPERATOR_ID, "GMAIL")] == 10
 
 
+class _ScriptedFetch:
+    """Each call takes the next outcome: an ImapError code, or [] for a good poll."""
+
+    def __init__(self, *outcomes: str | list) -> None:
+        self.outcomes = list(outcomes)
+
+    async def __call__(self, **kwargs: Any):
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, str):
+            raise ImapError(outcome)
+        return outcome
+
+
+async def _poll_failures_after(monkeypatch, *outcomes: str | list) -> list:
+    monkeypatch.setattr("src.ingress.worker.fetch_gmail_messages", _ScriptedFetch(*outcomes))
+    repository = InMemoryAuditRepository()
+    runtime = _runtime(
+        dispatcher=RecordingDispatcher(),
+        cursors=Cursors({(OPERATOR_ID, "GMAIL"): 10}),
+        audit=AuditService(repository),
+    )
+    for _ in outcomes:
+        await _gmail_cycle(runtime)
+    events = await repository.list_events(UUID(WS))
+    return [e.details["error_code"] for e in events if e.action == "INGRESS_POLL_FAILED"]
+
+
+async def test_the_same_failure_every_cycle_is_audited_once(monkeypatch):
+    codes = await _poll_failures_after(
+        monkeypatch, sources.IMAP_AUTH_FAILED, sources.IMAP_AUTH_FAILED, sources.IMAP_AUTH_FAILED
+    )
+    assert codes == [sources.IMAP_AUTH_FAILED]
+
+
+async def test_a_different_failure_is_a_new_state_and_is_audited(monkeypatch):
+    codes = await _poll_failures_after(
+        monkeypatch, sources.IMAP_TIMEOUT, sources.IMAP_TIMEOUT, sources.IMAP_AUTH_FAILED
+    )
+    assert codes == [sources.IMAP_TIMEOUT, sources.IMAP_AUTH_FAILED]
+
+
+async def test_a_failure_after_recovery_is_audited_again(monkeypatch):
+    codes = await _poll_failures_after(
+        monkeypatch, sources.IMAP_TIMEOUT, [], sources.IMAP_TIMEOUT
+    )
+    assert codes == [sources.IMAP_TIMEOUT, sources.IMAP_TIMEOUT]
+
+
+class _FlakyAudit:
+    """Fails the first write, then records into the real service."""
+
+    def __init__(self, service: AuditService) -> None:
+        self.service = service
+        self.calls = 0
+
+    async def log_event(self, **kwargs: Any) -> None:
+        self.calls += 1
+        if self.calls == 1:
+            raise RuntimeError("audit store unavailable")
+        await self.service.log_event(**kwargs)
+
+
+async def test_a_failed_audit_write_is_retried_on_the_next_cycle(monkeypatch):
+    monkeypatch.setattr(
+        "src.ingress.worker.fetch_gmail_messages",
+        _ScriptedFetch(sources.IMAP_TIMEOUT, sources.IMAP_TIMEOUT),
+    )
+    repository = InMemoryAuditRepository()
+    runtime = _runtime(
+        dispatcher=RecordingDispatcher(),
+        cursors=Cursors({(OPERATOR_ID, "GMAIL"): 10}),
+        audit=_FlakyAudit(AuditService(repository)),
+    )
+
+    await _gmail_cycle(runtime)  # the audit write fails: nothing remembered
+    await _gmail_cycle(runtime)  # same failure, so it is recorded now
+
+    events = await repository.list_events(UUID(WS))
+    assert [e.action for e in events] == ["INGRESS_POLL_FAILED"]
+
+
 # ---------------------------------------------------------------------------
 # End-to-end: intake, standardisation and gate decisions reach the audit log
 # ---------------------------------------------------------------------------
