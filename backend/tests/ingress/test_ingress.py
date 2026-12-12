@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -143,23 +144,45 @@ def _template(
     kind: str = "trigger_telegram",
     scope: str = "ANY_WHITELISTED",
     entry_id: str = "",
+    expression: str | None = None,
 ) -> dict[str, Any]:
+    steps: list[dict[str, Any]] = [
+        {
+            "id": "step-1",
+            "name": "Start",
+            "type": kind,
+            "description": "",
+            "config": {"senderScope": scope, "whitelistEntryId": entry_id},
+        },
+        {"id": "step-2", "name": "Review", "type": "review", "description": "", "config": {}},
+    ]
+    if expression is not None:
+        # P3.4-C: a selection condition sits right after the starter.
+        steps.insert(
+            1,
+            {
+                "id": "selection",
+                "name": "Selection",
+                "type": "logic_condition",
+                "description": "",
+                "config": {"mode": "selection", "expression": expression},
+            },
+        )
     return {
         "templateId": template_id,
         "name": "Invoice workflow",
         "version": 1,
         "isActive": True,
-        "steps": [
-            {
-                "id": "step-1",
-                "name": "Start",
-                "type": kind,
-                "description": "",
-                "config": {"senderScope": scope, "whitelistEntryId": entry_id},
-            },
-            {"id": "step-2", "name": "Review", "type": "review", "description": "", "config": {}},
-        ],
+        "steps": steps,
     }
+
+
+def _selection_flag(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
+    """Turn the selection feature flag on or off for one dispatcher test."""
+    monkeypatch.setattr(
+        "src.ingress.dispatcher.get_workflow_settings",
+        lambda: SimpleNamespace(selection_conditions_enabled=enabled),
+    )
 
 
 class Starter:
@@ -691,14 +714,40 @@ def test_attachments_round_trip_and_refuse_path_traversal(tmp_path, monkeypatch)
 
 
 class _Cursors:
+    """The CursorStore surface the worker uses, without PostgreSQL.
+
+    The mailbox identity is accepted and ignored: these cycles predate account
+    keys, and their assertions are about position only.
+    """
+
     def __init__(self) -> None:
         self.values: dict[tuple[str, str], int] = {}
+        self.health: list[tuple[str, str, str]] = []
 
-    async def get(self, operator_id: str, channel: str) -> int:
+    async def get(self, operator_id: str, channel: str, account_key: str = "") -> int:
         return self.values.get((operator_id, channel), 0)
 
-    async def set(self, operator_id: str, channel: str, value: int) -> None:
+    async def set(
+        self, operator_id: str, channel: str, value: int, account_key: str = ""
+    ) -> None:
         self.values[(operator_id, channel)] = value
+
+    async def adopt_legacy(
+        self, operator_id: str, channel: str, account_key: str
+    ) -> int:
+        return self.values.get((operator_id, channel), 0)
+
+    async def record_health(
+        self,
+        operator_id: str,
+        channel: str,
+        account_key: str,
+        *,
+        status: str,
+        error_code: str | None = None,
+        polled: bool = False,
+    ) -> None:
+        self.health.append((operator_id, channel, status))
 
 
 class _Operators:
@@ -721,6 +770,7 @@ class _RecordingDispatcher:
         raw: dict[str, Any],
         operator: dict[str, Any],
         templates: list[dict[str, Any]] | None = None,
+        claim_id: str | None = None,
     ):
         self.template_batches.append(templates or [])
         self.messages.append(raw)
@@ -804,6 +854,7 @@ class _FlakyDispatcher(_RecordingDispatcher):
         raw: dict[str, Any],
         operator: dict[str, Any],
         templates: list[dict[str, Any]] | None = None,
+        claim_id: str | None = None,
     ):
         self.attempted.append(int(raw["update_id"]))
         if int(raw["update_id"]) == 10:
@@ -821,6 +872,7 @@ class _SlowDispatcher(_RecordingDispatcher):
         raw: dict[str, Any],
         operator: dict[str, Any],
         templates: list[dict[str, Any]] | None = None,
+        claim_id: str | None = None,
     ):
         import asyncio
 
@@ -1343,8 +1395,12 @@ async def test_an_inbound_request_reaches_the_ai_intent_flow():
         templates=[_ai_template()],
         llm=llm,
     )
+    # The message shares words with the template, so the model choice is
+    # grounded in the request text (P3.2 F7).
+    raw = _telegram_update(555)
+    raw["message"]["text"] = "Please approve the invoice payment."
     outcome = await dispatcher.handle(
-        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+        channel="TELEGRAM", raw=raw, operator=_operator()
     )
     assert outcome.blocked is False
     assert outcome.reason is None
@@ -1374,9 +1430,9 @@ async def test_an_ai_started_run_carries_the_ingress_request_reference():
         templates=[_ai_template()],
         llm=_AiLlm("tpl-ai"),
     )
-    await dispatcher.handle(
-        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
-    )
+    raw = _telegram_update(555)
+    raw["message"]["text"] = "Please approve the invoice payment."
+    await dispatcher.handle(channel="TELEGRAM", raw=raw, operator=_operator())
 
     events = await repository.list_events(UUID(WS))
     received = next(e for e in events if e.action == "JOB_RECEIVED")
@@ -1468,6 +1524,364 @@ async def test_a_scoped_trigger_skip_never_falls_back_to_ai_matching():
     assert llm.json_calls == 0  # a denied trigger is not bypassed by content
 
 
+# ---------------------------------------------------------------------------
+# P3.4-C: trigger-first selection enforcement
+# ---------------------------------------------------------------------------
+
+
+async def test_trigger_without_a_selection_condition_still_starts(monkeypatch):
+    _selection_flag(monkeypatch, True)
+    dispatcher, starter, _ = _dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[_template()],
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+    assert outcome.triggered == ["tpl-1"]
+    assert len(starter.calls) == 1
+
+
+async def test_a_true_selection_condition_starts_the_workflow(monkeypatch):
+    _selection_flag(monkeypatch, True)
+    dispatcher, starter, _ = _dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[_template(expression="source == 'TELEGRAM'")],
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+    assert outcome.triggered == ["tpl-1"]
+    assert len(starter.calls) == 1
+
+
+async def test_a_false_selection_condition_does_not_start_the_workflow(monkeypatch):
+    _selection_flag(monkeypatch, True)
+    dispatcher, starter, _ = _dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[_template(expression="source == 'GMAIL'")],
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+    assert outcome.triggered == []
+    assert outcome.skipped == ["tpl-1"]
+    assert starter.calls == []  # no instance, so no Gate 1
+
+
+async def test_a_missing_required_field_does_not_start_the_workflow(monkeypatch):
+    _selection_flag(monkeypatch, True)
+    dispatcher, starter, _ = _dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        # A Telegram message has no subject, so this field is missing.
+        templates=[_template(expression="subject == 'Invoice'")],
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+    assert outcome.triggered == []
+    assert starter.calls == []
+
+
+async def test_an_invalid_selection_condition_does_not_start_the_workflow(monkeypatch):
+    _selection_flag(monkeypatch, True)
+    dispatcher, starter, _ = _dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[_template(expression="source ~ 'TELEGRAM'")],
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+    assert outcome.triggered == []
+    assert starter.calls == []
+
+
+async def test_only_the_passing_candidate_starts_when_one_is_declined(monkeypatch):
+    _selection_flag(monkeypatch, True)
+    dispatcher, starter, _ = _dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[
+            _template("tpl-no", expression="source == 'GMAIL'"),
+            _template("tpl-yes", expression="source == 'TELEGRAM'"),
+        ],
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+    assert outcome.triggered == ["tpl-yes"]
+    assert outcome.skipped == ["tpl-no"]
+    assert [call["template_id"] for call in starter.calls] == ["tpl-yes"]
+
+
+async def test_every_passing_candidate_still_starts_its_own_workflow(monkeypatch):
+    _selection_flag(monkeypatch, True)
+    dispatcher, starter, _ = _dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[
+            _template("tpl-a", expression="source == 'TELEGRAM'"),
+            _template("tpl-b", expression="body != ''"),
+        ],
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+    assert outcome.triggered == ["tpl-a", "tpl-b"]
+    assert [call["template_id"] for call in starter.calls] == ["tpl-a", "tpl-b"]
+
+
+async def test_all_candidates_declined_emits_no_selection_match(monkeypatch):
+    _selection_flag(monkeypatch, True)
+    audit = _audit()
+    events: list[dict[str, Any]] = []
+
+    async def capture(**kwargs: Any) -> None:
+        events.append(kwargs)
+
+    audit.log_event = capture  # type: ignore[method-assign]
+    dispatcher, starter, _ = _dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[
+            _template("tpl-a", expression="subject == 'Invoice'"),
+            _template("tpl-b", expression="source == 'GMAIL'"),
+        ],
+        audit=audit,
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+    assert outcome.triggered == []
+    assert outcome.skipped == ["tpl-a", "tpl-b"]
+    assert starter.calls == []  # no instance, so no Gate 1
+    no_match = next(e for e in events if e["action"] == "WORKFLOW_TRIGGER_NO_MATCH")
+    assert no_match["details"]["reason_code"] == "NO_SELECTION_MATCH"
+    # No message content, subject, body or expression in the event.
+    written = json.dumps(no_match["details"])
+    assert "Please run the workflow" not in written
+    assert "Invoice" not in written
+    assert "source ==" not in written
+
+
+async def test_no_trigger_candidate_keeps_the_no_matching_trigger_reason(monkeypatch):
+    _selection_flag(monkeypatch, True)
+    audit = _audit()
+    events: list[dict[str, Any]] = []
+
+    async def capture(**kwargs: Any) -> None:
+        events.append(kwargs)
+
+    audit.log_event = capture  # type: ignore[method-assign]
+    dispatcher, starter, _ = _dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[_template(kind="trigger_email")],
+        audit=audit,
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+    assert outcome.triggered == []
+    assert starter.calls == []
+    no_match = next(e for e in events if e["action"] == "WORKFLOW_TRIGGER_NO_MATCH")
+    assert no_match["details"]["reason_code"] == "NO_MATCHING_TRIGGER"
+
+
+async def test_the_flag_off_ignores_selection_conditions(monkeypatch):
+    _selection_flag(monkeypatch, False)
+    dispatcher, starter, _ = _dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[_template(expression="source == 'GMAIL'")],
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+    assert outcome.triggered == ["tpl-1"]
+    assert len(starter.calls) == 1
+
+
+async def test_sender_scope_is_checked_before_the_selection_condition(monkeypatch):
+    _selection_flag(monkeypatch, True)
+    audit = _audit()
+    events: list[dict[str, Any]] = []
+
+    async def capture(**kwargs: Any) -> None:
+        events.append(kwargs)
+
+    audit.log_event = capture  # type: ignore[method-assign]
+    dispatcher, starter, _ = _dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[
+            _template(
+                scope="SPECIFIC_WHITELISTED",
+                entry_id=str(uuid4()),
+                expression="source == 'GMAIL'",
+            )
+        ],
+        audit=audit,
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+    assert outcome.skipped == ["tpl-1"]
+    assert outcome.triggered == []
+    assert starter.calls == []
+    actions = [e["action"] for e in events]
+    # The existing scope event keeps its meaning; it is not reused for selection.
+    assert "WORKFLOW_TRIGGER_SCOPE_SKIPPED" in actions
+    no_match = next(e for e in events if e["action"] == "WORKFLOW_TRIGGER_NO_MATCH")
+    assert no_match["details"]["reason_code"] == "NO_MATCHING_TRIGGER"
+
+
+async def test_a_template_the_engine_refuses_propagates_to_the_worker(monkeypatch):
+    _selection_flag(monkeypatch, True)
+
+    class _RefusingStarter:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        async def __call__(self, **kwargs: Any) -> dict[str, Any]:
+            self.calls.append(kwargs)
+            # InstanceService.start still checks APPROVED + active.
+            raise RuntimeError("only APPROVED and active templates can run")
+
+    async def provider(_operator: dict[str, Any]) -> list[dict[str, Any]]:
+        return [_template("tpl-pending")]
+
+    service = _audit()
+    refusing = _RefusingStarter()
+    dispatcher = IngressDispatcher(
+        workspace_id=WS,
+        gate=IngressGate(
+            FakeWhitelistStore(
+                [_row(channel="TELEGRAM", match_type="EXACT", value="555")]
+            ),
+            audit=service,
+            workspace_id=WS,
+        ),
+        templates=provider,
+        start_workflow=refusing,
+        audit=service,
+    )
+    # A genuine start failure is not a "skip": it must reach the worker so the
+    # message is retried, never reported as handled with no run behind it.
+    with pytest.raises(RuntimeError):
+        await dispatcher.handle(
+            channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+        )
+
+
+async def test_a_declined_candidate_and_a_started_one_emit_no_no_match_event(monkeypatch):
+    """C.4 Test A: mixed success is not reported as a no-match."""
+    _selection_flag(monkeypatch, True)
+    audit = _audit()
+    events: list[dict[str, Any]] = []
+
+    async def capture(**kwargs: Any) -> None:
+        events.append(kwargs)
+
+    audit.log_event = capture  # type: ignore[method-assign]
+    dispatcher, starter, _ = _dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[
+            _template("tpl-no", expression="source == 'GMAIL'"),
+            _template("tpl-yes", expression="source == 'TELEGRAM'"),
+        ],
+        audit=audit,
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+    assert outcome.triggered == ["tpl-yes"]
+    assert outcome.skipped == ["tpl-no"]
+    assert [call["template_id"] for call in starter.calls] == ["tpl-yes"]
+    assert "WORKFLOW_TRIGGER_NO_MATCH" not in [e["action"] for e in events]
+
+
+async def test_a_declined_candidate_and_an_engine_refusal_propagate_the_failure(
+    monkeypatch,
+):
+    """C.4 Test B: the refusal reaches the worker and is not a no-selection match."""
+    _selection_flag(monkeypatch, True)
+
+    class _RefusingStarter:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        async def __call__(self, **kwargs: Any) -> dict[str, Any]:
+            self.calls.append(kwargs)
+            # InstanceService.start refuses a template that is not APPROVED + active.
+            raise RuntimeError("only APPROVED and active templates can run")
+
+    async def provider(_operator: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            _template("tpl-no", expression="source == 'GMAIL'"),
+            _template("tpl-pass"),
+        ]
+
+    audit = _audit()
+    events: list[dict[str, Any]] = []
+
+    async def capture(**kwargs: Any) -> None:
+        events.append(kwargs)
+
+    audit.log_event = capture  # type: ignore[method-assign]
+    refusing = _RefusingStarter()
+    dispatcher = IngressDispatcher(
+        workspace_id=WS,
+        gate=IngressGate(
+            FakeWhitelistStore(
+                [_row(channel="TELEGRAM", match_type="EXACT", value="555")]
+            ),
+            audit=audit,
+            workspace_id=WS,
+        ),
+        templates=provider,
+        start_workflow=refusing,
+        audit=audit,
+    )
+    with pytest.raises(RuntimeError):
+        await dispatcher.handle(
+            channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+        )
+    # Only the candidate that passed selection reached the engine, and it failed.
+    assert [call["template_id"] for call in refusing.calls] == ["tpl-pass"]
+    # No instance, no Gate 1 submission and no falsely reported no-match.
+    assert "GATE1_SUBMITTED" not in [e["action"] for e in events]
+    assert "WORKFLOW_TRIGGER_NO_MATCH" not in [e["action"] for e in events]
+
+
+async def test_all_candidates_declined_persists_no_selection_match(monkeypatch):
+    """C.4 Test C + F2: multiple declines persist through the real audit service."""
+    _selection_flag(monkeypatch, True)
+    repository = InMemoryAuditRepository()
+    service = AuditService(repository)
+    dispatcher, starter, _ = _dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[
+            _template("tpl-a", expression="subject == 'Invoice'"),
+            _template("tpl-b", expression="source == 'GMAIL'"),
+            _template("tpl-c", expression="body == 'not this message'"),
+        ],
+        audit=service,
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+    assert outcome.triggered == []
+    assert outcome.skipped == ["tpl-a", "tpl-b", "tpl-c"]
+    assert starter.calls == []  # no instance, so no Gate 1
+
+    # The event is written by AuditService and validated by the catalogue.
+    events = await repository.list_events(UUID(WS))
+    no_match = next(e for e in events if e.action == "WORKFLOW_TRIGGER_NO_MATCH")
+    assert no_match.details["reason_code"] == "NO_SELECTION_MATCH"
+    assert set(no_match.details) == {
+        "channel",
+        "identifier_hash",
+        "reason_code",
+        "request_ref",
+    }
+    assert "GATE1_SUBMITTED" not in [e.action for e in events]
+
+
 async def test_an_unclear_request_is_reported_without_starting_a_run():
     dispatcher, starter, instances, repository = _ai_dispatcher(
         rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
@@ -1492,9 +1906,9 @@ async def test_ai_events_never_expose_the_request_text_or_a_sender():
         templates=[_ai_template()],
         llm=_AiLlm("tpl-ai"),
     )
-    await dispatcher.handle(
-        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
-    )
+    raw = _telegram_update(555)
+    raw["message"]["text"] = "Please approve the invoice payment."
+    await dispatcher.handle(channel="TELEGRAM", raw=raw, operator=_operator())
     events = await repository.list_events(UUID(AI_WS))
     selected = next(e for e in events if e.action == "AI_TEMPLATE_SELECTED")
     assert set(selected.details) <= {
@@ -1504,7 +1918,7 @@ async def test_ai_events_never_expose_the_request_text_or_a_sender():
         "confidence",
         "intent_label",
     }
-    assert "please run the workflow" not in str(selected.details)
+    assert "Please approve the invoice payment." not in str(selected.details)
     assert "555" not in str(selected.details)
 
 

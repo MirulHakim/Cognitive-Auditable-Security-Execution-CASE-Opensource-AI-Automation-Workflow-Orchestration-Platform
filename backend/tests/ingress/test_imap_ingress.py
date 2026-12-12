@@ -151,12 +151,32 @@ class FakeVault:
 class Cursors:
     def __init__(self, values: dict[tuple[str, str], int] | None = None) -> None:
         self.values = dict(values or {})
+        self.health: list[tuple[str, str, str]] = []
 
-    async def get(self, operator_id: str, channel: str) -> int:
+    async def get(self, operator_id: str, channel: str, account_key: str = "") -> int:
         return self.values.get((operator_id, channel), 0)
 
-    async def set(self, operator_id: str, channel: str, value: int) -> None:
+    async def set(
+        self, operator_id: str, channel: str, value: int, account_key: str = ""
+    ) -> None:
         self.values[(operator_id, channel)] = value
+
+    async def adopt_legacy(
+        self, operator_id: str, channel: str, account_key: str
+    ) -> int:
+        return self.values.get((operator_id, channel), 0)
+
+    async def record_health(
+        self,
+        operator_id: str,
+        channel: str,
+        account_key: str,
+        *,
+        status: str,
+        error_code: str | None = None,
+        polled: bool = False,
+    ) -> None:
+        self.health.append((operator_id, channel, status))
 
 
 class Operators:
@@ -333,7 +353,15 @@ class RecordingDispatcher:
     def __init__(self) -> None:
         self.messages: list[dict[str, Any]] = []
 
-    async def handle(self, *, channel: str, raw: dict[str, Any], operator: dict[str, Any], templates=None):
+    async def handle(
+        self,
+        *,
+        channel: str,
+        raw: dict[str, Any],
+        operator: dict[str, Any],
+        templates=None,
+        claim_id: str | None = None,
+    ):
         self.messages.append(raw)
         return None
 

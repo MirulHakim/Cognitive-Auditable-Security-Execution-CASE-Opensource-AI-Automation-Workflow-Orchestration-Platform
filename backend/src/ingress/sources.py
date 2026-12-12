@@ -145,6 +145,14 @@ def _imap_fetch(
     """
     client = _open_inbox(host, port, email_address, app_password, timeout)
     try:
+        # UIDVALIDITY quantifies the UID space: a mailbox rebuild changes it, so
+        # a fallback UID identity can never collide across two mailboxes or a
+        # reset. It is a number, never content.
+        try:
+            _, validity = client.response("UIDVALIDITY")
+            uid_validity = str((validity[0] or b"0").decode("ascii")) if validity else "0"
+        except Exception:
+            uid_validity = "0"
         status, data = client.uid("search", None, f"UID {int(last_uid) + 1}:*")
         if status != "OK":
             raise ImapError(IMAP_SEARCH_FAILED)
@@ -175,6 +183,10 @@ def _imap_fetch(
                         "id": f"imap:{uid}",
                         "raw": base64.urlsafe_b64encode(raw).decode("ascii").rstrip("="),
                         "internalDate": parsed.get("Date"),
+                        # Stable provider identity for idempotency. Absent on
+                        # old mail; the UID + UIDVALIDITY pair answers then.
+                        "rfcMessageId": parsed.get("Message-ID"),
+                        "uidValidity": uid_validity,
                     },
                 )
             )
