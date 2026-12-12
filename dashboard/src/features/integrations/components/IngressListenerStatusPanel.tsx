@@ -13,7 +13,10 @@ interface IngressListenerStatusPanelProps {
  * listener that polls successfully is healthy rather than broken. The server
  * decides `healthy`; this panel only renders it.
  */
-const stateStyles: Record<string, { dot: string; text: string; label: string }> = {
+const stateStyles: Record<
+  IngressListenerStatus["state"],
+  { dot: string; text: string; label: string }
+> = {
   ACTIVE: { dot: "bg-success", text: "text-success", label: "Polling" },
   IDLE: { dot: "bg-success", text: "text-success", label: "Idle — healthy" },
   ERROR: { dot: "bg-danger", text: "text-danger", label: "Erroring" },
@@ -108,9 +111,15 @@ export const IngressListenerStatusPanel: React.FC<
         </span>
       </div>
       <div className="mt-2">
-        {status.listeners.map((listener) => (
-          <ListenerRow key={listener.channel} listener={listener} />
-        ))}
+        {status.listeners.length === 0 ? (
+          <p className="py-2.5 text-xs text-muted">
+            No listeners are configured for this account.
+          </p>
+        ) : (
+          status.listeners.map((listener) => (
+            <ListenerRow key={listener.channel} listener={listener} />
+          ))
+        )}
       </div>
       <p className="text-[10px] text-muted mt-2">
         A listener that is idle but polling successfully is healthy. Lease{" "}

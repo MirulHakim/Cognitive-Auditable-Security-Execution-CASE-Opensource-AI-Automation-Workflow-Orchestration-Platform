@@ -34,7 +34,10 @@ export interface NodeCapabilities {
    * nothing enforces them yet. Never use this to hide the warning.
    */
   selectionConditionsConfigured: boolean;
-  /** Execution branching exists. Always false until it is built. */
+  /**
+   * Execution branching (IF/ELSE TRUE, FALSE and join routes) is enforced by
+   * the engine. Older servers omit it, so readers default it to `false`.
+   */
   branchConditions: boolean;
 }
 
@@ -578,6 +581,71 @@ export interface IngressTestResult {
   matchedScope: WhitelistScope | null;
   matchedEntryId: string | null;
   reasonCode: string;
+}
+
+/* ---------------- ingress listener health ---------------- */
+
+export type IngressChannel = "GMAIL" | "TELEGRAM";
+
+/**
+ * Stored listener state. `DISABLED` is reported when automated intake is off;
+ * it is not a stored state. `IDLE` means polling works and nothing arrived.
+ */
+export type IngressListenerState =
+  | "IDLE"
+  | "ACTIVE"
+  | "ERROR"
+  | "UNAUTHORIZED"
+  | "CONFLICT"
+  | "DISCONNECTED"
+  | "DISABLED";
+
+/** Claim counts per channel. No identity, sender or message content. */
+export interface IngressQueueCounts {
+  /** Messages claimed by a worker and not finished yet. */
+  claimed: number;
+  /** Messages whose last attempt failed and may be retried. */
+  failed: number;
+  /** Messages that used all attempts; a human must look at them. */
+  deadLetter: number;
+}
+
+export interface IngressListenerStatus {
+  channel: IngressChannel;
+  /** Human label, e.g. "Gmail". */
+  label: string;
+  state: IngressListenerState;
+  /** The server decides this: IDLE with a fresh poll is healthy. */
+  healthy: boolean;
+  /** Healthy state but no poll for three intervals. */
+  stale: boolean;
+  connected: boolean;
+  pollIntervalSeconds: number;
+  lastPollAt: string | null;
+  lastSuccessAt: string | null;
+  /** Error code only, never the provider's error message. */
+  lastErrorCode: string | null;
+  lastErrorAt: string | null;
+  queue: IngressQueueCounts;
+}
+
+/** Tuning values the server applies to leases and claim retries. */
+export interface IngressReliability {
+  leaseSeconds: number;
+  claimStaleSeconds: number;
+  maxClaimAttempts: number;
+  gmailAuthRequired: boolean;
+}
+
+/**
+ * `GET /api/ingress/status` — health of the caller's own listeners. Personal
+ * and session-scoped: a proxy must not cache it.
+ */
+export interface IngressStatus {
+  enabled: boolean;
+  listeners: IngressListenerStatus[];
+  reliability: IngressReliability;
+  checkedAt: string;
 }
 
 export interface ApiErrorDetails {

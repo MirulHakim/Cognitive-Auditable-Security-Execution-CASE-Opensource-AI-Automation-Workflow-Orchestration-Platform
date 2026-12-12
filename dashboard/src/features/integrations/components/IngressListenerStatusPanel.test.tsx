@@ -72,6 +72,37 @@ describe("IngressListenerStatusPanel", () => {
     expect(screen.getByText(/ACCESS_FORBIDDEN/)).toBeInTheDocument();
   });
 
+  it("says so when the account has no listeners", () => {
+    render(
+      <IngressListenerStatusPanel status={{ ...status, listeners: [] }} error={null} />,
+    );
+
+    expect(screen.getByText(/No listeners are configured/)).toBeInTheDocument();
+    expect(screen.getByText("Listener Health")).toBeInTheDocument();
+  });
+
+  it("shows a listener with no poll yet without crashing", () => {
+    render(
+      <IngressListenerStatusPanel
+        status={{
+          ...status,
+          listeners: [
+            listener({
+              state: "IDLE",
+              lastPollAt: null,
+              lastSuccessAt: null,
+              connected: false,
+            }),
+          ],
+        }}
+        error={null}
+      />,
+    );
+
+    expect(screen.getByText("Idle — healthy")).toBeInTheDocument();
+    expect(screen.getByText(/Last poll —/)).toBeInTheDocument();
+  });
+
   it("renders nothing before the first load", () => {
     const { container } = render(
       <IngressListenerStatusPanel status={null} error={null} />,

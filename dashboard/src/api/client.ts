@@ -14,6 +14,7 @@ import type {
   GeneratedDocument,
   HardRevokeResult,
   HeartbeatResult,
+  IngressStatus,
   IngressTestResult,
   InstanceDetail,
   InviteMemberResult,
@@ -320,6 +321,17 @@ export function disconnectVaultSecret(
     `/api/auth/vault/${encodeURIComponent(provider)}`,
     { method: "DELETE" },
   );
+}
+
+/* ---------------- ingress listener health ---------------- */
+
+/**
+ * Health of the caller's own Gmail and Telegram listeners. Read-only: states,
+ * timestamps, error codes and queue counts only — never a credential or a
+ * message. Scoped to the signed-in operator, so it is never cached.
+ */
+export function getIngressStatus(): Promise<IngressStatus> {
+  return request<IngressStatus>("/api/ingress/status");
 }
 
 /* ---------------- layered ingress whitelist ---------------- */
