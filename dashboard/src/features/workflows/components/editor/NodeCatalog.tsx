@@ -61,7 +61,7 @@ export const NodeCatalog: React.FC<NodeCatalogProps> = ({
       const matchesSearch =
         node.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
         node.description.toLowerCase().includes(searchQuery.toLowerCase());
-      return matchesCategory && matchesSearch;
+      return !node.hidden && matchesCategory && matchesSearch;
     });
 
   return (
@@ -152,12 +152,15 @@ export const NodeCatalog: React.FC<NodeCatalogProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {filteredNodes.map((node) => {
                 const Icon = node.icon;
+                const unavailable = Boolean(node.unavailable);
                 return (
                   <button
                     key={node.type}
                     type="button"
-                    draggable
+                    draggable={!unavailable}
+                    disabled={unavailable}
                     onDragStart={(e) => {
+                      if (unavailable) return;
                       e.dataTransfer.setData(
                         "application/json",
                         JSON.stringify(node),
@@ -166,10 +169,15 @@ export const NodeCatalog: React.FC<NodeCatalogProps> = ({
                       setTimeout(() => onClose(), 0);
                     }}
                     onClick={() => {
+                      if (unavailable) return;
                       onSelectNode(node);
                       onClose();
                     }}
-                    className="min-h-[72px] p-3 rounded-xl border border-subtle/80 bg-surface-sunken/50 hover:bg-surface-hover/80 hover:border-strong transition-colors duration-200 text-left flex items-start gap-3 group cursor-grab active:cursor-grabbing"
+                    className={`min-h-[72px] p-3 rounded-xl border border-subtle/80 bg-surface-sunken/50 transition-colors duration-200 text-left flex items-start gap-3 group ${
+                      unavailable
+                        ? "opacity-60 cursor-not-allowed"
+                        : "hover:bg-surface-hover/80 hover:border-strong cursor-grab active:cursor-grabbing"
+                    }`}
                   >
                     <div
                       className={`p-2 rounded-lg border ${node.color} shrink-0`}
@@ -182,7 +190,11 @@ export const NodeCatalog: React.FC<NodeCatalogProps> = ({
                         <span className="text-xs font-medium text-secondary group-hover:text-primary truncate">
                           {node.title}
                         </span>
-                        {node.badge && (
+                        {node.unavailable ? (
+                          <span className="text-[10px] px-1.5 py-0.2 rounded font-mono border bg-surface-hover text-faint border-strong/60 whitespace-nowrap">
+                            {node.unavailable}
+                          </span>
+                        ) : node.badge && (
                           <span className={`text-[10px] px-1.5 py-0.2 rounded font-mono border ${
                             node.isTerminal
                               ? "bg-warning/10 text-warning border-warning/20"
