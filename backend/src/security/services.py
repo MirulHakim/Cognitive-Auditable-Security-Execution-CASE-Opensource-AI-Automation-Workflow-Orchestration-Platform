@@ -304,6 +304,10 @@ class AuthService:
 
     async def refresh(self, refresh_token: str | None) -> tuple[dict[str, Any], SessionTokens]:
         if not refresh_token:
+            # Not audited: a signed-out dashboard calls refresh with no cookie
+            # on every visit, and the same request is already recorded as
+            # SESSION_MISSING by get_current_user. It is "not signed in", not
+            # an attempt with a bad credential.
             raise AuthFailure("REFRESH_MISSING")
         new_refresh = new_opaque_token()
         result = await self.store.rotate_refresh_token(
@@ -313,16 +317,19 @@ class AuthService:
         )
         status = result["status"]
         if status == "missing":
+            # A cookie that matches no token: forged, guessed or from a wiped database.
+            await self._refresh_failed(None, "REFRESH_INVALID")
             raise AuthFailure("REFRESH_INVALID")
         if status == "expired":
+            await self._refresh_failed(None, "REFRESH_EXPIRED")
             raise AuthFailure("REFRESH_EXPIRED")
         if status == "reuse":
-            await self._failed(None, "REFRESH_REUSE")
+            await self._refresh_failed(None, "REFRESH_REUSE")
             raise AuthFailure("REFRESH_REUSE")
 
         operator = await self.store.get_operator(result["operator_id"])
         if operator is None or operator.get("revoked_at") is not None:
-            await self._failed(operator["email"] if operator else None, "ACCESS_REVOKED")
+            await self._refresh_failed(operator["email"] if operator else None, "ACCESS_REVOKED")
             raise AuthFailure("ACCESS_REVOKED")
 
         base = self.tokens_for(operator)
@@ -355,8 +362,15 @@ class AuthService:
             outcome="SUCCESS",
         )
 
-    async def _failed(self, email: str | None, reason_code: str) -> None:
-        details: dict[str, Any] = {"provider": "google", "reason_code": reason_code}
+    async def _failed(
+        self,
+        email: str | None,
+        reason_code: str,
+        *,
+        provider: str = "google",
+        target: str = "auth:google",
+    ) -> None:
+        details: dict[str, Any] = {"provider": provider, "reason_code": reason_code}
         if email:
             details["email_hash"] = hash_email(email)
         await _best_effort_log(
@@ -365,9 +379,13 @@ class AuthService:
             action=AuditAction.AUTH_FAILED,
             actor="anonymous",
             role="SYSTEM",
-            target="auth:google",
+            target=target,
             details=details,
         )
+
+    async def _refresh_failed(self, email: str | None, reason_code: str) -> None:
+        """AUTH_FAILED for the refresh cookie: the same shape deps.py uses for a session."""
+        await self._failed(email, reason_code, provider="session", target="auth:refresh")
 
     @staticmethod
     def me_payload(operator: dict[str, Any], workspace_id: str) -> dict[str, Any]:

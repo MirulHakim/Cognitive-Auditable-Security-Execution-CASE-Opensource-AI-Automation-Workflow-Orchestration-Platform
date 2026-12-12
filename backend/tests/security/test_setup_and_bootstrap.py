@@ -8,6 +8,7 @@ broken envelope would fail here.
 from __future__ import annotations
 
 import json
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -18,6 +19,8 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from src.audit.repository import InMemoryAuditRepository
+from src.audit.service import AuditService
 from src.security import verification
 from src.security.config import SecuritySettings
 from src.security.deps import SecurityError, get_current_user
@@ -208,6 +211,16 @@ class _MemoryWorkspaceStore:
     def __init__(self) -> None:
         self.row: dict | None = None
 
+    @asynccontextmanager
+    async def transaction(self):
+        # Like BEGIN ... ROLLBACK: a block that raises leaves the old row.
+        before = self.row
+        try:
+            yield "tx"
+        except BaseException:
+            self.row = before
+            raise
+
     async def get(self, workspace_id: str) -> dict | None:
         return self.row
 
@@ -269,11 +282,11 @@ class _FakeOllamaClient:
         return _FakeOllamaClient.response
 
 
-def _service() -> tuple[WorkspaceSettingsService, _MemoryWorkspaceStore]:
+def _service(audit=None) -> tuple[WorkspaceSettingsService, _MemoryWorkspaceStore]:
     reset_runtime()
     settings = SecuritySettings(workspace_id=WS, vault_master_key=MASTER_KEY)
     store = _MemoryWorkspaceStore()
-    return WorkspaceSettingsService(settings, store), store
+    return WorkspaceSettingsService(settings, store, audit), store
 
 
 def _admin() -> CurrentUser:
@@ -343,6 +356,7 @@ async def test_complete_setup_verifies_smtp_and_round_trips_both_envelopes(monke
     monkeypatch.setattr(verification.aiosmtplib, "SMTP", _FakeSMTP)
 
     status = await service.complete(
+        user=_admin(),
         workspace_name="CASE Lab",
         ollama_base_url="http://host.docker.internal:11434/",
         ollama_model="qwen3.5:9b",
@@ -410,6 +424,7 @@ async def test_complete_setup_rejects_bad_smtp_without_saving(monkeypatch):
 
     with pytest.raises(WorkspaceError) as exc_info:
         await service.complete(
+            user=_admin(),
             workspace_name="CASE Lab",
             ollama_base_url="http://127.0.0.1:11434",
             ollama_model="qwen3.5:9b",
@@ -427,6 +442,7 @@ async def test_complete_setup_can_skip_smtp_for_local_development():
     service, store = _service()
 
     status = await service.complete(
+        user=_admin(),
         workspace_name="Local Lab",
         ollama_base_url="http://127.0.0.1:11434",
         ollama_model="qwen3.5:9b",
@@ -435,6 +451,109 @@ async def test_complete_setup_can_skip_smtp_for_local_development():
     assert status["setupCompleted"] is True
     assert status["smtpConfigured"] is False
     assert store.row is not None and store.row["smtp_cipher_text"] is None
+
+
+# ---------------------------------------------------------------------------
+# Audit: WORKSPACE_SETTINGS_UPDATED (Pattern A, setting names only)
+# ---------------------------------------------------------------------------
+
+
+def _audited_service():
+    repository = InMemoryAuditRepository()
+    service, store = _service(AuditService(repository))
+    return service, store, repository
+
+
+async def _settings_events(repository: InMemoryAuditRepository) -> list:
+    events = await repository.list_events(WS)
+    return [e for e in events if e.action == "WORKSPACE_SETTINGS_UPDATED"]
+
+
+@pytest.mark.anyio
+async def test_setup_is_audited_with_setting_names_only(monkeypatch):
+    service, _store, repository = _audited_service()
+    _FakeSMTP.fail_on_login = False
+    monkeypatch.setattr(verification.aiosmtplib, "SMTP", _FakeSMTP)
+
+    await service.complete(
+        user=_admin(),
+        workspace_name="CASE Lab",
+        ollama_base_url="http://127.0.0.1:11434",
+        ollama_model="qwen3.5:9b",
+        ollama_api_key=OLLAMA_TOKEN,
+        smtp_user="case@gmail.com",
+        smtp_app_password=APP_PASSWORD,
+    )
+
+    [event] = await _settings_events(repository)
+    assert event.details == {
+        "section": "SETUP",
+        "changed_fields": [
+            "workspace_name", "ollama_base_url", "ollama_model",
+            "ollama_api_key", "smtp_user", "smtp_app_password",
+        ],
+    }
+    assert event.actor_id == "op-admin"
+    assert event.actor_role.value == "ADMIN"
+    assert (event.target_type, event.target_id) == ("workspace", str(WS))
+    # Names only: no secret and no address reaches the hash chain.
+    recorded = event.model_dump_json()
+    for value in (OLLAMA_TOKEN, "abcdefghijklmnop", APP_PASSWORD, "case@gmail.com"):
+        assert value not in recorded
+
+
+@pytest.mark.anyio
+async def test_settings_edit_records_only_what_changed():
+    service, _store, repository = _audited_service()
+    await service.complete(
+        user=_admin(),
+        workspace_name="Local Lab",
+        ollama_base_url="http://127.0.0.1:11434",
+        ollama_model="qwen3.5:9b",
+    )
+
+    # Same name re-sent, new model: only the model changed.
+    await service.update(user=_admin(), workspace_name="Local Lab", ollama_model="llama3:8b")
+
+    setup, edit = await _settings_events(repository)
+    assert setup.details["section"] == "SETUP"
+    assert edit.details == {"section": "SETTINGS", "changed_fields": ["ollama_model"]}
+
+
+@pytest.mark.anyio
+async def test_settings_edit_with_no_change_writes_no_event():
+    service, _store, repository = _audited_service()
+    await service.complete(
+        user=_admin(),
+        workspace_name="Local Lab",
+        ollama_base_url="http://127.0.0.1:11434",
+        ollama_model="qwen3.5:9b",
+    )
+
+    await service.update(user=_admin(), workspace_name="Local Lab")
+
+    assert len(await _settings_events(repository)) == 1  # the setup event only
+
+
+class _FailingAudit:
+    async def log_event(self, **kwargs) -> None:
+        raise RuntimeError("audit store unavailable")
+
+
+@pytest.mark.anyio
+async def test_a_failed_audit_write_rolls_back_the_settings_change():
+    service, store = _service(_FailingAudit())
+
+    with pytest.raises(RuntimeError):
+        await service.complete(
+            user=_admin(),
+            workspace_name="Local Lab",
+            ollama_base_url="http://127.0.0.1:11434",
+            ollama_model="qwen3.5:9b",
+        )
+
+    # Pattern A: no settings change may exist without its audit event.
+    assert store.row is None
 
 
 # ---------------------------------------------------------------------------
