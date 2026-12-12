@@ -108,19 +108,21 @@ Personalized responses are `Cache-Control: private, no-store`.
 ## Audit trail
 
 The security module logs through `src.audit.port` (`AuditLogger` /
-`NullAuditLogger`). Actions already present in the audit catalogue are logged
-normally; the Node-era actions below are deliberately left as
-`TODO(audit-catalogue)` plus a structured `logger.info` until the audit owner
-maps them:
+`NullAuditLogger`). Every action it emits is in the audit catalogue and is
+persisted and hash-chained; none is pending. The required `details` of each are
+in [`../audit/README.md`](../audit/README.md).
 
-`ROOT_ADMIN_INITIALIZED`, `OPERATOR_INVITED`,
-`OPERATOR_INVITATION_WITHDRAWN`, `INVITATION_ACCEPTED`,
-`AUTHENTICATION_SUCCESS`, `AUTHENTICATION_FAILED` (map to `AUTH_FAILED`),
-`AUTHENTICATION_LOGOUT`, `OPERATOR_REVOKED`, `OPERATOR_ROLE_CHANGED`,
-`OPERATOR_PROFILE_UPDATED`.
+| Area | Actions |
+|---|---|
+| Sign-in and sessions | `ROOT_ADMIN_INITIALIZED`, `AUTHENTICATION_SUCCESS`, `AUTHENTICATION_LOGOUT`, `AUTH_FAILED` (Google sign-in, session, and refresh cookie: invalid, expired, reused, revoked) |
+| Members | `OPERATOR_INVITED`, `OPERATOR_INVITATION_WITHDRAWN`, `INVITATION_ACCEPTED`, `OPERATOR_REVOKED`, `OPERATOR_ROLE_CHANGED`, `OPERATOR_PROFILE_UPDATED` |
+| Permissions | `ACCESS_FORBIDDEN` |
+| Vault | `INTEGRATION_CONNECTED`, `INTEGRATION_DISCONNECTED` (same transaction as the secret write) |
+| Whitelist | `WHITELIST_ADDED`, `WHITELIST_REMOVED`, `INGRESS_REJECTED_NOT_WHITELISTED` |
+| Workspace setup | `WORKSPACE_SETTINGS_UPDATED` (same transaction as the settings write; setting names only) |
 
-Vault connect/disconnect events **are** mapped: `INTEGRATION_CONNECTED` and
-`INTEGRATION_DISCONNECTED`.
+A refresh request with no cookie is not audited: it is a signed-out visitor, and
+the same request is already recorded as `SESSION_MISSING`.
 
 Never put email addresses, tokens, passwords or raw prompts in audit `details`.
 

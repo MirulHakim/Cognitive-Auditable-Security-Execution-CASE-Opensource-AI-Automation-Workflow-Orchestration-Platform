@@ -35,8 +35,8 @@ this document.
   runtime, so a channel with **no trigger template** is classified by the shared AI Intent
   flow; a channel with a trigger keeps trigger-first routing. This supersedes §2a's older
   "not on this path" statement and resolves old §6 item 1.
-- **Audit handoff:** the three uncatalogued actions are prepared in
-  [`AUDIT_HANDOFF.md`](AUDIT_HANDOFF.md); no audit file was modified.
+- **Audit handoff (resolved, December 2026):** the three actions requested in
+  [`AUDIT_HANDOFF.md`](AUDIT_HANDOFF.md) are in the Audit catalogue and persisted.
 - **Cleanup:** legacy, placeholder and unused surfaces are classified in
   [`CLEANUP_INVENTORY.md`](CLEANUP_INVENTORY.md); nothing was deleted or disconnected.
 - **Dashboard review:** reject, pending-template review, version history and provenance are
@@ -423,11 +423,10 @@ reports no whitespace errors and `git diff --cached` is empty. Nothing is staged
    (`CODE-GUIDE.pdf`, `COMMIT-PLAN.md`, `DEMO-SCRIPT.md`, `RUNNING-THE-SOFTWARE.pdf`) are
    tracked but already deleted on disk; that deletion stays unstaged until it is committed.
 5. **The merge is committed but not pushed** (needs explicit approval to push).
-6. **Three audit actions are not in the Audit catalogue (P1).** `WORKFLOW_TRIGGER_SCOPE_SKIPPED`,
-   `WORKFLOW_TRIGGER_NO_MATCH` and `ATTACHMENT_UPLOADED` fall back to `log_pending_mapping`.
-   Handoff prepared in [`AUDIT_HANDOFF.md`](AUDIT_HANDOFF.md) with proposed enum members and
-   strict details models; approval and the catalogue edit belong to the Audit owner. Callers
-   already degrade safely and need no change once the actions exist.
+6. ~~**Three audit actions are not in the Audit catalogue (P1).**~~ **Done (December 2026).**
+   `WORKFLOW_TRIGGER_SCOPE_SKIPPED`, `WORKFLOW_TRIGGER_NO_MATCH` and `ATTACHMENT_UPLOADED` are
+   catalogued, persisted and hash-chained; the `log_pending_mapping` fallback was removed from
+   the attachment route. See [`AUDIT_HANDOFF.md`](AUDIT_HANDOFF.md) (resolved).
 7. **The dashboard cannot sign in without the external gateway (P1).** It sends `x-operator-id`,
    which `backend/src/security/deps.py` ignores (live 401); Google returns
    `GOOGLE_NOT_CONFIGURED` (503) and the dev-identity form is hidden. No authenticated screen
