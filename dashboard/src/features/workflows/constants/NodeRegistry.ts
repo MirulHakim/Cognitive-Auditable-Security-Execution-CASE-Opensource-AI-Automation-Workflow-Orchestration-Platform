@@ -45,7 +45,36 @@ export interface NodeDefinition {
    Drives LogicNode: `branches` renders one dynamic output port per entry
    (e.g. ["True", "False"] for IF/ELSE, named cases for Switch).
 */
-export type LogicMode = "if-else";
+export type LogicMode = "if-else" | "selection" | "branch";
+
+/**
+ * The IF/ELSE node answers two different questions and they are never
+ * interchangeable:
+ *
+ *  - selection: does an incoming message belong to this workflow? Answered by
+ *    the matching layer, before a run exists.
+ *  - branch: which path does an already-approved run take? The engine evaluates
+ *    it and only the chosen path runs. It names a TRUE step, a FALSE step and a
+ *    join step, laid out on the canvas in that order.
+ *
+ * "" is the informational state every existing IF/ELSE step is already in:
+ * the engine evaluates it, records the result and carries on.
+ */
+export const LOGIC_MODE_OPTIONS: {
+  value: string;
+  label: string;
+  disabled?: boolean;
+}[] = [
+  {
+    value: "selection",
+    label: "Selection condition — does this message belong here?",
+  },
+  { value: "", label: "Information only — no decision is made" },
+  {
+    value: "branch",
+    label: "Execution branching — run the TRUE or the FALSE path",
+  },
+];
 
 export interface LogicConfig {
   /** Branching strategy this node runs. */
@@ -215,12 +244,14 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     type: "logic-condition",
     category: "logic",
     title: "If / else",
-    description: "Sends the case down one path or another.",
+    description:
+      "Checks a condition: does an incoming message belong here, or which path does the run take?",
     icon: FiGitBranch,
     color: "text-demo bg-demo/10 border-demo/20",
     defaultConfig: {
       mode: "if-else",
-      expression: "payload.status === 'approved'",
+      // The safe DSL the backend understands, not JavaScript.
+      expression: "subject != ''",
       branches: ["True", "False"],
     } satisfies Partial<LogicConfig>,
   },

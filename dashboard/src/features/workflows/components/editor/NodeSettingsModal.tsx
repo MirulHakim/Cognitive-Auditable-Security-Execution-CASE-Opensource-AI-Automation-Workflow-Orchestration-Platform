@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { FiX, FiSave, FiZap, FiTrash2, FiFolderPlus, FiFileText, FiStar, FiCheck, FiShield, FiUploadCloud } from "react-icons/fi";
-import { NODE_REGISTRY, type ConnectorService, type FieldMapping } from "../../constants/NodeRegistry";
+import {
+  LOGIC_MODE_OPTIONS,
+  NODE_REGISTRY,
+  type ConnectorService,
+  type FieldMapping,
+} from "../../constants/NodeRegistry";
 import { Select } from "../../../../components/Select";
 import { SearchSelect } from "../../../../components/SearchSelect";
 import {
@@ -13,6 +18,7 @@ import type {
   DocumentFormat,
   DocumentScope,
   DocumentTemplate,
+  NodeCapabilities,
   WhitelistEntry,
   WorkflowAttachment,
 } from "../../../../api/types";
@@ -51,13 +57,30 @@ interface SettingsConfig {
   humanTime?: string;
   senderScope?: "ANY_WHITELISTED" | "SPECIFIC_WHITELISTED";
   whitelistEntryId?: string;
+  /** IF/ELSE only: "selection" or "branch". Anything else is informational. */
+  mode?: string;
+  /** IF/ELSE only: execution routes. A selection condition may not carry them. */
+  routes?: Record<string, string>;
 }
 
 interface NodeSettingsModalProps {
   node: CanvasNodeData;
   onClose: () => void;
   onUpdateConfig: (id: string, patch: Record<string, unknown>) => void;
+  /** Server flags from `GET /api/nodes`. Missing means everything is off. */
+  capabilities?: NodeCapabilities;
+  /** Every node on the canvas, so a branch can name its two paths and join. */
+  nodes?: CanvasNodeData[];
 }
+
+const CAPABILITIES_OFF: NodeCapabilities = {
+  selectionConditions: false,
+  selectionConditionsConfigured: false,
+  branchConditions: false,
+};
+
+/** Selected value for a mode this build does not recognise. Never saved. */
+const UNKNOWN_MODE_VALUE = "__unsupported__";
 
 const SERVICE_DEFAULTS: Record<ConnectorService, { operation: string; fields: string[] }> = {
   gmail: {
@@ -85,7 +108,13 @@ const formatBytes = (bytes: number): string =>
     ? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
     : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 
-export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({ node, onClose, onUpdateConfig }) => {
+export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
+  node,
+  onClose,
+  onUpdateConfig,
+  capabilities = CAPABILITIES_OFF,
+  nodes = [],
+}) => {
   const [activeTab, setActiveTab] = useState<"general" | "advanced">("general");
   const config = (node.config ?? {}) as SettingsConfig;
 
@@ -561,7 +590,170 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({ node, onCl
     }
 
     if (isLogic) {
-      return <div>{renderTextField("expression", "Branch Condition", "", "payload.status === 'approved'")}</div>;
+      const mode = String(config.mode ?? "").trim();
+      const isSelection = mode === "selection";
+      const isBranch = mode === "branch";
+      // The value this editor has always written, and no value at all, are the
+      // informational state. Anything else comes from another version of the
+      // editor: show it as unsupported and keep it unchanged unless the operator
+      // picks something else.
+      const isInformational = mode === "if-else" || mode === "";
+      const isUnknown = !isSelection && !isBranch && !isInformational;
+      const modeOptions = isUnknown
+        ? [
+            ...LOGIC_MODE_OPTIONS,
+            {
+              value: UNKNOWN_MODE_VALUE,
+              label: `Unsupported mode (${mode}) — kept as is`,
+              disabled: true,
+            },
+          ]
+        : LOGIC_MODE_OPTIONS;
+      const selectedMode = isSelection
+        ? "selection"
+        : isBranch
+          ? "branch"
+          : isUnknown
+            ? UNKNOWN_MODE_VALUE
+            : "";
+
+      return (
+        <div>
+          <div className="mb-3">
+            <label
+              htmlFor="logic-node-mode"
+              className="block text-[11px] uppercase tracking-wider text-muted font-semibold mb-1.5"
+            >
+              What this condition decides
+            </label>
+            <select
+              id="logic-node-mode"
+              aria-label="What this condition decides"
+              value={selectedMode}
+              onChange={(event) => {
+                const next = event.target.value;
+                if (next === UNKNOWN_MODE_VALUE) return;
+                if (next === "selection") {
+                  // A selection condition never routes the run, so a stale
+                  // routes map is removed in the same edit.
+                  updateFieldValue("mode", "selection");
+                  updateFieldValue("routes", undefined);
+                } else if (next === "branch") {
+                  updateFieldValue("mode", "branch");
+                  updateFieldValue("routes", {});
+                } else if (next === "") {
+                  updateFieldValue("mode", "if-else");
+                  updateFieldValue("routes", undefined);
+                }
+              }}
+              className="w-full min-h-11 bg-background border border-strong rounded-lg px-3 py-2 text-xs text-primary focus:outline-none focus:border-accent-primary transition-colors"
+            >
+              {modeOptions.map((option) => (
+                <option
+                  key={option.value || "none"}
+                  value={option.value}
+                  disabled={option.disabled}
+                >
+                  {option.label}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1.5 text-[11px] text-muted">
+              A selection condition is checked before a workflow starts. Execution
+              branching chooses a path inside a running workflow.
+            </p>
+          </div>
+
+          {renderTextField(
+            "expression",
+            isSelection ? "Message condition" : "Condition",
+            "",
+            isSelection ? "source == 'GMAIL'" : "subject != ''",
+          )}
+
+          {isSelection && (
+            <p className="mb-3 text-[11px] text-muted">
+              Use only <code className="font-mono">source</code>,{" "}
+              <code className="font-mono">subject</code> or{" "}
+              <code className="font-mono">body</code>, with one operator: ==, !=, &gt;,
+              &lt;, &gt;= or &lt;=.
+            </p>
+          )}
+
+          {isSelection && !capabilities.selectionConditions && (
+            <p
+              role="status"
+              className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-[11px] text-warning"
+            >
+              Selection conditions are saved but not enforced. Enforcement is turned
+              off on this server.
+            </p>
+          )}
+
+          {isUnknown && (
+            <p
+              role="status"
+              className="rounded-lg border border-subtle bg-surface-hover p-3 text-[11px] text-muted"
+            >
+              This step uses a mode this dashboard does not understand. It is kept
+              unchanged unless you pick another option above.
+            </p>
+          )}
+
+          {isBranch && (
+            <div className="space-y-3">
+              <p className="text-[11px] text-muted">
+                The TRUE path runs when the condition is true; otherwise the FALSE
+                path runs. Both paths continue at the join step. Lay the TRUE path
+                steps before the FALSE path on the canvas, then the join.
+              </p>
+              {(
+                [
+                  ["true", "If TRUE, go to"],
+                  ["false", "If FALSE, go to"],
+                  ["join", "Both paths continue at"],
+                ] as const
+              ).map(([key, label]) => {
+                const routes = (config.routes ?? {}) as Record<string, string>;
+                return (
+                  <div key={key}>
+                    <label
+                      htmlFor={`branch-${key}`}
+                      className="block text-[11px] uppercase tracking-wider text-muted font-semibold mb-1.5"
+                    >
+                      {label}
+                    </label>
+                    <select
+                      id={`branch-${key}`}
+                      aria-label={label}
+                      value={routes[key] ?? ""}
+                      onChange={(event) =>
+                        updateFieldValue("routes", {
+                          ...routes,
+                          [key]: event.target.value,
+                        })
+                      }
+                      className="w-full min-h-11 bg-background border border-strong rounded-lg px-3 py-2 text-xs text-primary focus:outline-none focus:border-accent-primary transition-colors"
+                    >
+                      <option value="">Choose a step…</option>
+                      {nodes
+                        .filter((candidate) => candidate.id !== node.id)
+                        .map((candidate) => (
+                          <option key={candidate.id} value={candidate.id}>
+                            {String(
+                              (candidate.config as Record<string, unknown>)?.name ??
+                                candidate.id,
+                            )}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      );
     }
 
     if (node.type === "approval-human") {

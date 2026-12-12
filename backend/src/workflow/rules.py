@@ -15,10 +15,12 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
+from .branching import branch_regions, routes_of
 from .config import get_workflow_settings
 from .schemas import (
     FORBIDDEN_STEP_TYPES,
     NODE_BY_TYPE,
+    SELECTION_FIELDS,
     TERMINAL_TYPES,
     TRIGGER_TYPES,
     WorkflowStep,
@@ -30,6 +32,30 @@ def _violation(rule: str, message: str, step_id: str | None = None) -> dict[str,
     if step_id:
         payload["stepId"] = step_id
     return payload
+
+
+# Selection grammar: the same safe DSL, but stricter than the legacy reader.
+# The legacy parser reads `subject === 'x'` as `==` with the value `= 'x'`, which
+# is never true. The engine must keep that behaviour, but a selection condition
+# must not be stored that way, so the strict form requires a known operator, at
+# least one operand character, and a value that does not begin with `=`.
+_STRICT_SELECTION = re.compile(
+    r"^\s*([A-Za-z_][A-Za-z0-9_.]*)\s*(==|!=|>=|<=|>|<)\s*(\S.*?)\s*$"
+)
+
+
+def _selection_expression_issue(expression: str) -> str | None:
+    """The rule name for a bad selection expression, or None when it is usable."""
+    match = _STRICT_SELECTION.match(expression)
+    if not match:
+        return "selection-expression-invalid"
+    field, _operator, value = match.groups()
+    if value.startswith("="):
+        # `===` and `!==`: the legacy reader would keep `= '...'` as the value.
+        return "selection-expression-invalid"
+    if field not in SELECTION_FIELDS:
+        return "selection-field-unknown"
+    return None
 
 
 def validate_business_rules(
@@ -82,6 +108,7 @@ def validate_business_rules(
         return merged
 
     types = [step_type(step) for step in steps]
+    index_by_id = {step_id(step): index for index, step in enumerate(steps)}
 
     # --- D7: gates are engine steps, never template steps ------------------
     for index, kind in enumerate(types):
@@ -115,14 +142,22 @@ def validate_business_rules(
             )
 
     # --- the opening step --------------------------------------------------
+    # A workflow with no starter may open with a review, or with a selection
+    # condition that decides whether the message belongs here at all.
     if types and types[0] not in TRIGGER_TYPES and types[0] != "review":
-        issues.append(
-            _violation(
-                "review-first",
-                "The first step must be a starter or a review.",
-                step_id(steps[0]),
-            )
+        opening = config_of(steps[0])
+        opens_with_selection = (
+            types[0] == "logic_condition"
+            and str(opening.get("mode") or "").strip() == "selection"
         )
+        if not opens_with_selection:
+            issues.append(
+                _violation(
+                    "review-first",
+                    "The first step must be a starter, a review, or a selection condition.",
+                    step_id(steps[0]),
+                )
+            )
 
     # --- terminal connectors close the flow --------------------------------
     for index, kind in enumerate(types):
@@ -132,6 +167,132 @@ def validate_business_rules(
                     "terminal-last",
                     "Gmail and Telegram have to be the last step.",
                     step_id(steps[index]),
+                )
+            )
+
+    # --- selection conditions (P3.4-A) -------------------------------------
+    # `mode = "selection"` means "does this incoming message qualify for this
+    # template?". It is answered before a run exists, so it must sit at the
+    # start of the plan and must not carry execution routes. Everything else -
+    # no mode, or the legacy "if-else" the editor has always written - stays an
+    # informational step and is not validated here.
+    expected_selection_index = 1 if types and types[0] in TRIGGER_TYPES else 0
+    seen_selection = False
+    for index, (step, kind) in enumerate(zip(steps, types)):
+        if kind != "logic_condition":
+            continue
+        selection_config = config_of(step)
+        mode = str(selection_config.get("mode") or "").strip()
+
+        if mode == "branch":
+            # A branching IF/ELSE must name two real paths and a join. The order
+            # c < true < false < join is what makes the linear plan unambiguous,
+            # so it is refused rather than guessed.
+            branch = routes_of(step)
+            if branch is None:
+                issues.append(
+                    _violation(
+                        "branch-routes",
+                        "An IF/ELSE branch needs a TRUE step, a FALSE step and a "
+                        "join step. Choose all three.",
+                        step_id(step),
+                    )
+                )
+                continue
+            unknown = [
+                target
+                for target in (branch["true"], branch["false"], branch["join"])
+                if target not in index_by_id
+            ]
+            if unknown:
+                issues.append(
+                    _violation(
+                        "branch-target-missing",
+                        "A branch points at a step that is not in this workflow. "
+                        "Choose an existing step for each path.",
+                        step_id(step),
+                    )
+                )
+                continue
+            true_at = index_by_id[branch["true"]]
+            false_at = index_by_id[branch["false"]]
+            join_at = index_by_id[branch["join"]]
+            if not (index < true_at < false_at < join_at):
+                issues.append(
+                    _violation(
+                        "branch-order",
+                        "The TRUE path, the FALSE path and the join must come after "
+                        "the IF/ELSE in that order.",
+                        step_id(step),
+                    )
+                )
+            continue
+
+        if mode != "selection":
+            continue
+
+        if seen_selection:
+            issues.append(
+                _violation(
+                    "selection-condition-single",
+                    "A workflow can have only one selection condition. Remove this one.",
+                    step_id(step),
+                )
+            )
+            continue
+        seen_selection = True
+
+        if index != expected_selection_index:
+            issues.append(
+                _violation(
+                    "selection-condition-position",
+                    "A selection condition must be the first step, or the step "
+                    "right after the starter.",
+                    step_id(step),
+                )
+            )
+
+        if selection_config.get("routes"):
+            issues.append(
+                _violation(
+                    "selection-no-routes",
+                    "A selection condition decides whether this workflow runs. It "
+                    "cannot send the run down a path.",
+                    step_id(step),
+                )
+            )
+
+        expression = str(selection_config.get("expression") or "").strip()
+        if expression:
+            issue = _selection_expression_issue(expression)
+            if issue == "selection-expression-invalid":
+                issues.append(
+                    _violation(
+                        "selection-expression-invalid",
+                        "This selection condition cannot be read. Use source, subject "
+                        "or body with ==, !=, >, <, >= or <=, then one value.",
+                        step_id(step),
+                    )
+                )
+            elif issue == "selection-field-unknown":
+                issues.append(
+                    _violation(
+                        "selection-field-unknown",
+                        f"A selection condition can only read {', '.join(SELECTION_FIELDS)}.",
+                        step_id(step),
+                    )
+                )
+
+    # --- no nested or overlapping branches --------------------------------
+    regions = sorted(branch_regions(steps))
+    for outer, inner in zip(regions, regions[1:]):
+        if inner[0] < outer[3]:
+            issues.append(
+                _violation(
+                    "branch-nested",
+                    "One IF/ELSE cannot sit inside another one's path. Use one "
+                    "branch per decision.",
+                    step_id(steps[inner[0]]),
                 )
             )
 

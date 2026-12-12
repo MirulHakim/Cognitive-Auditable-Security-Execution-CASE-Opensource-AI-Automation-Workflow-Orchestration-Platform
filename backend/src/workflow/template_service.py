@@ -1,16 +1,15 @@
 """CASE — template lifecycle with audit patterns A.
 
-    create  (manual) -> APPROVED + inactive
+    create  (manual) -> PENDING + inactive -> approve -> APPROVED + active
     generate (AI)    -> PENDING + inactive -> approve -> APPROVED + active
                                          \\-> reject  -> REJECTED (inactive)
 
-Only AI-drafted templates need an operator review: a manual template is the
-author's own work, so it is approved on save and the operator just activates it.
+Every new template waits for a person. A human approval is the only path to an
+active template (P3.1.3).
 
-D6: an approved template is never edited. Editing a draft is allowed; a change
-to an approved workflow becomes a new version row (`based_on_version`).
-Manual templates are the exception: they are approved on save, so their author
-keeps editing them in place; only an approved AI draft is frozen by D6.
+D6: an approved template is never edited, whatever its origin (P3.1 F2).
+Editing a draft is allowed; a change to an approved workflow becomes a new
+version row (`based_on_version`) that goes back through review.
 """
 
 from __future__ import annotations
@@ -21,7 +20,18 @@ from uuid import UUID, uuid4
 
 from ..ai_intent.drafter import clarify_question, draft_template, repair_draft
 from ..ai_intent.llm import LlmClient, LlmUnavailable
-from ..ai_intent.matcher import MatchResult, match_template, match_templates
+from ..ai_intent.matcher import (
+    NO_MATCH,
+    TOKEN_METHOD,
+    MatchResult,
+    match_template,
+    match_templates,
+)
+from ..ai_intent.selection import (
+    NO_SELECTION_MATCH,
+    filter_candidates,
+    selection_order,
+)
 from ..audit.catalogue import AuditAction
 from ..audit.port import AuditLogger, NullAuditLogger
 from ..security.models import CurrentUser
@@ -45,7 +55,7 @@ logger = logging.getLogger(__name__)
 
 DRAFT_REVIEW_COMMENT = "Awaiting operator review."
 AI_DRAFT_REVIEW_COMMENT = "AI draft awaiting operator review."
-MANUAL_REVIEW_COMMENT = "Manual template — review not required."
+MANUAL_REVIEW_COMMENT = "Manual template awaiting operator approval."
 CANVAS_ONLY_CONFIG_KEYS = ("__outgoing", "__incoming")
 
 
@@ -74,13 +84,13 @@ def _hash_comment(comments: str | None) -> str | None:
 def initial_review(origin: str) -> tuple[str, str]:
     """Review state for a newly stored template.
 
-    An AI draft is unverified until an operator reads it; a manual template is
-    authored in the canvas by the operator themselves, so it is approved as
-    soon as it is saved.
+    Every new template — manual or AI-drafted — starts PENDING and inactive.
+    A person must read it and approve it before it can be activated or run. A
+    self-approval is allowed (D1) and is recorded as such in the audit trail.
     """
     if origin == "AI_DRAFTED":
         return "PENDING", AI_DRAFT_REVIEW_COMMENT
-    return "APPROVED", MANUAL_REVIEW_COMMENT
+    return "PENDING", MANUAL_REVIEW_COMMENT
 
 
 class TemplateService:
@@ -386,20 +396,65 @@ class TemplateService:
         match = await match_template(request_text, await self._candidates(), self._llm)
         return self._selected_payload(match) if match.matched else self._no_match_payload(match)
 
+    async def _match_for_selection(
+        self,
+        request_text: str,
+        selection_values: dict[str, str] | None,
+    ) -> MatchResult:
+        """The candidates the matcher sees, after the selection filter.
+
+        With the flag off this is exactly today's path: one query, the same
+        repository order, no evaluation. With it on, a template whose selection
+        condition is false (or cannot be answered) is removed before the matcher
+        runs, so the matcher can never choose it.
+        """
+        candidates = await self._candidates()
+        if not (self.settings.selection_conditions_enabled and candidates):
+            return await match_template(request_text, candidates, self._llm)
+
+        eligible, declined = filter_candidates(
+            selection_order(candidates), selection_values or {}
+        )
+        if eligible:
+            return await match_template(request_text, eligible, self._llm)
+
+        # Active templates exist, but none of them qualifies for this message.
+        # Counts only: never the message, the subject or the expression.
+        logger.info(
+            "template.select.no_selection_match candidates=%s declined=%s",
+            len(candidates),
+            declined,
+        )
+        return MatchResult(
+            status=NO_MATCH,
+            template_id=None,
+            template_version=None,
+            source_template_hash=None,
+            confidence="0.00",
+            candidates_checked=len(candidates),
+            reason_code=NO_SELECTION_MATCH,
+            method=TOKEN_METHOD,
+        )
+
     async def select(
         self,
         request_text: str,
         user: CurrentUser,
         *,
         execution_id: str | None = None,
+        selection_values: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Pick an active template and record the AI decision (§S3).
 
         The model chooses; a deterministic score answers when the model is down
         or picks an id that is not in the list. Only active templates are
         candidates (D2).
+
+        `selection_values` are the normalized message's source, subject and body
+        (see `ai_intent.selection.message_values`), built once per request. They
+        are read only when selection conditions are enabled.
         """
-        match = await match_template(request_text, await self._candidates(), self._llm)
+        match = await self._match_for_selection(request_text, selection_values)
         if not match.matched:
             details: dict[str, Any] = {
                 "candidates_checked": max(0, int(match.candidates_checked)),
@@ -459,7 +514,7 @@ class TemplateService:
             current = await self._templates.get(template_id, session=tx, for_update=True)
             if current is None:
                 raise not_found(f"Template {template_id} not found.")
-            if current["reviewStatus"] == "APPROVED" and current["origin"] != "MANUAL":
+            if current["reviewStatus"] == "APPROVED":
                 raise conflict(
                     "Approved templates cannot be edited directly. Create a new version instead.",
                     {"reviewStatus": current["reviewStatus"], "templateId": template_id},
@@ -515,27 +570,48 @@ class TemplateService:
     async def create_version(
         self, template_id: str, user: CurrentUser, *, name: str | None = None
     ) -> dict[str, Any]:
-        source = await self._templates.get(template_id)
-        if source is None:
-            raise not_found(f"Template {template_id} not found.")
-        if source["reviewStatus"] != "APPROVED":
-            raise conflict(
-                "Only an approved template can get a new version.",
-                {"reviewStatus": source["reviewStatus"]},
-            )
-        steps = source["steps"]
-        template_hash = compute_template_hash(steps)
-        review_status, review_comments = initial_review(source["origin"])
         async with self._db.transaction() as tx:
+            source = await self._templates.get(template_id, session=tx, for_update=True)
+            if source is None:
+                raise not_found(f"Template {template_id} not found.")
+            if source["reviewStatus"] != "APPROVED":
+                raise conflict(
+                    "Only an approved template can get a new version.",
+                    {"reviewStatus": source["reviewStatus"]},
+                )
+            # F4: serialize version numbers per name. The statement after the
+            # lock sees the versions the winner committed, so the numbers are
+            # unique even when two requests arrive together.
+            await self._templates.lock_versions(source["name"], session=tx)
+            next_version = await self._templates.next_version(source["name"], session=tx)
+            if int(source["version"]) < next_version - 1:
+                raise conflict(
+                    "A newer version of this template already exists. "
+                    "Reload the latest version to create another one.",
+                    {
+                        "templateId": template_id,
+                        "reviewStatus": source["reviewStatus"],
+                        "latestVersion": next_version - 1,
+                    },
+                )
+            steps = source["steps"]
+            version_name = (name or source["name"]).strip()
+            # A new version is a change to an approved workflow, so it must pass
+            # the same structural and business-rule checks as any other save.
+            self.assert_valid(version_name, self._stored_steps(source))
+            template_hash = compute_template_hash(steps)
+            # A change to an approved workflow is a change: a person reviews it
+            # before it can replace the version that is running.
+            review_status, review_comments = initial_review(source["origin"])
             template = await self._templates.create(
-                name=(name or source["name"]).strip(),
+                name=version_name,
                 steps=steps,
                 origin=source["origin"],
                 created_by=user.user_id,
                 review_status=review_status,
                 review_comments=review_comments,
                 template_hash=template_hash,
-                version=int(source["version"]) + 1,
+                version=next_version,
                 based_on_version=int(source["version"]),
                 session=tx,
             )
@@ -658,6 +734,17 @@ class TemplateService:
             current = await self._templates.get(template_id, session=tx, for_update=True)
             if current is None:
                 raise not_found(f"Template {template_id} not found.")
+            # F6: only a template that could have been active may be
+            # deactivated. A PENDING or REJECTED draft is already inactive and
+            # must go through review, not a lifecycle switch.
+            if current["reviewStatus"] != "APPROVED":
+                raise conflict(
+                    "Only an approved template can be deactivated.",
+                    {
+                        "reviewStatus": current["reviewStatus"],
+                        "templateId": template_id,
+                    },
+                )
             updated = await self._templates.set_active(template_id, False, session=tx)
             await self._log(
                 user=user,

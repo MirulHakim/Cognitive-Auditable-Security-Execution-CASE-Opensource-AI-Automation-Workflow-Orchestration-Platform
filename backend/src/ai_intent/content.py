@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from .llm import LlmClient, LlmUnavailable
+from .untrusted import UNTRUSTED_DATA_SYSTEM, wrap_document
 
 
 def fallback_body(*, title: str, case_input: dict[str, str], ai_output: str | None) -> str:
@@ -38,13 +39,18 @@ async def generate_body(
         "Use only the facts below; do not invent names, amounts or dates. "
         "Do not state that anything was approved or decided by a person; "
         "the workflow gates record those decisions.\n\n"
-        f"Case details:\n{case_input}\n\n"
-        + (f"Previous AI analysis:\n{ai_output}\n\n" if ai_output else "")
+        f"Case details:\n{wrap_document(str(case_input))}\n\n"
+        + (f"Previous AI analysis:\n{wrap_document(ai_output)}\n\n" if ai_output else "")
         + (f"Instruction: {instruction}\n\n" if instruction else "")
         + "Return plain text with short paragraphs."
     )
     try:
-        body = (await llm.generate_text(prompt, temperature=0.2) or "").strip()
+        body = (
+            await llm.generate_text(
+                prompt, system=UNTRUSTED_DATA_SYSTEM, temperature=0.2
+            )
+            or ""
+        ).strip()
         if not body:
             # A blank answer is not usable content; degrade like an outage so the
             # run still produces a readable document and audit records usedAi=false.

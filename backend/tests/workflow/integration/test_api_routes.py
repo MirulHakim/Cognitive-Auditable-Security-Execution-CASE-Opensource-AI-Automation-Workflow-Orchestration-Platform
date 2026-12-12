@@ -152,8 +152,8 @@ async def _active_template(client: httpx.AsyncClient, name: str = "Refund reques
     created = await client.post("/api/templates", json=_template_body(name))
     assert created.status_code == 201, created.text
     template_id = created.json()["template"]["templateId"]
-    activated = await client.post(f"/api/templates/{template_id}/activate")
-    assert activated.status_code == 200, activated.text
+    approved = await client.post(f"/api/templates/{template_id}/approve", json={})
+    assert approved.status_code == 200, approved.text
     return template_id
 
 
@@ -293,7 +293,7 @@ async def test_create_get_list_versions_activate_and_deactivate_a_template(
     assert created.status_code == 201
     assert created.headers["cache-control"] == "private, no-store"
     template = created.json()["template"]
-    assert template["reviewStatus"] == "APPROVED"
+    assert template["reviewStatus"] == "PENDING"
     assert template["isActive"] is False
     assert template["version"] == 1
     assert len(template["templateHash"]) == 64
@@ -318,9 +318,27 @@ async def test_create_get_list_versions_activate_and_deactivate_a_template(
     assert versions.status_code == 200
     assert [row["version"] for row in versions.json()["versions"]] == [1]
 
-    activated = await client.post(f"/api/templates/{template_id}/activate")
-    assert activated.status_code == 200
-    assert activated.json()["template"]["isActive"] is True
+    # A PENDING template can never be activated; only a person approves it.
+    refused = await client.post(f"/api/templates/{template_id}/activate")
+    assert refused.status_code == 409
+
+    approved = await client.post(f"/api/templates/{template_id}/approve", json={})
+    assert approved.status_code == 200
+    assert approved.json()["template"]["reviewStatus"] == "APPROVED"
+    assert approved.json()["template"]["isActive"] is True
+
+    # An approved template is frozen: no in-place rename or edit.
+    renamed = await client.put(
+        f"/api/templates/{template_id}", json={"name": "Renamed in place"}
+    )
+    assert renamed.status_code == 409
+    edited = await client.put(
+        f"/api/templates/{template_id}",
+        json={"steps": _template_body()["steps"]},
+    )
+    assert edited.status_code == 409
+    unchanged = await client.get(f"/api/templates/{template_id}")
+    assert unchanged.json()["template"]["name"] == "Refund request"
 
     deactivated = await client.delete(f"/api/templates/{template_id}")
     assert deactivated.status_code == 200

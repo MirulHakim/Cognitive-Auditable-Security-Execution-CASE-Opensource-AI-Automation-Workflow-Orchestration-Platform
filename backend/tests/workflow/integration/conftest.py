@@ -261,9 +261,11 @@ def _steps() -> list[WorkflowStep]:
 @pytest.fixture
 async def approved_template(stack: Stack, user: CurrentUser) -> dict[str, Any]:
     created = await stack.template_service.create("Refund request", _steps(), user)
-    # develop approves a manual template on save (migration 012), so it only
-    # needs activating before the matcher/start path may use it.
-    return await stack.template_service.activate(created["templateId"], user)
+    # Every new template starts PENDING and inactive, so it needs a human
+    # approval before the matcher/start path may use it.
+    return await stack.template_service.approve(
+        created["templateId"], user, "Approved for the test."
+    )
 
 
 @pytest.fixture

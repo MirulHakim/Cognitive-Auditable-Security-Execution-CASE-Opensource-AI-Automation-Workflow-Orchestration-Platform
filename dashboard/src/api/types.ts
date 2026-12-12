@@ -21,6 +21,23 @@ export type StepType =
   | "gmail"
   | "telegram";
 
+/**
+ * Optional flags from `GET /api/nodes`. An older server omits `capabilities`
+ * entirely, so every reader must default to `false` instead of assuming the
+ * key exists.
+ */
+export interface NodeCapabilities {
+  /** Selection conditions are enforced by the matching layer. */
+  selectionConditions: boolean;
+  /**
+   * The server has selection conditions switched on in configuration, but
+   * nothing enforces them yet. Never use this to hide the warning.
+   */
+  selectionConditionsConfigured: boolean;
+  /** Execution branching exists. Always false until it is built. */
+  branchConditions: boolean;
+}
+
 /** File kinds an intake step may require. */
 export type FileType = "pdf" | "jpg" | "jpeg" | "png";
 export type Origin = "MANUAL" | "AI_DRAFTED";

@@ -109,6 +109,17 @@ async def list_nodes(
                     "supportedRoles": list(context.settings.supported_roles),
                     "supportedChannels": list(context.settings.supported_channels),
                 },
+                # Optional flags. `selectionConditions` means the matching layer
+                # ENFORCES selection conditions. It reports the runtime setting,
+                # so the dashboard hides its warning exactly when enforcement is
+                # on. The configuration itself is reported separately.
+                "capabilities": {
+                    "selectionConditions": context.settings.selection_conditions_enabled,
+                    "selectionConditionsConfigured": context.settings.selection_conditions_enabled,
+                    # Execution branching is implemented in the engine, so the
+                    # editor may offer it.
+                    "branchConditions": True,
+                },
             }
         )
     )

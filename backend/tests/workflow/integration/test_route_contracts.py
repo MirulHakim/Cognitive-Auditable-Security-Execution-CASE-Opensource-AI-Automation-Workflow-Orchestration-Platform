@@ -141,7 +141,9 @@ async def _paused_intake(stack, user: CurrentUser) -> str:
     created = await stack.template_service.create(
         "Intake contract workflow", _intake_steps(), user
     )
-    await stack.template_service.activate(created["templateId"], user)
+    await stack.template_service.approve(
+        created["templateId"], user, "Approved for the test."
+    )
     started = await stack.instance_service.start(
         template_id=created["templateId"], case_input={"subject": "Leak"}, user=user
     )
@@ -194,7 +196,7 @@ async def test_template_match_is_a_dry_run_with_a_structured_answer(
 # ---------------------------------------------------------------------------
 
 
-async def test_create_version_returns_the_next_approved_version(
+async def test_create_version_returns_the_next_version_waiting_for_review(
     client: httpx.AsyncClient,
 ) -> None:
     created = await client.post(
@@ -214,6 +216,13 @@ async def test_create_version_returns_the_next_approved_version(
     )
     assert created.status_code == 201, created.text
     template_id = created.json()["template"]["templateId"]
+    assert created.json()["template"]["reviewStatus"] == "PENDING"
+
+    # Only an approved template can get a new version.
+    refused = await client.post(f"/api/templates/{template_id}/versions", json={})
+    assert refused.status_code == 409
+    approved_v1 = await client.post(f"/api/templates/{template_id}/approve", json={})
+    assert approved_v1.status_code == 200, approved_v1.text
 
     version = await client.post(f"/api/templates/{template_id}/versions", json={})
     assert version.status_code == 201, version.text
@@ -222,8 +231,18 @@ async def test_create_version_returns_the_next_approved_version(
     assert second["templateId"] != template_id
     assert second["version"] == 2
     assert second["name"] == "Versioned workflow"
-    assert second["reviewStatus"] == "APPROVED"
+    # P3.1 F2: a change to an approved workflow goes through review, so a new
+    # version is a draft and never inherits approval or active status.
+    assert second["reviewStatus"] == "PENDING"
     assert second["isActive"] is False
+
+    approved = await client.post(
+        f"/api/templates/{second['templateId']}/approve",
+        json={"comments": "Version two reviewed."},
+    )
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["template"]["reviewStatus"] == "APPROVED"
+    assert approved.json()["template"]["isActive"] is True
 
     listing = await client.get(f"/api/templates/{template_id}/versions")
     assert listing.status_code == 200

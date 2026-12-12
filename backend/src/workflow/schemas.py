@@ -87,6 +87,17 @@ STEP_RUN_STATUSES = ("COMPLETED", "APPROVED", "REJECTED", "SIMULATED", "FAILED")
 # refuse one explicitly (and keeps the rule visible if the vocabulary ever changes).
 FORBIDDEN_STEP_TYPES: tuple[str, ...] = ("approval",)
 GATE_STEP_TYPES = ("gate_1", "gate_2")
+# P3.4-A: an IF/ELSE node has two meanings and they are never interchangeable.
+# `selection` asks whether an incoming message qualifies for a template and is
+# evaluated by the matching layer, never by the engine. `branch` chooses an
+# execution path and belongs to the engine (see `branching.py`); it must name a
+# TRUE step, a FALSE step and a join. Any other value - including the legacy
+# "if-else" the editor has always written - stays informational, exactly as
+# before.
+CONDITION_MODES = ("selection", "branch")
+# The only fields a selection condition may read. There is no case data and no
+# extraction before a run starts.
+SELECTION_FIELDS = ("source", "subject", "body")
 AUDIT_OUTCOMES = ("SUCCESS", "FAILURE", "PENDING")
 ROLES = ("admin", "operator", "auditor")
 
@@ -441,7 +452,10 @@ NODE_CATALOGUE: list[NodeDefinition] = [
         type="logic_condition",
         category="logic",
         title="If / else",
-        description="Sends the run one way or the other.",
+        description=(
+            "Checks a condition: does an incoming message belong to this workflow, "
+            "or which path does the run take?"
+        ),
         defaults={"expression": "complainant != ''", "branches": ["True", "False"]},
         fields=[
             _f(
@@ -449,7 +463,10 @@ NODE_CATALOGUE: list[NodeDefinition] = [
                 "Condition",
                 default="complainant != ''",
                 placeholder="amount > 400",
-                help="For example: amount > 400",
+                help=(
+                    "For example: amount > 400. A selection condition may only "
+                    "use source, subject or body."
+                ),
             ),
             _f("branches", "Branch names", "chips", default=["True", "False"]),
         ],

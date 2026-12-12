@@ -31,6 +31,12 @@ class IngressSettings:
     # Socket timeout for one IMAP connect/login/fetch. A silent network drop
     # must fail the operator's cycle, not hold the worker thread.
     imap_timeout_seconds: int = 30
+    # Reliability (migration 015). Defaults keep an existing deployment that
+    # never set them behaving as before, with idempotency switched on.
+    lease_seconds: int = 60
+    claim_stale_seconds: int = 600
+    max_claim_attempts: int = 3
+    gmail_auth_required: bool = False
 
 
 @lru_cache(maxsize=1)
@@ -43,6 +49,10 @@ def get_ingress_settings() -> IngressSettings:
         imap_host=os.getenv("GMAIL_IMAP_HOST", "imap.gmail.com"),
         imap_port=_int("GMAIL_IMAP_PORT", 993, minimum=1, maximum=65_535),
         imap_timeout_seconds=_int("GMAIL_IMAP_TIMEOUT_SECONDS", 30, minimum=1, maximum=300),
+        lease_seconds=_int("INGRESS_LEASE_SECONDS", 60, minimum=10, maximum=3600),
+        claim_stale_seconds=_int("INGRESS_CLAIM_STALE_SECONDS", 600, minimum=30, maximum=86_400),
+        max_claim_attempts=_int("INGRESS_MAX_CLAIM_ATTEMPTS", 3, minimum=1, maximum=20),
+        gmail_auth_required=_bool("INGRESS_GMAIL_AUTH_REQUIRED", False),
     )
 
 

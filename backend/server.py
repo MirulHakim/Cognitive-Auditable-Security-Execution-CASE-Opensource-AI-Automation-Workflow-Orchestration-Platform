@@ -143,6 +143,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         start_workflow=lambda **kwargs: workflow.instance_service.start(
                             **kwargs
                         ),
+                        # A replayed message adopts the run it already
+                        # started instead of creating a second one.
+                        existing_workflow=lambda instance_id: (
+                            workflow.instance_service.detail(instance_id)
+                        ),
                         # A free-form inbound request (no trigger template for
                         # its channel) is classified by the same AI Intent flow
                         # the web app uses, through the shared services.
