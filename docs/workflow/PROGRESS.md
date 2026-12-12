@@ -149,10 +149,9 @@ when no integration credential is configured.
 (extraction/compile). `steps.py:22-25` imports all three and both `DocumentError`
 classes.
 
-**Placeholder API:** `src/secure_api/` is still registered
-(`server.py:275`, `/api/v1/resources`) although its `DatabaseConnection.connect()` is a
-no-op and `init_database`/`shutdown_database` are never called; `tests/secure_api/`
-contains only fixture tests. See `CLEANUP_INVENTORY.md`.
+**Placeholder API (removed, December 2026):** `src/secure_api/` and its
+`/api/v1/resources` router were removed from `server.py`, together with the unused
+`tests/secure_api/` fixtures (AUDIT_GAPS gap 2). See `CLEANUP_INVENTORY.md`.
 
 Legend for the table in §4a/§3: **implemented** = code exists and is reachable,
 **tested** = a test exercises it, **verified** = a run in this repository proved it.
@@ -405,7 +404,8 @@ reports no whitespace errors and `git diff --cached` is empty. Nothing is staged
    `start_request` into `build_ingress_runtime`; the dispatcher uses it when a channel has no
    trigger template, so `AI_TEMPLATE_SELECTED`/`AI_TEMPLATE_NO_MATCH` are reachable for
    free-form inbound requests. Trigger-first routing is preserved. See §0 and §2a.
-2. **`src/secure_api/` is a registered placeholder (P0).** `resources_router` is mounted at
+2. ~~**`src/secure_api/` is a registered placeholder (P0).**~~ **Done (December 2026):** the
+   router and the package were removed. Original finding: `resources_router` was mounted at
    `/api/v1/resources` (not `/api/resources`) with a stub DB layer (`no-op connect`, its own
    `init_database` never called) and only fixture tests. *Fix:* remove `resources_router` from
    `backend/server.py` and the package, or port it to the shared `Database` with tests. See
@@ -454,8 +454,8 @@ reports no whitespace errors and `git diff --cached` is empty. Nothing is staged
   with a `.gitignore` change in its own commit.
 - ~~**P0** Wire ingress classification to `start_request`~~ — done; trigger-first routing is
   preserved and free-form channels are classified.
-- **P1** Remove the `/api/v1/resources` placeholder or port `src/secure_api/` to the shared
-  `Database` (owner approval required; see `CLEANUP_INVENTORY.md`).
+- ~~**P1** Remove the `/api/v1/resources` placeholder or port `src/secure_api/` to the shared
+  `Database`~~ — done; removed (AUDIT_GAPS gap 2).
 - **P1** Decide and implement the dashboard sign-in path (gateway or a real legacy endpoint);
   then add the delivery-ledger panel.
 - **P1** Resolve the dead dashboard catalogue closure; use `GET /api/nodes` as the editor's

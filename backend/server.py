@@ -48,7 +48,6 @@ from src.audit.routes import (
     router as audit_router,
 )
 from src.audit.service import AuditService
-from src.secure_api import router as resources_router
 from src.security import attach_security, setup_router
 from src.security.config import get_settings
 from src.security.deps import SecurityError
@@ -272,7 +271,6 @@ app.include_router(setup_router)
 app.include_router(workflow_router)
 app.include_router(document_router)
 app.include_router(ai_router)
-app.include_router(resources_router)
 
 
 @app.get("/health")
