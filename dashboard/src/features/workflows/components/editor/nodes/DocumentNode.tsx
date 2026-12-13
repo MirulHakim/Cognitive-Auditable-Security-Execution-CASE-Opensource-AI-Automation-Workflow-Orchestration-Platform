@@ -53,8 +53,6 @@ export const DocumentNode: React.FC<DocumentNodeProps> = ({
   onUpdateSize,
   onUpdatePosition,
   onConnectTarget,
-  onStartConnection,
-  toCanvasCoords,
   onOpenSettings,
   onBiDiPortMouseDown,
   onDragStart,
@@ -169,17 +167,6 @@ export const DocumentNode: React.FC<DocumentNodeProps> = ({
     onBiDiPortMouseDown?.(e, node.id, "tool", "var(--info)");
   };
 
-  // Sequential output port: a normal left-to-right wire to the next step. It is
-  // separate from the top tool port, so AI tool pairing keeps its own meaning.
-  const handleOutputPortDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    e.stopPropagation();
-    const rect = e.currentTarget.getBoundingClientRect();
-    const world = toCanvasCoords
-      ? toCanvasCoords(rect.left + rect.width / 2, rect.top + rect.height / 2)
-      : { x: node.position.x + 240, y: node.position.y + 60 };
-    onStartConnection(node.id, "output", world, "var(--success)");
-  };
-
   return (
     <div
       ref={nodeRef}
@@ -227,25 +214,17 @@ export const DocumentNode: React.FC<DocumentNodeProps> = ({
         </div>
       </div>
 
-      {/* Sequential output: optional wire to the next step */}
-      <div
-        data-port-id={`${node.id}-output`}
-        onMouseDown={handleOutputPortDown}
-        onMouseUp={(e) => {
-          e.stopPropagation();
-        }}
-        title="Output port — connect an optional next step"
-        className="connection-handle absolute -right-2 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full bg-success border-2 border-background hover:scale-125 transition-transform cursor-crosshair z-30 shadow-md shadow-success/50"
-      />
-
-      {/* Tool port: single bi-directional port at the top-center */}
+      {/* Tool port: the only port. The Document Generator is a tool of an AI
+          step: it hangs under the AI step's right (after) port, and the run
+          carries on from the AI step. No side port, by design. */}
       <div
         data-port-id={`${node.id}-tool`}
         onMouseDown={handleToolPortDown}
         onMouseUp={(e) => {
           e.stopPropagation();
           onConnectTarget?.(node.id, "tool");
-        }}          title="Tool port — pairs with an AI agent's generation (right) or data (left) port; drag out to detach the newest wire (LIFO)"
+        }}
+        title="Connect to the right port under an AI step (LLM Reasoner)"
         className="connection-handle absolute -top-2 left-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-surface-sunken border-2 border-info hover:scale-125 transition-transform cursor-pointer z-30 shadow-md shadow-info/50"
       />
     </div>
