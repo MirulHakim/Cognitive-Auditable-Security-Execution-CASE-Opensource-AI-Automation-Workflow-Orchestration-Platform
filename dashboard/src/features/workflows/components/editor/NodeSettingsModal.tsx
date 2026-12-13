@@ -136,9 +136,6 @@ const MAX_ATTACHMENTS = 5;
 const SAMPLE_FILE_TYPES = new Set(["pdf", "docx", "xlsx", "jpg", "jpeg", "png"]);
 const SAMPLE_MAX_BYTES = 10 * 1024 * 1024;
 
-// Every format the runtime reader can read. A File Intake step offers only
-// these; the server refuses anything else before the run resumes.
-const INTAKE_FILE_TYPES = ["pdf", "docx", "xlsx", "jpg", "jpeg", "png"] as const;
 
 const formatBytes = (bytes: number): string =>
   bytes >= 1024 * 1024
@@ -1046,11 +1043,6 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
 
     if (node.type === "intake") {
       const sample = config.sample;
-      const acceptedFileTypes = Array.isArray(config.acceptedFileTypes)
-        ? config.acceptedFileTypes.filter(
-            (item): item is string => typeof item === "string",
-          )
-        : [];
       const intakeInstruction =
         typeof config.instruction === "string" ? config.instruction : "";
       return (
@@ -1068,42 +1060,14 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
 
             <div className="mt-3">
               <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-muted">
-                Accepted file formats
+                Accepted files
               </span>
-              <div className="flex flex-wrap gap-x-4 gap-y-2">
-                {INTAKE_FILE_TYPES.map((type) => {
-                  const selected = acceptedFileTypes.includes(type);
-                  return (
-                    <label
-                      key={type}
-                      className="flex items-center gap-1.5 text-[11px] text-secondary"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={selected}
-                        onChange={() => {
-                          const next = selected
-                            ? acceptedFileTypes.filter((item) => item !== type)
-                            : [...acceptedFileTypes, type];
-                          updateFieldValue("acceptedFileTypes", next);
-                        }}
-                        className="h-3.5 w-3.5 accent-accent-primary"
-                      />
-                      {type.toUpperCase()}
-                    </label>
-                  );
-                })}
-              </div>
-              {acceptedFileTypes.length === 0 ? (
-                <p role="alert" className="mt-1.5 text-[10px] text-danger">
-                  Choose at least one allowed file type.
-                </p>
-              ) : (
-                <p className="mt-1.5 text-[10px] text-faint">
-                  PDFs use their text layer. JPG/PNG use OCR (English and
-                  Malay). Word and Excel are read directly.
-                </p>
-              )}
+              {/* No choice to make: every format the reader can read is
+                  accepted (saved as INTAKE_FILE_TYPES in WorkflowEditor). */}
+              <p className="text-[11px] text-secondary">
+                Any PDF, Word, Excel or image (JPG, PNG).
+                <HelpIcon text="PDFs use their text layer. Images are read with OCR in English and Malay. Word and Excel are read directly." />
+              </p>
             </div>
 
             <div className="mt-3">
