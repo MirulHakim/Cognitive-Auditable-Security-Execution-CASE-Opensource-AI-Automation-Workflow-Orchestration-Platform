@@ -816,3 +816,77 @@ WeasyPrint remain unexercised. See §6 for the ordered blockers.
 - [x] `SAMANTHA PROMPT.txt` is tracked in the branch (committed by `f4bd2632`, absent from `develop`) and kept as the specification.
 - [ ] No dependency trees are tracked (`venv/`, `.venv/` ≈ 4,537 files), and the legacy/log trees are ignored.
 - [x] This document matches the tested code and the current state; §0 is the authoritative current-status section.
+
+---
+
+## 12. C4.4 — independent evaluation, calibration and live validation (2026-12-13)
+
+**Status:** implemented and measured. Nothing staged or committed.
+
+C4.4 adds evidence; it does not change the matcher. `MATCH_THRESHOLD` stays 0.15,
+`MODEL_CONFIDENCE_THRESHOLD` stays 0.20, the purpose weight stays 4, the guard stays 0.10,
+the ambiguity margin stays 0.03, and the two-token minimum stays 2.
+
+### Files
+
+| File | Purpose |
+|---|---|
+| `backend/tests/ai_intent/c44_dataset.py` | 186 cases: dev, validation, holdout (62 each) |
+| `backend/tests/ai_intent/c44_evaluation.py` | metrics, confusion matrix, calibration, threshold sweep |
+| `backend/tests/ai_intent/c44_live_evaluation.py` | opt-in live Ollama runner |
+| `backend/tests/ai_intent/test_c44_evaluation.py` | 14 dataset and harness invariants |
+| `backend/tests/ai_intent/test_c44_safety.py` | 16 failure-mode and safety tests |
+| `docs/workflow/C4_4_*.md` | baseline, evaluation, calibration, live run, readiness |
+
+### Results (author-labelled frozen dataset)
+
+| Path | Split | Accuracy | Precision | Recall | F1 | FP rate |
+|---|---|---:|---:|---:|---:|---:|
+| Deterministic (production scorer) | holdout | 0.645 | 0.852 | 0.548 | 0.667 | 0.050 |
+| Live `qwen3.5:9b` | holdout | 0.823 | 0.946 | 0.833 | 0.886 | 0.100 |
+| Live `qwen3.5:9b` | validation | 0.806 | 1.000 | 0.810 | 0.895 | 0.000 |
+
+C4.3's second-set F1 of 0.909 did not generalise: fresh deterministic wording gives 0.667.
+The live model does better, but its confidence is a constant `0.95`, so it cannot be
+calibrated and the 0.20 floor never binds.
+
+### Verification
+
+- C4-focused tests: **122 passed**.
+- Non-integration backend suite: **1548 passed, 266 deselected**.
+- Integration subset (request matching, rejection, route contracts): **31 passed** on real PostgreSQL.
+- Live Ollama: **124 calls**, 0 model errors, mean 2.3 s, p95 3.06 s.
+- `git diff --check` clean; no change to `backend/src/audit/`, `docs/audit/`, migrations,
+dependencies or the dashboard.
+
+### Not done (see the C4.4 documents)
+
+1. Labels are author-written; the owner review is still needed.
+2. A plain NO_MATCH creates no run, so the Incoming Requests list still shows only
+   `NO_MATCH`. The reason is in the API response and the audit event, not the list item.
+   Showing it there needs an ingress record change (migration), so it is deferred.
+3. No live concurrency, no production traffic, no post-fix calibration.
+
+### Develop sync and follow-up fixes (2026-12-13)
+
+- **Sync:** fetched `origin/develop` and fast-forwarded from `75c6ccd8` to
+  **`cfc76d0a`** (12 commits, PRs #78–#84: builder Condition, intake under AI,
+  no review-first rule, no Notification/AI-agent palette nodes, centred empty state).
+  No conflict; local work was preserved.
+- **Verified defect 1 — model ambiguity:** `match_template` had no post-model tie check,
+  so it could pick one of two identical templates. Fixed in `matcher.py`: a chosen
+  template whose name, purpose and steps are identical to another candidate now returns
+  `NO_MATCH` with `AMBIGUOUS_MATCH`. Near-ties between different workflows are still
+  left to the model. Contract unchanged.
+- **Verified defect 2 — reason visibility:** `ai_decision` dropped the matcher's reason.
+  `request_flow.ai_decision_of` now stores `reasonCode`, `AiDecision` types it, and the
+  Gate 1 draft card shows plain words for it. Matched runs store `null`.
+- **Tests added:** 2 ambiguity-guard tests, 4 `ai_decision_of` tests, 1 dashboard card
+  test. Existing exact-dict tests updated for the new key.
+- **Post-fix evidence:** non-integration **1554 passed**, workflow integration
+  **282 passed**, AI-intent + document-generator **398 passed**, dashboard build exit 0,
+  dashboard runs+workflows **19 files passed**. Live validation rerun after the narrowed
+  guard: 62/62 model answers, accuracy 0.806, F1 0.895 — identical to the pre-fix run.
+  The C4.4 holdout was **not** rerun and no post-fix generalisation is claimed.
+- **Doc drift:** §0 still reports the historical 1158-test run; the current measured
+  count is 1554 non-integration.
