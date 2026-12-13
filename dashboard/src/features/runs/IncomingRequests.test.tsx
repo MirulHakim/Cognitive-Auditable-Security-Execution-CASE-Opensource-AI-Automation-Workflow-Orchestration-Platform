@@ -1,8 +1,9 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IngressRequest } from "../../api/types";
 import { IncomingRequests } from "./IncomingRequests";
+import { needsAttention, useIncomingRequests } from "./useIncomingRequests";
 
 const api = vi.hoisted(() => ({ listIngressRequests: vi.fn() }));
 
@@ -33,6 +34,10 @@ function request(overrides: Partial<IngressRequest>): IngressRequest {
   };
 }
 
+function renderList(items: IngressRequest[], onOpen = vi.fn(), error: string | null = null) {
+  return render(<IncomingRequests items={items} error={error} onOpenInstance={onOpen} />);
+}
+
 beforeEach(() => {
   api.listIngressRequests.mockReset();
 });
@@ -42,68 +47,66 @@ afterEach(() => {
 });
 
 describe("IncomingRequests", () => {
-  it("shows a request that is still being drafted, before any run exists", async () => {
-    api.listIngressRequests.mockResolvedValue([
-      request({ status: "CLAIMED", stage: "DRAFTING", intentLabel: "leave_request" }),
-    ]);
+  it("shows a request that is still being drafted, before any run exists", () => {
+    renderList([request({ status: "CLAIMED", stage: "DRAFTING", intentLabel: "leave_request" })]);
 
-    render(<IncomingRequests onOpenInstance={vi.fn()} />);
-
-    expect(
-      await screen.findByText(/No template matched. The AI is drafting a new one/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/No template matched. The AI is drafting a new one/)).toBeInTheDocument();
     expect(screen.getByText(/Telegram · leave request/)).toBeInTheDocument();
   });
 
-  it("says when a request is taking longer than expected", async () => {
-    api.listIngressRequests.mockResolvedValue([
+  it("says when a request is taking longer than expected", () => {
+    renderList([
       request({ status: "CLAIMED", stage: "DRAFTING", stalled: true, retryAt: new Date().toISOString() }),
     ]);
 
-    render(<IncomingRequests onOpenInstance={vi.fn()} />);
-
-    expect(await screen.findByText(/Taking longer than expected/)).toBeInTheDocument();
+    expect(screen.getByText(/Taking longer than expected/)).toBeInTheDocument();
   });
 
   it("opens the run a request started", async () => {
     const onOpen = vi.fn();
     const user = userEvent.setup();
-    api.listIngressRequests.mockResolvedValue([
-      request({ executionIds: ["run-1"] }),
-    ]);
+    renderList([request({ executionIds: ["run-1"] })], onOpen);
 
-    render(<IncomingRequests onOpenInstance={onOpen} />);
-    await screen.findByText(/Run started, waiting at Gate 1/);
+    expect(screen.getByText(/Run started\./)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Open/ }));
 
     expect(onOpen).toHaveBeenCalledWith("run-1");
   });
 
-  it("does not stay silent when nothing could be started", async () => {
-    api.listIngressRequests.mockResolvedValue([
+  it("does not stay silent when nothing could be started", () => {
+    renderList([
       request({ id: "c-1", outcome: "NO_MATCH" }),
       request({ id: "c-2", outcome: "BLOCKED_NOT_WHITELISTED" }),
       request({ id: "c-3", status: "DEAD_LETTER", attempts: 3, error: "HANDLER_FAILED" }),
     ]);
 
-    render(<IncomingRequests onOpenInstance={vi.fn()} />);
-
-    expect(
-      await screen.findByText(/No template matched and the AI could not draft one/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/No template matched and the AI could not draft one/)).toBeInTheDocument();
     expect(screen.getByText(/Not processed: the sender is not on the whitelist/)).toBeInTheDocument();
     expect(screen.getByText(/Gave up after 3 attempts \(HANDLER_FAILED\)/)).toBeInTheDocument();
   });
 
-  it("shows nothing when there are no inbound requests", async () => {
-    api.listIngressRequests.mockResolvedValue([]);
+  it("says so when there are no inbound requests", () => {
+    renderList([]);
 
-    render(<IncomingRequests onOpenInstance={vi.fn()} />);
+    expect(screen.getByText(/No Telegram or Gmail requests in the last 24 hours/)).toBeInTheDocument();
+  });
+});
 
-    await act(async () => {});
-    expect(screen.queryByTestId("incoming-requests")).not.toBeInTheDocument();
+describe("needsAttention", () => {
+  it("counts requests being processed or ended without a run", () => {
+    expect(needsAttention(request({ status: "CLAIMED", stage: "CLASSIFYING" }))).toBe(true);
+    expect(needsAttention(request({ outcome: "NO_MATCH" }))).toBe(true);
+    expect(needsAttention(request({ status: "FAILED" }))).toBe(true);
+    expect(needsAttention(request({ status: "DEAD_LETTER" }))).toBe(true);
   });
 
+  it("does not count a request that started a run, or a blocked sender", () => {
+    expect(needsAttention(request({ executionIds: ["run-1"] }))).toBe(false);
+    expect(needsAttention(request({ outcome: "BLOCKED_NOT_WHITELISTED" }))).toBe(false);
+  });
+});
+
+describe("useIncomingRequests", () => {
   it("refreshes the runs list once a processing request finishes", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const onSettled = vi.fn();
@@ -111,15 +114,15 @@ describe("IncomingRequests", () => {
       .mockResolvedValueOnce([request({ status: "CLAIMED", stage: "CLASSIFYING" })])
       .mockResolvedValue([request({ executionIds: ["run-1"] })]);
 
-    render(<IncomingRequests onOpenInstance={vi.fn()} onSettled={onSettled} />);
-    await screen.findByText(/The AI is reading the request/);
+    const { result } = renderHook(() => useIncomingRequests(onSettled));
+    await waitFor(() => expect(result.current.items[0]?.status).toBe("CLAIMED"));
     expect(onSettled).not.toHaveBeenCalled();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });
 
-    expect(await screen.findByText(/Run started, waiting at Gate 1/)).toBeInTheDocument();
+    await waitFor(() => expect(result.current.items[0]?.executionIds).toEqual(["run-1"]));
     expect(onSettled).toHaveBeenCalledTimes(1);
   });
 });
