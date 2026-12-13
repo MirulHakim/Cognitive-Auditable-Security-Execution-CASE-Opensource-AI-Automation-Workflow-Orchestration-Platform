@@ -210,6 +210,8 @@ After `EXECUTION_CLOSED`, call `await audit.seal_provenance(workspace_id, execut
 | Document template uploaded (success or failure) | `DOCUMENT_TEMPLATE_UPLOADED` | `scope`, `size_bytes` (success adds `template_id`, `format`, `placeholder_count`; failure adds `error_code`) | C |
 | Document template deleted | `DOCUMENT_TEMPLATE_DELETED` | `template_id`, `scope`, `format` | C |
 | Template or generated document downloaded | `DOCUMENT_DOWNLOADED` | `scope`, `format`, `size_bytes` (plus `template_id` or `document_id`) | C |
+| Generated document deleted | `DOCUMENT_DELETED` | `document_id`, `template_id` (null if none), `scope`, `format`, `size_bytes` | C |
+| Generated document previewed | `DOCUMENT_PREVIEWED` | `document_id`, `template_id` (null if none), `scope`, `format`, `size_bytes` (never the preview text) | C |
 | Test generation failed | `DOCUMENT_GENERATION_FAILED` | `template_id`, `error_code` | C |
 
 Document payloads carry metadata only: never file bytes, file names or extracted values.

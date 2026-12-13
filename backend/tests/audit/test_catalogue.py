@@ -50,6 +50,8 @@ PLAN_ACTIONS = {
     "INGRESS_POLL_FAILED": "SYSTEM_ACTION",
     # Workspace setup and settings edits (AUDIT_GAPS gap 3)
     "WORKSPACE_SETTINGS_UPDATED": "SECURITY_EVENT",
+    # Generated document delete and preview (AUDIT_HANDOVER_DOCUMENT_ACTIONS)
+    "DOCUMENT_DELETED": "USER_ACTION", "DOCUMENT_PREVIEWED": "USER_ACTION",
 }
 
 PLAN_REQUIRED_KEYS = {
@@ -94,13 +96,15 @@ PLAN_REQUIRED_KEYS = {
     "DOCUMENT_GENERATION_FAILED": {"template_id", "error_code"},
     "INGRESS_POLL_FAILED": {"channel", "error_code"},
     "WORKSPACE_SETTINGS_UPDATED": {"section", "changed_fields"},
+    "DOCUMENT_DELETED": {"document_id", "template_id", "scope", "format", "size_bytes"},
+    "DOCUMENT_PREVIEWED": {"document_id", "template_id", "scope", "format", "size_bytes"},
 }
 
 
 class TestActions:
     def test_actions_match_the_plan(self):
         assert {a.value for a in AuditAction} == set(PLAN_ACTIONS)
-        assert len(AuditAction) == 65
+        assert len(AuditAction) == 67
 
     def test_every_action_has_the_planned_event_type(self):
         assert set(EVENT_TYPES) == set(AuditAction)
