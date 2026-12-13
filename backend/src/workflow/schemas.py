@@ -786,6 +786,21 @@ class RespondRequest(BaseModel):
     comments: str | None = Field(default=None, max_length=2000)
 
 
+class UpdateWorkingCopyRequest(BaseModel):
+    """New steps for one run's working copy, sent while it waits at Gate 1."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    steps: list[WorkflowStep]
+
+    @field_validator("steps")
+    @classmethod
+    def _non_empty(cls, value: list[WorkflowStep]) -> list[WorkflowStep]:
+        if len(value) == 0:
+            raise ValueError("Provide at least one step.")
+        return value
+
+
 class InviteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

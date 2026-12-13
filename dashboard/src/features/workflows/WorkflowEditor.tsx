@@ -39,10 +39,12 @@ import {
   createTemplateVersion,
   errorMessage,
   getTemplate,
+  updateInstanceSteps,
   updateTemplate,
 } from "../../api/client";
 import type {
   FileType,
+  InstanceDetail,
   NodeCapabilities,
   StepType,
   Template,
@@ -70,6 +72,21 @@ interface WorkflowEditorProps {
   onTemplateIdChange?: (templateId: string) => void;
   /** Kept for App compatibility; the graph editor opens runs from the list. */
   onOpenRun?: (instanceId: string) => void;
+  /**
+   * Edit one run's steps at Gate 1 instead of a template (working-copy mode).
+   * Save sends the steps to that run only; the template is never written.
+   */
+  workingCopy?: WorkingCopy;
+  /** Working-copy mode: the run after its edited steps were saved. */
+  onWorkingCopySaved?: (detail: InstanceDetail) => void;
+}
+
+export interface WorkingCopy {
+  instanceId: string;
+  name: string;
+  steps: WorkflowStep[];
+  /** Edits already saved for this run; 0 = the template as instantiated. */
+  revision: number;
 }
 
 /* -----------------------------------------------------------------------
@@ -342,7 +359,7 @@ function orderedNodes(
   return ordered;
 }
 
-function graphFromTemplate(template: Template): {
+function graphFromTemplate(template: Pick<Template, "steps">): {
   nodes: CanvasNodeData[];
   edges: CanvasEdge[];
 } {
@@ -409,9 +426,65 @@ function graphFromTemplate(template: Template): {
     }
   });
 
-  // Never fabricate wires. Older templates may predate wire metadata; they
-  // load as disconnected nodes in their stored order instead of a fake chain.
+  // A template with no wire metadata at all (an AI draft, or one saved before
+  // wires were stored) still has a real execution order: the stored list. Draw
+  // that order, and only when reading the drawn wires back gives exactly the
+  // same order, so drawing them can never change what runs. Anything else
+  // (branches, a layout the wires cannot express) loads unwired, as before.
+  const hasWireMetadata = template.steps.some((step) =>
+    Array.isArray(((step.config ?? {}) as Record<string, unknown>).__outgoing),
+  );
+  if (edges.length === 0 && !hasWireMetadata && nodes.length > 1) {
+    const chain = sequenceWires(nodes);
+    const drawnOrder = branchOrderedNodes(nodes, chain).map((node) => node.id);
+    const storedOrder = nodes.map((node) => node.id);
+    if (
+      chain.length > 0 &&
+      !nodes.some((node) => node.type === "logic-condition") &&
+      drawnOrder.join("\u0000") === storedOrder.join("\u0000")
+    ) {
+      return { nodes, edges: chain };
+    }
+  }
   return { nodes, edges };
+}
+
+/**
+ * Wires for a stored step list, in list order: each flow step's output to the
+ * next flow step's input, and a document/API tool to the AI step before it
+ * (agent `gen` -> tool `tool`), the way the canvas itself wires them.
+ */
+function sequenceWires(nodes: CanvasNodeData[]): CanvasEdge[] {
+  const wires: CanvasEdge[] = [];
+  let previous: CanvasNodeData | null = null;
+  let lastAgent: CanvasNodeData | null = null;
+  const add = (
+    from: CanvasNodeData,
+    fromPort: string,
+    to: CanvasNodeData,
+    toPort: string,
+    color: string,
+  ) =>
+    wires.push({
+      id: `edge-seq-${wires.length}`,
+      fromNodeId: from.id,
+      fromPort,
+      toNodeId: to.id,
+      toPort,
+      color,
+      timestamp: wires.length + 1,
+    });
+
+  for (const node of nodes) {
+    if (AI_TOOL_NODE_TYPES.has(node.type)) {
+      if (lastAgent) add(lastAgent, "gen", node, "tool", "var(--info)");
+      continue;
+    }
+    if (previous) add(previous, "output", node, "input", "var(--accent-primary)");
+    previous = node;
+    if (node.type.startsWith("agent-")) lastAgent = node;
+  }
+  return wires;
 }
 
 /**
@@ -555,7 +628,10 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   workflowId,
   onBack,
   onTemplateIdChange,
+  workingCopy,
+  onWorkingCopySaved,
 }) => {
+  const editingRun = Boolean(workingCopy);
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const trashRef = useRef<HTMLDivElement>(null);
@@ -566,8 +642,13 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   );
 
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
-  const [nodes, setNodes] = useState<CanvasNodeData[]>([]);
-  const [edges, setEdges] = useState<CanvasEdge[]>([]);
+  // Working-copy mode starts from the run's own steps; template mode loads
+  // them from the template API below.
+  const [initialGraph] = useState(() =>
+    workingCopy ? graphFromTemplate(workingCopy) : { nodes: [], edges: [] },
+  );
+  const [nodes, setNodes] = useState<CanvasNodeData[]>(initialGraph.nodes);
+  const [edges, setEdges] = useState<CanvasEdge[]>(initialGraph.edges);
   const [settingsNodeId, setSettingsNodeId] = useState<string | null>(null);
   const [capabilities, setCapabilities] =
     useState<NodeCapabilities>(NO_NODE_CAPABILITIES);
@@ -582,12 +663,12 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     };
   }, []);
 
-  const isNew = !workflowId || workflowId === "new";
+  const isNew = !editingRun && (!workflowId || workflowId === "new");
   const [templateId, setTemplateId] = useState<string | null>(
-    isNew ? null : workflowId,
+    isNew || editingRun ? null : (workflowId ?? null),
   );
   const [template, setTemplate] = useState<Template | null>(null);
-  const [loading, setLoading] = useState(!isNew);
+  const [loading, setLoading] = useState(!isNew && !editingRun);
   const [busy, setBusy] = useState(false);
   const [issues, setIssues] = useState<string[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
@@ -596,7 +677,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   // Editable workflow title (top-left of the subheader). Click the title to
   // rename inline — Enter/blur commits, Escape reverts.
   const [workflowName, setWorkflowName] = useState<string>(
-    isNew ? "Untitled workflow" : "Loading…",
+    workingCopy ? workingCopy.name : isNew ? "Untitled workflow" : "Loading…",
   );
   const [isRenaming, setIsRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState<string>(workflowName);
@@ -644,6 +725,34 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     setDirty(true);
     setNotice(null);
   };
+
+  /**
+   * Working-copy mode: send the edited steps to this run only. The run's
+   * template is never written; the server records the edit as a new revision
+   * and Gate 1 then approves exactly these steps.
+   */
+  const saveWorkingCopy = useCallback(async (): Promise<void> => {
+    if (!workingCopy) return;
+    if (nodes.length === 0) {
+      setIssues(["Keep at least one step in this run."]);
+      return;
+    }
+    setBusy(true);
+    setIssues([]);
+    setNotice(null);
+    try {
+      const detail = await updateInstanceSteps(
+        workingCopy.instanceId,
+        stepsFromGraph(nodes, edges),
+      );
+      setDirty(false);
+      onWorkingCopySaved?.(detail);
+    } catch (caught) {
+      setIssues(issuesFrom(caught));
+    } finally {
+      setBusy(false);
+    }
+  }, [workingCopy, nodes, edges, onWorkingCopySaved]);
 
   const save = useCallback(async (): Promise<Template | null> => {
     const name = workflowName.trim();
@@ -735,9 +844,11 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   const isApproved = status === "APPROVED";
   const saveLabel = busy
     ? "Working…"
-    : isApproved
-      ? "Create new version"
-      : "Save";
+    : editingRun
+      ? "Save changes to this run"
+      : isApproved
+        ? "Create new version"
+        : "Save";
 
   // Monotonic creation stamps for wires: Date.now() can collide within a
   // single millisecond, so force strictly increasing values to keep
@@ -1423,7 +1534,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           <button
             type="button"
             onClick={onBack}
-            aria-label="Back to workflows"
+            aria-label={editingRun ? "Back to the run" : "Back to workflows"}
             className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-muted hover:text-primary hover:bg-surface-hover transition-colors"
           >
             <FiArrowLeft className="w-4 h-4" />
@@ -1432,8 +1543,13 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               {/* Inline rename: click the title to edit, Enter/blur commits,
-                  Escape reverts. */}
-              {isRenaming ? (
+                  Escape reverts. A run's working copy keeps its template's
+                  name, so it is not renamed here. */}
+              {editingRun ? (
+                <span className="text-xs font-semibold text-primary truncate">
+                  {workflowName}
+                </span>
+              ) : isRenaming ? (
                 <input
                   type="text"
                   autoFocus
@@ -1476,15 +1592,21 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
                   <FiEdit2 className="w-3 h-3 text-faint group-hover:text-accent-primary shrink-0" />
                 </button>
               )}
-              <span
-                className={`hidden sm:block px-1.5 py-0.5 rounded text-[10px] font-mono border ${
-                  status
-                    ? STATUS_STYLE[status]
-                    : "bg-accent-primary/10 text-accent-primary border-accent-primary/20"
-                }`}
-              >
-                {status ?? "DRAFT"}
-              </span>
+              {editingRun ? (
+                <span className="hidden sm:block px-1.5 py-0.5 rounded text-[10px] font-mono border bg-warning/10 text-warning border-warning/20">
+                  GATE 1 · THIS RUN
+                </span>
+              ) : (
+                <span
+                  className={`hidden sm:block px-1.5 py-0.5 rounded text-[10px] font-mono border ${
+                    status
+                      ? STATUS_STYLE[status]
+                      : "bg-accent-primary/10 text-accent-primary border-accent-primary/20"
+                  }`}
+                >
+                  {status ?? "DRAFT"}
+                </span>
+              )}
               {template && (
                 <span className="hidden sm:block px-1.5 py-0.5 rounded text-[10px] font-mono border border-subtle bg-surface-hover text-muted">
                   v{template.version}
@@ -1492,7 +1614,11 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
               )}
             </div>
             <p className="text-[10px] text-faint hidden sm:block">
-              {loading
+              {editingRun
+                ? dirty
+                  ? "Unsaved changes. Editing this run only; the template is not changed."
+                  : "Editing this run only; the template is not changed."
+                : loading
                 ? "Loading from the template API…"
                 : isApproved
                   ? "Approved and frozen — create a new version to change it"
@@ -1529,7 +1655,13 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => void (isApproved ? createVersionFromCanvas() : save())}
+            onClick={() =>
+              void (editingRun
+                ? saveWorkingCopy()
+                : isApproved
+                  ? createVersionFromCanvas()
+                  : save())
+            }
             disabled={busy || loading}
             aria-label={saveLabel}
             className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover disabled:opacity-60 disabled:cursor-not-allowed text-accent-contrast font-semibold text-xs transition-colors shadow-sm shadow-accent-primary/40"

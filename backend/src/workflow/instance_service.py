@@ -37,11 +37,14 @@ from .engine import WorkflowEngine
 from .errors import WorkflowError, conflict, not_found, unprocessable
 from .instance_repo import InstanceRepo, instance_to_json
 from .outbound import DeliveryError, latest_ai_text, resolve_plan
+from .rules import validate_business_rules
 from .schemas import (
     QUERYABLE_TABLES,
     QUERY_COLUMNS,
     TERMINAL_TYPES,
     StartInstanceRequest,
+    WorkflowStep,
+    normalise_steps,
     step_to_json,
 )
 from .steps import ai_content_details, attachment_event, file_hash, intake_payload
@@ -71,6 +74,36 @@ def template_executable(template: dict[str, Any], *, run_once: bool = False) -> 
         and template.get("origin") == "AI_DRAFTED"
         and template.get("reviewStatus") == "PENDING"
     )
+
+
+def working_copy_changes(
+    before: list[dict[str, Any]], after: list[dict[str, Any]]
+) -> list[str]:
+    """What kind of change an edit made, as field *names* for the audit record.
+
+    Never a step's content: only whether steps were added, removed, reordered
+    or had their settings changed.
+    """
+    old = {str(step.get("id")): step for step in before}
+    new = {str(step.get("id")): step for step in after}
+    changes: list[str] = []
+    if set(new) - set(old):
+        changes.append("steps.added")
+    if set(old) - set(new):
+        changes.append("steps.removed")
+    common = [step_id for step_id in new if step_id in old]
+    old_order = [step_id for step_id in old if step_id in new]
+    if common != old_order:
+        changes.append("steps.order")
+
+    def content(step: dict[str, Any]) -> Any:
+        # Canvas wires and positions are layout, not behaviour.
+        config = {key: value for key, value in (step.get("config") or {}).items() if key != "__outgoing"}
+        return {key: value for key, value in step.items() if key not in {"position", "config"}} | {"config": config}
+
+    if any(content(old[step_id]) != content(new[step_id]) for step_id in common):
+        changes.append("steps.settings")
+    return changes or ["steps.layout"]
 
 
 def execution_id_of(value: str) -> str:
@@ -535,6 +568,85 @@ class InstanceService:
         return await self._reconcile(instance["instanceId"], result, user, set())
 
     # ------------------------------------------------------------------
+    # Edit the working copy (Gate 1 only)
+    # ------------------------------------------------------------------
+
+    async def edit_working_copy(
+        self,
+        instance_id: str,
+        *,
+        steps: list[WorkflowStep],
+        user: CurrentUser,
+    ) -> dict[str, Any]:
+        """Replace this run's steps while it waits at Gate 1 (UNIFICATION_PLAN §S2).
+
+        Only this run changes; its template does not. Each saved edit is one
+        revision, recorded by EXECUTION_TEMPLATE_MODIFIED in the same
+        transaction (pattern A) with the previous and new content hashes and
+        the kind of change (field names only, never step content). Gate 1 then
+        approves that revision and the engine runs exactly these steps. After
+        Gate 1 the working copy is locked.
+        """
+        async with self._db.transaction() as tx:
+            instance = await self._instances.get(instance_id, session=tx, for_update=True)
+            if instance is None:
+                raise not_found(f"Workflow instance {instance_id} not found.")
+            if instance["status"] != "PAUSED" or instance.get("currentStep") != "gate_1":
+                raise conflict(
+                    "The steps can only be edited while the run waits at Gate 1.",
+                    {"instanceStatus": instance["status"], "currentStep": instance.get("currentStep")},
+                )
+            # The same business rules as a template: a working copy may not
+            # become something no template is allowed to be.
+            issues = validate_business_rules(instance["templateName"], steps)
+            if issues:
+                raise unprocessable(
+                    "The edited steps failed business-rule validation.",
+                    {"structural": [], "businessRules": issues},
+                )
+            edited = normalise_steps(steps)
+            previous_hash = compute_template_hash(instance["steps"])
+            content_hash = compute_template_hash(edited)
+            if content_hash == previous_hash:
+                # Nothing that runs changed (e.g. nodes were only moved).
+                return await self.detail(instance_id)
+
+            revision = int(instance.get("workingCopyRevision") or 0) + 1
+            await self._instances.update_working_copy(
+                instance_id,
+                steps=edited,
+                content_hash=content_hash,
+                revision=revision,
+                session=tx,
+            )
+            await self._log(
+                user=user,
+                action=AuditAction.EXECUTION_TEMPLATE_MODIFIED,
+                instance_id=instance_id,
+                details={
+                    "working_copy_id": instance_id,
+                    "revision": revision,
+                    "previous_hash": previous_hash,
+                    "content_hash": content_hash,
+                    "changed_fields": working_copy_changes(instance["steps"], edited),
+                },
+                session=tx,
+            )
+            # The edited plan is what Gate 1 now waits on.
+            await self._log(
+                user=user,
+                action=AuditAction.GATE1_SUBMITTED,
+                instance_id=instance_id,
+                details={
+                    "revision": revision,
+                    "template_id": instance["templateId"],
+                    "template_version": instance["templateVersion"],
+                },
+                session=tx,
+            )
+        return await self.detail(instance_id)
+
+    # ------------------------------------------------------------------
     # Respond (Gate 1 / Gate 2)
     # ------------------------------------------------------------------
 
@@ -569,6 +681,7 @@ class InstanceService:
                     {"instanceStatus": instance["status"], "currentStep": current},
                 )
             gate = 1 if current == "gate_1" else 2
+            revision = int(instance.get("workingCopyRevision") or 0)
 
             if gate == 1 and approved:
                 # §S2: the working copy must still be the content Gate 1
@@ -584,7 +697,7 @@ class InstanceService:
                         instance_id=instance_id,
                         details={
                             "reason_code": "WORKING_COPY_MODIFIED",
-                            "revision": 0,
+                            "revision": revision,
                             "approved_template_hash": instance["approvedTemplateHash"],
                             "working_copy_hash": working_copy_hash,
                         },
@@ -621,9 +734,14 @@ class InstanceService:
 
             if gate == 1 and not modified:
                 action = AuditAction.GATE1_APPROVED if approved else AuditAction.GATE1_REJECTED
-                details: dict[str, Any] = {"revision": 0, "approved_template_hash": instance["approvedTemplateHash"]}
+                # The revision Gate 1 decided on: 0 is the template as
+                # instantiated, n is the n-th edit of this run's steps.
+                details: dict[str, Any] = {
+                    "revision": revision,
+                    "approved_template_hash": instance["approvedTemplateHash"],
+                }
                 if not approved:
-                    details = {"revision": 0}
+                    details = {"revision": revision}
                 if comment_hash:
                     details["comment_hash"] = comment_hash
                 await self._log(
@@ -714,6 +832,11 @@ class InstanceService:
             return await self.detail(instance_id)
 
         existing = {(run["stepId"], run["status"]) for run in await self._instances.step_runs(instance_id)}
+
+        if gate == 1 and revision > 0:
+            # The engine's checkpoint still holds the steps it started with;
+            # Gate 1 approved the edited working copy, so that is what runs.
+            decision["steps"] = list(instance["steps"])
 
         try:
             result = await self._engine.resume(instance_id, decision)

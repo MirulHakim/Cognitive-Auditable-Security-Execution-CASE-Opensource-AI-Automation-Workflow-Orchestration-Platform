@@ -305,6 +305,8 @@ export interface WorkflowInstance {
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Edits made to this run's steps at Gate 1; 0 (or absent) = as instantiated. */
+  workingCopyRevision?: number;
 }
 
 export interface StepRun {
