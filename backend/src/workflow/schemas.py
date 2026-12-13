@@ -80,6 +80,10 @@ TERMINAL_TYPES = ("gmail", "telegram")
 FILE_TYPES = ("pdf", "docx", "xlsx", "jpg", "jpeg", "png")
 ORIGINS = ("MANUAL", "AI_DRAFTED")
 REVIEW_STATUSES = ("PENDING", "APPROVED", "REJECTED")
+# C4.2: purpose is optional, so pre-C4.2 rows stay valid. When it is given it
+# must say something real, not a placeholder such as "x".
+PURPOSE_MIN_LENGTH = 10
+PURPOSE_MAX_LENGTH = 400
 INSTANCE_STATUSES = ("RUNNING", "PAUSED", "COMPLETED", "REJECTED", "CANCELLED", "FAILED")
 STEP_RUN_STATUSES = ("COMPLETED", "APPROVED", "REJECTED", "SIMULATED", "FAILED")
 # D7: the two approval gates are fixed engine pauses, never template steps. They are
@@ -728,14 +732,27 @@ class CreateTemplateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=200)
+    # C4.2: what the workflow is designed to accomplish. Optional.
+    purpose: str | None = Field(default=None, max_length=PURPOSE_MAX_LENGTH)
     steps: list[WorkflowStep] = Field(min_length=1)
+
+    @field_validator("purpose")
+    @classmethod
+    def _purpose(cls, value: str | None) -> str | None:
+        return normalise_purpose(value)
 
 
 class UpdateTemplateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str | None = Field(default=None, min_length=1, max_length=200)
+    purpose: str | None = Field(default=None, max_length=PURPOSE_MAX_LENGTH)
     steps: list[WorkflowStep] | None = None
+
+    @field_validator("purpose")
+    @classmethod
+    def _purpose(cls, value: str | None) -> str | None:
+        return normalise_purpose(value)
 
     @field_validator("steps")
     @classmethod
@@ -844,6 +861,23 @@ class RoleRequest(BaseModel):
 # --------------------------------------------------------------------------
 # Serialisation helpers
 # --------------------------------------------------------------------------
+
+
+def normalise_purpose(value: str | None) -> str | None:
+    """One trimmed paragraph, or None.
+
+    An empty or whitespace-only value means "no purpose" and is stored as NULL.
+    Anything shorter than ``PURPOSE_MIN_LENGTH`` is refused: a one-word
+    placeholder would only add noise to the matcher's evidence.
+    """
+    if value is None:
+        return None
+    text = " ".join(str(value).split()).strip()
+    if not text:
+        return None
+    if len(text) < PURPOSE_MIN_LENGTH:
+        raise ValueError(f"Purpose must be at least {PURPOSE_MIN_LENGTH} characters.")
+    return text
 
 
 def iso_utc(value: datetime | None) -> str | None:

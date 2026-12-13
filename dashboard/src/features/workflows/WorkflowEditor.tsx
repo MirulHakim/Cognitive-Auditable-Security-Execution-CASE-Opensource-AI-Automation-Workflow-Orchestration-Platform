@@ -823,6 +823,9 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   );
   const [isRenaming, setIsRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState<string>(workflowName);
+  // C4.2: what the workflow is for. Sent with every save so the matcher can
+  // use it as evidence. Empty means no purpose, which stays valid.
+  const [purpose, setPurpose] = useState<string>("");
 
   const handleCommitRename = () => {
     const trimmed = renameDraft.trim();
@@ -846,6 +849,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
         setTemplate(loaded);
         setWorkflowName(loaded.name);
         setRenameDraft(loaded.name);
+        setPurpose(loaded.purpose ?? "");
         setNodes(graph.nodes);
         setEdges(graph.edges);
         setDirty(false);
@@ -925,6 +929,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     try {
       const payload = {
         name,
+        purpose: purpose.trim() || null,
         steps: stepsFromGraph(nodes, edges),
       };
       const created = !templateId;
@@ -936,6 +941,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
       if (created) onTemplateIdChange?.(result.templateId);
       setWorkflowName(result.name);
       setRenameDraft(result.name);
+      setPurpose(result.purpose ?? "");
       setDirty(false);
       setNotice(
         templateId
@@ -949,7 +955,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     } finally {
       setBusy(false);
     }
-  }, [workflowName, nodes, edges, templateId, isArchived, onTemplateIdChange]);
+  }, [workflowName, purpose, nodes, edges, templateId, isArchived, onTemplateIdChange]);
 
   /**
    * D6: an approved template is frozen. The only way to change its content is
@@ -984,6 +990,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
       const created = await createTemplateVersion(templateId);
       const saved = await updateTemplate(created.templateId, {
         name,
+        purpose: purpose.trim() || null,
         steps: stepsFromGraph(nodes, edges),
       });
       setTemplate(saved);
@@ -991,6 +998,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
       onTemplateIdChange?.(saved.templateId);
       setWorkflowName(saved.name);
       setRenameDraft(saved.name);
+      setPurpose(saved.purpose ?? "");
       setDirty(false);
       setNotice(
         `Version ${saved.version} created and saved as PENDING. A person must approve it before it can run.`,
@@ -1002,7 +1010,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     } finally {
       setBusy(false);
     }
-  }, [templateId, workflowName, nodes, edges, isArchived, onTemplateIdChange]);
+  }, [templateId, workflowName, purpose, nodes, edges, isArchived, onTemplateIdChange]);
 
   const status = template?.reviewStatus;
   const isApproved = status === "APPROVED";
@@ -2457,6 +2465,12 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
             template={template}
             stepCount={realNodes(nodes).length}
             dirty={dirty}
+            purpose={purpose}
+            readOnly={isArchived || isApproved || Boolean(editingRun)}
+            onPurposeChange={(value) => {
+              setPurpose(value);
+              markDirty();
+            }}
             onHidePanel={() => setIsPanelOpen(false)}
           />
         )}

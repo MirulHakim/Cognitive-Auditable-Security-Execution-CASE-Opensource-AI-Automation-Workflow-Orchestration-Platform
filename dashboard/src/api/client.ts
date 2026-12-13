@@ -502,6 +502,7 @@ export async function createTemplateVersion(
 
 export async function createTemplate(body: {
   name: string;
+  purpose?: string | null;
   steps: unknown[];
 }): Promise<Template> {
   const payload = await request<{ template: Template }>("/api/templates", {
@@ -513,7 +514,7 @@ export async function createTemplate(body: {
 
 export async function updateTemplate(
   id: string,
-  body: { name?: string; steps?: unknown[] },
+  body: { name?: string; purpose?: string | null; steps?: unknown[] },
 ): Promise<Template> {
   const payload = await request<{ template: Template }>(`/api/templates/${id}`, {
     method: "PUT",

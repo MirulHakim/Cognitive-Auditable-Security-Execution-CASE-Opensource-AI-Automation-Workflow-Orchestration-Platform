@@ -18,7 +18,12 @@ import logging
 from typing import Any
 from uuid import UUID, uuid4
 
-from ..ai_intent.drafter import clarify_question, draft_template, repair_draft
+from ..ai_intent.drafter import (
+    clarify_question,
+    draft_template,
+    grounded_purpose,
+    repair_draft,
+)
 from ..ai_intent.llm import LlmClient, LlmUnavailable
 from ..ai_intent.matcher import (
     NO_MATCH,
@@ -43,9 +48,11 @@ from .rules import validate_ai_draft, validate_business_rules
 from .schemas import (
     NODE_BY_TYPE,
     NODE_CATALOGUE,
+    PURPOSE_MAX_LENGTH,
     CreateTemplateRequest,
     UpdateTemplateRequest,
     WorkflowStep,
+    normalise_purpose,
     normalise_steps,
     step_to_json,
 )
@@ -73,12 +80,72 @@ def canonical_steps(steps: list[dict[str, Any]] | list[WorkflowStep]) -> list[di
     return canonical
 
 
-def compute_template_hash(steps: list[dict[str, Any]] | list[WorkflowStep]) -> str:
-    return sha256_hex({"steps": canonical_steps(steps)})
+def compute_template_hash(
+    steps: list[dict[str, Any]] | list[WorkflowStep],
+    purpose: str | None = None,
+) -> str:
+    """Canonical hash of the executable content.
+
+    C4.2 adds ``purpose`` to the content. It is included only when one is set,
+    so every hash computed before C4.2 (and every legacy row) stays unchanged.
+    A later purpose edit therefore changes the hash and cannot pass as the same
+    approved content.
+    """
+    payload: dict[str, Any] = {"steps": canonical_steps(steps)}
+    if purpose:
+        payload["purpose"] = purpose
+    return sha256_hex(payload)
+
+
+def _request_purpose(value: str | None) -> str | None:
+    """Validate a purpose at the service boundary.
+
+    The HTTP models validate the same rule, but the service is also called by
+    tests, ingress paths and AI drafting, so it must not trust its caller.
+    """
+    try:
+        return normalise_purpose(value)
+    except ValueError as exc:
+        raise unprocessable(
+            str(exc),
+            {
+                "structural": [
+                    {
+                        "path": "purpose",
+                        "message": f"Purpose must be 10-{PURPOSE_MAX_LENGTH} characters.",
+                        "code": "invalid",
+                    }
+                ],
+                "businessRules": [],
+            },
+        ) from None
 
 
 def _hash_comment(comments: str | None) -> str | None:
     return sha256_hex(comments.strip()) if comments and comments.strip() else None
+
+
+def _grounded_draft_purpose(draft: dict[str, Any], prompt: str) -> dict[str, Any]:
+    """Keep a drafted purpose only when the request supports it.
+
+    The model may return a purpose that the user never supplied. That purpose
+    is removed instead of being stored: a missing purpose is honest, an
+    invented one would steer every future match. No purpose is ever filled in
+    by the server.
+    """
+    raw = draft.get("purpose")
+    if raw is None:
+        return draft
+    cleaned: str | None = None
+    if isinstance(raw, str):
+        try:
+            cleaned = normalise_purpose(raw)
+        except ValueError:
+            cleaned = None
+    if cleaned and grounded_purpose(cleaned, prompt):
+        return {**draft, "purpose": cleaned}
+    logger.info("template.generate.purpose_dropped reason=UNGROUNDED")
+    return {key: value for key, value in draft.items() if key != "purpose"}
 
 
 def initial_review(origin: str) -> tuple[str, str]:
@@ -175,15 +242,24 @@ class TemplateService:
 
     # -- create / generate ---------------------------------------------
 
-    async def create(self, name: str, steps: list[WorkflowStep], user: CurrentUser) -> dict[str, Any]:
+    async def create(
+        self,
+        name: str,
+        steps: list[WorkflowStep],
+        user: CurrentUser,
+        *,
+        purpose: str | None = None,
+    ) -> dict[str, Any]:
         self.assert_valid(name, steps)
         normalised = normalise_steps(steps)
-        template_hash = compute_template_hash(normalised)
+        stored_purpose = _request_purpose(purpose)
+        template_hash = compute_template_hash(normalised, stored_purpose)
         review_status, review_comments = initial_review("MANUAL")
         async with self._db.transaction() as tx:
             template = await self._templates.create(
                 name=name.strip(),
                 steps=normalised,
+                purpose=stored_purpose,
                 origin="MANUAL",
                 created_by=user.user_id,
                 review_status=review_status,
@@ -271,6 +347,7 @@ class TemplateService:
         # The model's reason is shown at Gate 1 only: it is not part of the
         # template, its hash or the audit record.
         reason = draft.pop("reason", None)
+        draft = _grounded_draft_purpose(draft, prompt)
 
         try:
             request = CreateTemplateRequest.model_validate(draft)
@@ -301,6 +378,7 @@ class TemplateService:
             # fills in an instruction, recipient or endpoint itself.
             repaired = await repair_draft(prompt, draft, issues, self._llm)
             if repaired is not None:
+                repaired = _grounded_draft_purpose(repaired, prompt)
                 try:
                     candidate = CreateTemplateRequest.model_validate(repaired)
                 except Exception:
@@ -320,13 +398,14 @@ class TemplateService:
         # validated above; nothing is filled in on its behalf.
         self.assert_valid(request.name, request.steps)
         normalised = normalise_steps(request.steps)
-        template_hash = compute_template_hash(normalised)
+        template_hash = compute_template_hash(normalised, request.purpose)
         prompt_hash = sha256_hex(prompt.strip())
         review_status, review_comments = initial_review("AI_DRAFTED")
         async with self._db.transaction() as tx:
             template = await self._templates.create(
                 name=request.name.strip(),
                 steps=normalised,
+                purpose=request.purpose,
                 origin="AI_DRAFTED",
                 created_by=user.user_id,
                 review_status=review_status,
@@ -376,7 +455,7 @@ class TemplateService:
             raise not_found(f"Template {template_id} not found.")
         if not template.get("templateHash"):
             # Legacy rows predate the Python hash; fill it once, on read.
-            digest = compute_template_hash(template["steps"])
+            digest = compute_template_hash(template["steps"], template.get("purpose"))
             await self._templates.set_hash(template_id, digest)
             template["templateHash"] = digest
         template["reviews"] = await self._templates.reviews(template_id)
@@ -390,7 +469,7 @@ class TemplateService:
     async def backfill_hashes(self) -> int:
         rows = await self._templates.rows_missing_hash()
         for row in rows:
-            digest = compute_template_hash(row["steps"] or [])
+            digest = compute_template_hash(row["steps"] or [], row.get("purpose"))
             await self._templates.set_hash(str(row["template_id"]), digest)
         return len(rows)
 
@@ -548,8 +627,9 @@ class TemplateService:
     async def update(
         self, template_id: str, patch: UpdateTemplateRequest, user: CurrentUser
     ) -> dict[str, Any]:
-        if patch.name is None and patch.steps is None:
-            raise unprocessable("Provide at least one of 'name' or 'steps'.")
+        purpose_supplied = "purpose" in patch.model_fields_set
+        if patch.name is None and patch.steps is None and not purpose_supplied:
+            raise unprocessable("Provide at least one of 'name', 'purpose' or 'steps'.")
 
         async with self._db.transaction() as tx:
             await self._lock_lifecycle(template_id, tx)
@@ -570,12 +650,21 @@ class TemplateService:
             )
             self.assert_valid(name, steps)
             normalised = normalise_steps(steps)
-            previous_hash = current.get("templateHash") or compute_template_hash(current["steps"])
-            template_hash = compute_template_hash(normalised)
+            # An absent purpose keeps the stored one; an explicit null clears it.
+            stored_purpose = (
+                _request_purpose(patch.purpose)
+                if purpose_supplied
+                else current.get("purpose")
+            )
+            previous_hash = current.get("templateHash") or compute_template_hash(
+                current["steps"], current.get("purpose")
+            )
+            template_hash = compute_template_hash(normalised, stored_purpose)
             await self._templates.update_fields(
                 template_id,
                 name=name,
                 steps=normalised,
+                purpose=stored_purpose,
                 template_hash=template_hash,
                 session=tx,
             )
@@ -593,6 +682,8 @@ class TemplateService:
             changed = []
             if patch.name is not None:
                 changed.append("name")
+            if purpose_supplied:
+                changed.append("purpose")
             if patch.steps is not None:
                 changed.append("steps")
             await self._log(
@@ -644,13 +735,14 @@ class TemplateService:
             # A new version is a change to an approved workflow, so it must pass
             # the same structural and business-rule checks as any other save.
             self.assert_valid(version_name, self._stored_steps(source))
-            template_hash = compute_template_hash(steps)
+            template_hash = compute_template_hash(steps, source.get("purpose"))
             # A change to an approved workflow is a change: a person reviews it
             # before it can replace the version that is running.
             review_status, review_comments = initial_review(source["origin"])
             template = await self._templates.create(
                 name=version_name,
                 steps=steps,
+                purpose=source.get("purpose"),
                 origin=source["origin"],
                 created_by=user.user_id,
                 review_status=review_status,
@@ -695,7 +787,9 @@ class TemplateService:
                     {"reviewStatus": current["reviewStatus"]},
                 )
             self.assert_valid(current["name"], self._stored_steps(current))
-            template_hash = current.get("templateHash") or compute_template_hash(current["steps"])
+            template_hash = current.get("templateHash") or compute_template_hash(
+                current["steps"], current.get("purpose")
+            )
             await self._templates.insert_review(
                 template_id, status="APPROVED", reviewed_by=user.user_id, comments=comments, session=tx
             )

@@ -260,6 +260,66 @@ async def test_create_version_returns_the_next_version_waiting_for_review(
 # ---------------------------------------------------------------------------
 
 
+async def test_template_purpose_round_trip_and_freeze(client: httpx.AsyncClient) -> None:
+    """C4.2: purpose reaches the API, follows lifecycle rules, and is versioned."""
+    steps = [
+        {"id": "review-1", "name": "Review", "type": "review"},
+        {
+            "id": "send-1",
+            "name": "Send",
+            "type": "gmail",
+            "config": {"emailRecipient": "ops@example.com"},
+        },
+    ]
+    purpose = "Handle staff leave applications and send the decision letter."
+
+    short = await client.post(
+        "/api/templates",
+        json={"name": "Too short", "purpose": "leave", "steps": steps},
+    )
+    assert short.status_code == 422
+    assert short.json()["error"]["code"] == "VALIDATION_ERROR"
+
+    created = await client.post(
+        "/api/templates",
+        json={"name": "Purpose workflow", "purpose": purpose, "steps": steps},
+    )
+    assert created.status_code == 201, created.text
+    template = created.json()["template"]
+    template_id = template["templateId"]
+    assert template["purpose"] == purpose
+
+    detail = await client.get(f"/api/templates/{template_id}")
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["template"]["purpose"] == purpose
+
+    # A draft may change its purpose; no endpoint was added for it.
+    changed = await client.put(
+        f"/api/templates/{template_id}",
+        json={"purpose": "Handle staff leave applications for this office."},
+    )
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["template"]["purpose"] == (
+        "Handle staff leave applications for this office."
+    )
+
+    approved = await client.post(f"/api/templates/{template_id}/approve", json={})
+    assert approved.status_code == 200, approved.text
+
+    # The approved content is frozen, purpose included.
+    refused = await client.put(
+        f"/api/templates/{template_id}", json={"purpose": "A different purpose entirely."}
+    )
+    assert refused.status_code == 409
+    assert refused.json()["error"]["code"] == "CONFLICT"
+
+    version = await client.post(f"/api/templates/{template_id}/versions", json={})
+    assert version.status_code == 201, version.text
+    second = version.json()["template"]
+    assert second["purpose"] == "Handle staff leave applications for this office."
+    assert second["reviewStatus"] == "PENDING"
+
+
 async def test_a_personal_template_can_be_deleted_only_once(
     client: httpx.AsyncClient,
 ) -> None:

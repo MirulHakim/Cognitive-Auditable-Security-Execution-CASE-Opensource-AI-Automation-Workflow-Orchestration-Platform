@@ -267,6 +267,8 @@ export interface Template {
   /** Stable logical workflow identity shared by every version of it. */
   lineageId: string;
   name: string;
+  /** C4.2: what this workflow is designed to accomplish. Optional. */
+  purpose?: string | null;
   version: number;
   steps: WorkflowStep[];
   origin: Origin;

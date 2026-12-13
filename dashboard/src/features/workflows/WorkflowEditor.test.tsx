@@ -151,6 +151,48 @@ describe("WorkflowEditor template lifecycle", () => {
     expect(api.createTemplateVersion).not.toHaveBeenCalled();
   });
 
+  it("shows and saves the template purpose on a pending draft", async () => {
+    const pending = template({
+      reviewStatus: "PENDING",
+      isActive: false,
+      reviewComments: "Awaiting operator approval.",
+      purpose: "Handle refund requests and send a decision letter.",
+    });
+    api.getTemplate.mockResolvedValue(pending);
+    api.updateTemplate.mockResolvedValue(pending);
+    const user = userEvent.setup();
+
+    render(<WorkflowEditor workflowId="t-1" onBack={vi.fn()} />);
+
+    const purpose = await screen.findByLabelText("Purpose");
+    expect(purpose).toHaveValue("Handle refund requests and send a decision letter.");
+
+    await user.clear(purpose);
+    await user.type(purpose, "Handle supplier invoices and send a receipt.");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(api.updateTemplate).toHaveBeenCalledWith(
+        "t-1",
+        expect.objectContaining({
+          purpose: "Handle supplier invoices and send a receipt.",
+        }),
+      ),
+    );
+  });
+
+  it("shows the purpose read-only for an approved template", async () => {
+    api.getTemplate.mockResolvedValue(
+      template({ purpose: "Handle refund requests and send a decision letter." }),
+    );
+
+    render(<WorkflowEditor workflowId="t-1" onBack={vi.fn()} />);
+
+    const purpose = await screen.findByLabelText("Purpose");
+    expect(purpose).toHaveValue("Handle refund requests and send a decision letter.");
+    expect(purpose).toHaveAttribute("readonly");
+  });
+
   it("does not rename an approved template in place", async () => {
     api.getTemplate.mockResolvedValue(template());
     const user = userEvent.setup();

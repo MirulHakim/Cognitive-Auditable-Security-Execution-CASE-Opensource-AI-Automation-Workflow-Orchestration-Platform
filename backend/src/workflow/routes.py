@@ -209,7 +209,9 @@ async def create_template(
     user: CurrentUser = Depends(require_permission(WRITE_TEMPLATES)),
     context: WorkflowContext = Depends(get_workflow_context),
 ):
-    template = await context.template_service.create(body.name, body.steps, user)
+    template = await context.template_service.create(
+        body.name, body.steps, user, purpose=body.purpose
+    )
     return _payload({"template": template}, status=201)
 
 
