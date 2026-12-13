@@ -132,8 +132,7 @@ The request may be in English or Malay (Bahasa Melayu).
 
 Rules: use only the allowed node types above; never add an approval or decision
 gate as a step (the two approval gates are built into the engine); a trigger may
-only be first and at most one; otherwise the first step must be a review;
-gmail/telegram must be last. Use only case details the request actually states;
+only be first and at most one; gmail/telegram must be last. Use only case details the request actually states;
 never invent a name, amount, date, recipient, endpoint or template id.
 
 {CONFIG_RULES}

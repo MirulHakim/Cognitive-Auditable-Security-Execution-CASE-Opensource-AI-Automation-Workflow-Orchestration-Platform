@@ -142,22 +142,9 @@ def validate_business_rules(
             )
 
     # --- the opening step --------------------------------------------------
-    # A workflow with no starter may open with a review, or with a selection
-    # condition that decides whether the message belongs here at all.
-    if types and types[0] not in TRIGGER_TYPES and types[0] != "review":
-        opening = config_of(steps[0])
-        opens_with_selection = (
-            types[0] == "logic_condition"
-            and str(opening.get("mode") or "").strip() == "selection"
-        )
-        if not opens_with_selection:
-            issues.append(
-                _violation(
-                    "review-first",
-                    "The first step must be a starter, a review, or a selection condition.",
-                    step_id(steps[0]),
-                )
-            )
+    # Any step may open a workflow without a starter. The former `review-first`
+    # rule is gone: the engine's two approval gates already stop every run for
+    # a person, so a review step in front added nothing.
 
     # --- terminal connectors close the flow --------------------------------
     for index, kind in enumerate(types):

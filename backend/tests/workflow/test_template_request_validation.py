@@ -79,7 +79,9 @@ def test_the_request_cannot_carry_an_approval_step() -> None:
         )
 
 
-def test_creation_rules_refuse_a_document_before_a_review() -> None:
+def test_creation_rules_accept_any_opening_step() -> None:
+    # `review-first` is gone: the engine's approval gates already stop every
+    # run for a person, so a workflow may open with any step.
     issues = validate_business_rules(
         "Document first",
         [
@@ -88,7 +90,7 @@ def test_creation_rules_refuse_a_document_before_a_review() -> None:
         ],
     )
 
-    assert {issue["rule"] for issue in issues} == {"review-first"}
+    assert issues == []
 
 
 def test_creation_rules_refuse_a_terminal_step_that_is_not_last() -> None:

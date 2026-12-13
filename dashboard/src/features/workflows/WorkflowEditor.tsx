@@ -204,18 +204,9 @@ export function realNodes(nodes: CanvasNodeData[]): CanvasNodeData[] {
   return nodes.filter((node) => !isStartNode(node));
 }
 
-/**
- * The backend opens a plan with a starter, a review, or a selection condition
- * (rules.py `review-first`). Start must connect to one of those kinds, and the
- * editor must never reorder the canvas to make a different node fit.
- */
-export function canOpenPlan(node: CanvasNodeData): boolean {
-  if (node.type.startsWith("trigger-")) return true;
-  if (node.type === "review") return true;
-  return (
-    node.type === "logic-condition" &&
-    String((node.config ?? {}).mode ?? "").trim() === "selection"
-  );
+/** A starter (Email Received, Telegram Bot) must be the first step (rules.py `trigger-first`). */
+function isStarterNode(node: CanvasNodeData): boolean {
+  return node.type.startsWith("trigger-");
 }
 
 /** A fresh Start card for a new or empty canvas. */
@@ -248,8 +239,10 @@ export function startConnectionIssue(
   const targetId = edges.find((edge) => edge.fromNodeId === start.id)?.toNodeId;
   const target = real.find((node) => node.id === targetId);
   if (!target) return "Connect the Start card to the first step.";
-  if (!canOpenPlan(target)) {
-    return "Start must connect to a review step, a starter, or a selection condition.";
+  // Any step may come first, except that a starter, when there is one, must.
+  // (The two approval gates already stop every run for a person.)
+  if (!isStarterNode(target) && real.some(isStarterNode)) {
+    return "Connect Start to the starter (Email Received or Telegram Bot).";
   }
   return null;
 }
@@ -1348,12 +1341,17 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     const fromPort = activeWire.portType;
     const color = activeWire.color;
 
+    // A starter's input port takes only the Start wire: a starter is always
+    // the first step, so nothing else may run before it.
+    const targetNode = nodes.find((node) => node.id === targetNodeId);
+    if (targetNode && isStarterNode(targetNode) && fromNodeId !== START_NODE_ID) {
+      setIssues(["Only Start can connect into a starter. A starter is always the first step."]);
+      setActiveWire(null);
+      return;
+    }
+
     if (fromNodeId === START_NODE_ID) {
-      const target = nodes.find((node) => node.id === targetNodeId);
-      if (!target || !canOpenPlan(target)) {
-        setIssues([
-          "Start must connect to a review step, a starter, or a selection condition.",
-        ]);
+      if (!targetNode) {
         setActiveWire(null);
         return;
       }
@@ -1816,7 +1814,10 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     const measuredWidth = nodeSizes[nodeId]?.width || 240;
     const measuredHeight = nodeSizes[nodeId]?.height || 60;
     if (n.type.startsWith("trigger-"))
-      return { x: n.position.x + measuredWidth, y: n.position.y + 32 };
+      return {
+        x: portId === "input" ? n.position.x : n.position.x + measuredWidth,
+        y: n.position.y + 32,
+      };
     if (n.type.startsWith("agent-")) {
       // Compact card: input/output at vertical center; bottom edge hosts two
       // bi-directional ports — `data` at 30% (emerald) and `gen` at 70% (sky).
@@ -2302,6 +2303,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
                   scale={scale}
                   onUpdatePosition={handleUpdateNodePosition}
                   onStartConnection={handleStartConnection}
+                  onConnectTarget={handleConnectTarget}
                   onUpdateSize={handleUpdateNodeSize}
                   onUpdateConfig={handleUpdateNodeConfig}
                   onOpenSettings={handleOpenSettings}
