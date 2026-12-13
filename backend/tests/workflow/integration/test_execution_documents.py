@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -25,6 +26,7 @@ from src.standardization.utils import sha256_hex
 from src.workflow.config import get_workflow_settings
 from src.workflow.documents import MIME_BY_FORMAT, resolve_document
 from src.workflow.errors import WorkflowError
+from src.workflow.routes import download_document
 from src.workflow.schemas import WorkflowStep
 
 pytestmark = pytest.mark.integration
@@ -199,6 +201,36 @@ async def test_steps_run_in_order_and_the_document_step_uses_the_ai_text(
         assert file_name == path.name
         assert media_type == MIME_BY_FORMAT["HTML"]
         assert resolve_document(result["file"]) is not None
+
+        # The run view's Open and Download both use this route, so it is the one
+        # place that records the read. Safe metadata only: never the file name.
+        class _Recorder:
+            def __init__(self) -> None:
+                self.events: list[dict] = []
+
+            async def log_event(self, **kwargs):
+                self.events.append(kwargs)
+
+        recorder = _Recorder()
+        served = await download_document(
+            instance_id,
+            "doc-1",
+            user=user,
+            audit=recorder,
+            context=SimpleNamespace(instance_service=stack.instance_service),
+        )
+        assert served.status_code == 200
+        download = next(
+            event
+            for event in recorder.events
+            if event["action"] == A.DOCUMENT_DOWNLOADED.value
+        )
+        expected_id = result.get("documentId") or f"{instance_id}:doc-1"
+        assert download["target"] == f"generated_document:{expected_id}"
+        assert download["details"]["format"] == "HTML"
+        assert download["details"]["size_bytes"] == path.stat().st_size
+        assert path.name not in str(download["details"])
+        assert DOCUMENT_TEXT not in str(download["details"])
 
         actions = await audit_actions(instance_id)
         assert actions.count(A.DOCUMENT_GENERATED.value) == 1

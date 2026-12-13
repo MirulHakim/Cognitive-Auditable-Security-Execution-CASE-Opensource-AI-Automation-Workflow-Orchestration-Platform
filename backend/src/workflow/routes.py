@@ -494,10 +494,44 @@ async def cancel_instance(
 async def download_document(
     instance_id: str,
     step_id: str,
-    _user: CurrentUser = Depends(require_permission(READ_RUNS)),
+    user: CurrentUser = Depends(require_permission(READ_RUNS)),
+    audit: AuditLogger = Depends(get_audit),
     context: WorkflowContext = Depends(get_workflow_context),
 ):
+    """Open or save one document a run produced.
+
+    This is the run view's Open and Download action, so it is a read of the
+    file: one `DOCUMENT_DOWNLOADED` row, with the same safe metadata the
+    library uses. The file name can hold the request subject, so only the id,
+    scope, format and size are recorded.
+    """
     path, file_name, media_type = await context.instance_service.document(instance_id, step_id)
+    detail = await context.instance_service.detail(instance_id)
+    result = next(
+        (
+            run.get("result") or {}
+            for run in detail.get("stepRuns") or []
+            if run.get("stepId") == step_id
+        ),
+        {},
+    )
+    document_id = str(result.get("documentId") or f"{instance_id}:{step_id}")
+    await audit.log_event(
+        workspace_id=str(user.workspace_id),
+        actor=user.user_id,
+        role=user.audit_role,
+        action=AuditAction.DOCUMENT_DOWNLOADED.value,
+        target=f"generated_document:{document_id}",
+        source="WEB_APP",
+        outcome="SUCCESS",
+        details={
+            "document_id": document_id,
+            "template_id": None,
+            "scope": str(result.get("scope") or "WORKSPACE"),
+            "format": str(result.get("format") or path.suffix.lstrip(".").upper() or "UNKNOWN"),
+            "size_bytes": int(result.get("bytes") or path.stat().st_size),
+        },
+    )
     return FileResponse(
         path=str(path),
         filename=file_name,

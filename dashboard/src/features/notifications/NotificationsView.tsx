@@ -4,6 +4,8 @@ import {
   NotificationIcon,
   type NotificationItem,
 } from "../../components/Notification";
+import { useSectionTour } from "../../components/tour/useTour";
+import { NOTIFICATIONS_TOUR, TOUR_SECTIONS } from "../../components/tour/tourSteps";
 
 interface NotificationsViewProps {
   notifications: NotificationItem[];
@@ -22,6 +24,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   onClearAll,
 }) => {
   const unread = notifications.filter((item) => !item.read).length;
+  useSectionTour(TOUR_SECTIONS.notifications, NOTIFICATIONS_TOUR);
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 space-y-5 max-w-5xl mx-auto w-full">
@@ -39,6 +42,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
           <button
             type="button"
             onClick={onClearAll}
+            data-tour="notifications-clear"
             className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center px-3 py-2 rounded-lg border border-strong bg-surface hover:bg-surface-hover text-xs font-medium text-secondary"
           >
             Clear all
@@ -46,7 +50,10 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         )}
       </div>
 
-      <div className="bg-surface border border-subtle rounded-xl overflow-hidden shadow-sm">
+      <div
+        data-tour="notifications-list"
+        className="bg-surface border border-subtle rounded-xl overflow-hidden shadow-sm"
+      >
         <div className="flex items-center justify-between px-4 py-3 border-b border-subtle bg-surface-sunken/30">
           <span className="text-xs font-medium text-secondary">
             {notifications.length === 0

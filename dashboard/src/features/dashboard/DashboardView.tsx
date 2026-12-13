@@ -3,6 +3,8 @@ import { MetricCard } from "./components/MetricCard";
 import WorkflowTable from "../workflows/components/list/WorkflowTable";
 import EmployeeList, { type Employee } from "../employees/components/EmployeeList";
 import { useWorkflowData } from "../workflows/useWorkflowData";
+import { FirstRunChecklist, type FirstRunTarget } from "./components/FirstRunChecklist";
+import { useSession } from "../../context/SessionContext";
 import { usePresence } from "../../hooks/usePresence";
 import { initials, uiRole } from "../../lib/format";
 import { useSectionTour } from "../../components/tour/useTour";
@@ -20,6 +22,8 @@ interface DashboardViewProps {
   onNavigateToEmployees: () => void;
   onNavigateToRuns: () => void;
   onOpenWorkflow: (id: string) => void;
+  onNavigateToIntegrations: () => void;
+  onNavigateToWhitelist: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -27,9 +31,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigateToEmployees,
   onNavigateToRuns,
   onOpenWorkflow,
+  onNavigateToIntegrations,
+  onNavigateToWhitelist,
 }) => {
   const data = useWorkflowData();
   const { templates, instances, members, rows } = data;
+  const { member, can } = useSession();
+  // Only a person who can create templates acts on the setup steps; an auditor
+  // gets the read-only dashboard without a checklist of buttons they cannot use.
+  const canSetUp = can("template:create") && member !== null;
   const presence = usePresence();
   useSectionTour(TOUR_SECTIONS.dashboard, DASHBOARD_TOUR);
 
@@ -108,6 +118,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="rounded-lg border border-success/30 bg-success/10 px-4 py-3 text-xs text-success">
           {data.notice}
         </div>
+      )}
+
+      {canSetUp && (
+        <FirstRunChecklist
+          memberId={member!.id}
+          templates={templates}
+          instances={instances}
+          onNavigate={(target: FirstRunTarget) => {
+            if (target === "integrations") onNavigateToIntegrations();
+            else if (target === "whitelist") onNavigateToWhitelist();
+            else if (target === "workflows") onNavigateToWorkflows();
+            else onNavigateToRuns();
+          }}
+        />
       )}
 
       <div

@@ -1,8 +1,9 @@
 import React, { useState, useRef, useEffect } from "react";
 import Notification, { type NotificationItem } from "./Notification.tsx";
-import { FiBell, FiSearch, FiChevronRight, FiPlay, FiMenu } from "react-icons/fi";
+import { FiBell, FiChevronRight, FiPlay, FiMenu } from "react-icons/fi";
 import UserProfileMenu, { type UserProfile } from "./UserProfileMenu";
 import PageGuideButton from "./tour/PageGuideButton";
+import { GlossaryButton } from "./tour/Glossary";
 
 interface HeaderProps {
   workflowName?: string;
@@ -25,8 +26,7 @@ interface HeaderProps {
   onViewAllNotifications?: () => void;
 }
 
-// UI-REGION: Top header — global search, notification bell, and profile
-// dropdown chrome.
+// UI-REGION: Top header — notification bell, page guide and profile chrome.
 export const Header: React.FC<HeaderProps> = ({
   workflowName,
   status = "active",
@@ -124,16 +124,6 @@ export const Header: React.FC<HeaderProps> = ({
         )}
       </div>
 
-      {/* Middle: Search Bar */}
-      <div className="hidden md:flex items-center relative w-72">
-        <FiSearch className="w-4 h-4 text-muted absolute left-3 pointer-events-none" />
-        <input
-          type="text"
-          placeholder="Search nodes, actions, logs..."
-          className="w-full bg-surface-sunken/60 border border-subtle rounded-lg pl-9 pr-3 py-1.5 text-xs text-secondary placeholder:text-faint focus:outline-none focus:border-accent-primary transition-colors"
-        />
-      </div>
-
       {/* Right: Actions, Notifications & Profile */}
       <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
         {/* Editor Actions: only visible while editing */}
@@ -162,6 +152,7 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* Page guide: replays the current section's walkthrough on demand */}
         <PageGuideButton />
+        <GlossaryButton />
 
         {/* Notifications */}
         <div className="relative" ref={dropdownRef}>

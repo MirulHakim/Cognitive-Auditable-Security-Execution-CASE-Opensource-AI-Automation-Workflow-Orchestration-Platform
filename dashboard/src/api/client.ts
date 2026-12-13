@@ -545,72 +545,6 @@ export async function generateTemplate(prompt: string): Promise<GenerateResult> 
   return { kind: "template", template: payload.template };
 }
 
-export interface RequestFact {
-  field: string;
-  value: string;
-}
-
-/** Structured facts the AI read from the request; assumptions are separate. */
-export interface RequestExtraction {
-  language: "en" | "ms" | "unknown";
-  intent: string | null;
-  caseType: string | null;
-  urgency: "LOW" | "NORMAL" | "HIGH" | "URGENT";
-  facts: RequestFact[];
-  assumptions: string[];
-  missingFields: string[];
-  clarificationQuestion: string | null;
-}
-
-export type RequestDraftResult =
-  | { kind: "clarification"; question: string; extraction: RequestExtraction }
-  | {
-      kind: "drafted";
-      template: Template;
-      executionId: string;
-      extraction: RequestExtraction;
-    };
-
-/**
- * Draft a template for one unmatched request, only when an operator asks.
- *
- * The request id is the `executionId` the classification reported. Missing
- * details come back as a question before any template is created; a draft stays
- * pending and inactive and runs once for that request.
- */
-export async function draftForRequest(
-  executionId: string,
-  text: string,
-): Promise<RequestDraftResult> {
-  const payload = await request<{
-    status: "STARTED" | "CLARIFICATION";
-    executionId: string;
-    question?: string;
-    template?: Template;
-    extraction: RequestExtraction;
-  }>(`/api/ai/requests/${encodeURIComponent(executionId)}/draft`, {
-    method: "POST",
-    body: JSON.stringify({ text }),
-  });
-
-  if (payload.status === "CLARIFICATION") {
-    return {
-      kind: "clarification",
-      question: payload.question ?? payload.extraction.clarificationQuestion ?? "",
-      extraction: payload.extraction,
-    };
-  }
-  if (!payload.template) {
-    throw new Error("The server did not return the drafted template.");
-  }
-  return {
-    kind: "drafted",
-    template: payload.template,
-    executionId: payload.executionId,
-    extraction: payload.extraction,
-  };
-}
-
 export async function approveTemplate(id: string, comments?: string): Promise<Template> {
   const payload = await request<{ template: Template }>(
     `/api/templates/${id}/approve`,
@@ -988,6 +922,64 @@ export async function openInstanceDocument(
       {},
     );
   }
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+/** The server names the file; a blob URL ignores the URL path. */
+function downloadName(header: string | null, fallback: string): string {
+  if (!header) return fallback;
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded[1]);
+    } catch {
+      // Fall through to the plain form.
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(header);
+  return plain ? plain[1] : fallback;
+}
+
+/**
+ * Saves the file a `document` step produced, using the name the server sent.
+ * The same endpoint can also be opened in a tab; this one keeps it on disk.
+ */
+export async function downloadInstanceDocument(
+  instanceId: string,
+  stepId: string,
+  fallbackName = "case-document",
+): Promise<void> {
+  const send = () =>
+    fetch(`${BASE}/api/instances/${instanceId}/documents/${stepId}`, {
+      credentials: "include",
+    });
+  let response = await send();
+  if (response.status === 401 && (await refreshSession())) {
+    response = await send();
+  }
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    const error = payload?.error;
+    throw new ApiError(
+      response.status,
+      error?.code ?? "UNKNOWN",
+      error?.message ?? `Could not download the document (${response.status}).`,
+      error?.details ?? {},
+    );
+  }
+
+  const blob = await response.blob();
+  const name = downloadName(
+    response.headers.get("content-disposition"),
+    `${fallbackName}.${blob.type === "application/pdf" ? "pdf" : "bin"}`,
+  );
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 

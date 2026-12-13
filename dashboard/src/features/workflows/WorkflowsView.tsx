@@ -1,16 +1,17 @@
 import React, { useMemo, useState } from "react";
-import { FiPlus, FiStar, FiX, FiCpu, FiInbox } from "react-icons/fi";
+import { FiPlus, FiStar, FiX, FiCpu } from "react-icons/fi";
 import WorkflowTable from "./components/list/WorkflowTable";
 import WorkflowStatsBar, { type StatusFilter } from "./components/list/WorkflowStatsBar";
 import WorkflowSearchBar, { type CategoryFilter } from "./components/list/WorkflowSearchBar";
 import ConfirmModal from "../../components/ConfirmModal";
 import TemplateReviewPanel from "./components/TemplateReviewPanel";
-import RequestDraftModal from "./components/RequestDraftModal";
 import { useWorkflowData } from "./useWorkflowData";
 import { useSession } from "../../context/SessionContext";
 import { errorMessage, generateTemplate } from "../../api/client";
 import { useSectionTour } from "../../components/tour/useTour";
 import { TOUR_SECTIONS, WORKFLOWS_TOUR } from "../../components/tour/tourSteps";
+import OnboardingHint from "../../components/onboarding/OnboardingHint";
+import { notifyWorkspaceChanged } from "../../lib/liveRefresh";
 
 interface WorkflowsViewProps {
   onOpenBuilder?: (workflowId?: string) => void;
@@ -26,7 +27,9 @@ interface WorkflowsViewProps {
 export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) => {
   const data = useWorkflowData();
   const { can } = useSession();
-  useSectionTour(TOUR_SECTIONS.workflows, WORKFLOWS_TOUR);
+  useSectionTour(TOUR_SECTIONS.workflows, WORKFLOWS_TOUR, {
+    enabled: !data.loading,
+  });
   const canCreate = can("template:create");
   const canGenerate = can("template:generate");
   // Auditors can read the list but must not be offered mutation controls.
@@ -43,8 +46,6 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) =
   // Template whose review detail + version history is open, or null.
   const [reviewTemplateId, setReviewTemplateId] = useState<string | null>(null);
   const [isGenerateOpen, setIsGenerateOpen] = useState(false);
-  // Explicit operator action for one unmatched request; never automatic.
-  const [isRequestDraftOpen, setIsRequestDraftOpen] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [generating, setGenerating] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
@@ -163,17 +164,6 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) =
             </button>
           )}
 
-          {canGenerate && (
-            <button
-              type="button"
-              onClick={() => setIsRequestDraftOpen(true)}
-              className="inline-flex min-h-11 w-full items-center justify-center gap-2 px-4 py-2 rounded-lg border border-subtle bg-surface text-secondary hover:bg-surface-hover font-semibold text-xs transition-all active:scale-95 sm:w-auto"
-            >
-              <FiInbox className="w-4 h-4" />
-              Draft for a request
-            </button>
-          )}
-
           {canCreate && (
             <button
               type="button"
@@ -221,6 +211,16 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) =
         <div className="w-full bg-surface border border-subtle rounded-xl p-12 text-center text-xs text-muted">
           Loading templates…
         </div>
+      ) : data.rows.length === 0 && data.archivedRows.length === 0 ? (
+        <OnboardingHint
+          dataTour="workflows-empty"
+          title={canCreate ? "Create your first workflow" : "No workflows yet"}
+          body="A workflow is the saved set of steps. Draw it on the canvas, or describe it and let the AI draft it. A new workflow stays PENDING until a person approves it."
+          actionLabel={canCreate ? "Create workflow" : undefined}
+          onAction={canCreate ? () => onOpenBuilder?.() : undefined}
+          secondaryLabel={canGenerate ? "Draft with AI" : undefined}
+          onSecondary={canGenerate ? () => setIsGenerateOpen(true) : undefined}
+        />
       ) : filtered.length === 0 ? (
         <div className="w-full bg-surface border border-subtle rounded-xl p-12 text-center">
           <p className="text-sm text-secondary font-medium">
@@ -344,20 +344,8 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) =
           onChanged={(message) => {
             data.setNotice(message);
             data.refresh();
-          }}
-        />
-      )}
-
-      {isRequestDraftOpen && (
-        <RequestDraftModal
-          onClose={() => setIsRequestDraftOpen(false)}
-          onDrafted={(template) => {
-            setIsRequestDraftOpen(false);
-            data.setNotice(
-              `${template.name} drafted — pending review, inactive, and runs once for that request.`,
-            );
-            data.refresh();
-            onOpenBuilder?.(template.templateId);
+            // Approval changes what the notification bell shows.
+            notifyWorkspaceChanged();
           }}
         />
       )}
