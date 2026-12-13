@@ -143,7 +143,7 @@ Every event of a request carries the same `execution_id` (the LangGraph `thread_
 | 2. AI drafts one itself after NO_MATCH (inbound request, nobody asked) | `AI_TEMPLATE_DRAFTED` then `TEMPLATE_CREATED`, **no** `TEMPLATE_REQUESTED` | as above | B / A |
 | 2. Operator rejects after NO_MATCH | `REQUEST_UNSUPPORTED` | free (e.g. `reason_code`) | B |
 | 3. Working copy created | `TEMPLATE_INSTANTIATED` | `template_id`, `template_version`, `working_copy_id`, `revision`, `content_hash` | B |
-| 3. Working copy edited (if editing exists) | `EXECUTION_TEMPLATE_MODIFIED` | `working_copy_id`, `revision`, `previous_hash`, `content_hash`, `changed_fields` (field **names** only) | B |
+| 3. Working copy edited at Gate 1 ("Edit steps"; this run only, the template is not changed) | `EXECUTION_TEMPLATE_MODIFIED` | `working_copy_id`, `revision`, `previous_hash`, `content_hash`, `changed_fields` (field **names** only) | B |
 | 3. Edit after Gate 1 blocked | `EXECUTION_TEMPLATE_MODIFY_REJECTED` | free | C |
 | 4. Gate 1 | `GATE1_SUBMITTED` | free | B |
 | | `GATE1_APPROVED` | `revision`, `approved_template_hash`, `comment_hash` (optional) | B |

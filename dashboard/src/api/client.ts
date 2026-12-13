@@ -40,6 +40,7 @@ import type {
   WithdrawInvitationResult,
   WorkflowAttachment,
   WorkflowInstance,
+  WorkflowStep,
 } from "./types";
 
 /**
@@ -682,6 +683,20 @@ export function respondInstance(
   return request<InstanceDetail>(`/api/instances/${id}/respond`, {
     method: "POST",
     body: JSON.stringify(body),
+  });
+}
+
+/**
+ * Edit one run's steps while it waits at Gate 1. Only this run changes; its
+ * template does not. Each saved change is one working-copy revision.
+ */
+export function updateInstanceSteps(
+  id: string,
+  steps: WorkflowStep[],
+): Promise<InstanceDetail> {
+  return request<InstanceDetail>(`/api/instances/${encodeURIComponent(id)}/steps`, {
+    method: "PUT",
+    body: JSON.stringify({ steps }),
   });
 }
 

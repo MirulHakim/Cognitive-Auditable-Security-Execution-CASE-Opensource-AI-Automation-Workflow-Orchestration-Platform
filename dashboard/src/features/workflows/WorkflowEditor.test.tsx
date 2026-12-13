@@ -15,6 +15,7 @@ const api = vi.hoisted(() => ({
   createTemplateVersion: vi.fn(),
   getTemplate: vi.fn(),
   updateTemplate: vi.fn(),
+  updateInstanceSteps: vi.fn(),
 }));
 
 vi.mock("../../api/client", () => {
@@ -648,5 +649,90 @@ describe("File Intake sample documents", () => {
     };
     const intake = payload.steps.find((step) => step.id === "intake-1");
     expect(intake?.config.sample).toBeUndefined();
+  });
+});
+
+describe("WorkflowEditor working copy (Gate 1)", () => {
+  type SavedStep = { id: string; config: { __outgoing?: Array<Record<string, string>> } };
+
+  const aiDraft = [
+    { id: "step-1", name: "Review", type: "review" as const, description: "", config: {} },
+    {
+      id: "step-2",
+      name: "Summarise",
+      type: "llm_agent" as const,
+      description: "",
+      config: { instruction: "Summarise the case." },
+    },
+    {
+      id: "step-3",
+      name: "Send",
+      type: "gmail" as const,
+      description: "",
+      config: { recipientMode: "ai" },
+    },
+  ];
+
+  function renderRun(steps = aiDraft, onSaved = vi.fn()) {
+    render(
+      <WorkflowEditor
+        onBack={vi.fn()}
+        workingCopy={{ instanceId: "i-1", name: "Leave request", steps, revision: 0 }}
+        onWorkingCopySaved={onSaved}
+      />,
+    );
+    return onSaved;
+  }
+
+  async function saveRun(): Promise<SavedStep[]> {
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Save changes to this run" }));
+    await waitFor(() => expect(api.updateInstanceSteps).toHaveBeenCalled());
+    return api.updateInstanceSteps.mock.calls[0][1] as SavedStep[];
+  }
+
+  it("saves the edited steps to the run, never to the template", async () => {
+    api.updateInstanceSteps.mockResolvedValue({ instance: { workingCopyRevision: 1 } });
+    const onSaved = renderRun();
+
+    expect(screen.getByText("GATE 1 · THIS RUN")).toBeInTheDocument();
+    const saved = await saveRun();
+
+    expect(api.updateInstanceSteps.mock.calls[0][0]).toBe("i-1");
+    expect(saved.map((step) => step.id)).toEqual(["step-1", "step-2", "step-3"]);
+    expect(api.getTemplate).not.toHaveBeenCalled();
+    expect(api.updateTemplate).not.toHaveBeenCalled();
+    expect(api.createTemplate).not.toHaveBeenCalled();
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+  });
+
+  it("draws an AI draft's steps as wires in their stored order", async () => {
+    api.updateInstanceSteps.mockResolvedValue({ instance: {} });
+    renderRun();
+
+    const saved = await saveRun();
+
+    const wire = (step: SavedStep) =>
+      (step.config.__outgoing ?? []).map((edge) => `${edge.fromPort}->${edge.toNodeId}:${edge.toPort}`);
+    expect(wire(saved[0])).toEqual(["output->step-2:input"]);
+    expect(wire(saved[1])).toEqual(["output->step-3:input"]);
+    expect(wire(saved[2])).toEqual([]);
+  });
+
+  it("leaves the steps unwired when wires would change what runs", async () => {
+    api.updateInstanceSteps.mockResolvedValue({ instance: {} });
+    // A document after the Gmail step: read back through wires, the document
+    // (a tool of the AI step) would run before Gmail, so no wire is drawn.
+    renderRun([
+      aiDraft[0],
+      aiDraft[1],
+      aiDraft[2],
+      { id: "step-4", name: "Report", type: "document" as const, description: "", config: { title: "Report" } },
+    ]);
+
+    const saved = await saveRun();
+
+    expect(saved.map((step) => step.id)).toEqual(["step-1", "step-2", "step-3", "step-4"]);
+    expect(saved.every((step) => (step.config.__outgoing ?? []).length === 0)).toBe(true);
   });
 });

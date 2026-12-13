@@ -18,6 +18,16 @@ vi.mock("../../api/client", () => ({
     error instanceof Error ? error.message : "Something went wrong.",
 }));
 
+// The canvas editor has its own tests; here it only has to receive the run and
+// report a save back.
+const editor = vi.hoisted(() => ({ props: null as null | Record<string, unknown> }));
+vi.mock("../workflows/WorkflowEditor", () => ({
+  WorkflowEditor: (props: Record<string, unknown>) => {
+    editor.props = props;
+    return <div data-testid="editor-stub">editor</div>;
+  },
+}));
+
 const base: InstanceDetail = {
   instance: {
     instanceId: "i-1",
@@ -189,6 +199,66 @@ describe("RunDetail", () => {
       screen.getByText(/Only an operator or admin can answer this gate/),
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Approve & continue/ })).not.toBeInTheDocument();
+  });
+});
+
+describe("RunDetail Gate 1 working copy", () => {
+  const gate1 = base.pendingApproval as PendingApproval;
+  const atGate1 = withRuns([], {
+    pendingApproval: { ...gate1, step: { ...gate1.step, id: "gate_1" } },
+  });
+
+  it("lets an operator edit this run's steps at Gate 1", async () => {
+    const onNotice = vi.fn();
+    const user = userEvent.setup();
+    renderDetail(atGate1, true, onNotice);
+
+    await user.click(await screen.findByRole("button", { name: /Edit steps/ }));
+
+    expect(screen.getByTestId("editor-stub")).toBeInTheDocument();
+    expect(editor.props?.workingCopy).toMatchObject({
+      instanceId: "i-1",
+      name: "Refund case",
+      revision: 0,
+    });
+
+    // The editor saved revision 1: back to the run, with the new detail.
+    const saved: InstanceDetail = {
+      ...atGate1,
+      instance: { ...atGate1.instance, workingCopyRevision: 1 },
+    };
+    await waitFor(() =>
+      (editor.props?.onWorkingCopySaved as (detail: InstanceDetail) => void)(saved),
+    );
+
+    expect(await screen.findByTestId("working-copy")).toHaveTextContent(
+      "edited at Gate 1 (revision 1)",
+    );
+    expect(onNotice).toHaveBeenCalledWith(
+      "Steps saved for this run (revision 1). Review them, then approve Gate 1.",
+    );
+  });
+
+  it("offers no edit to a read-only user, but still shows an edit was made", async () => {
+    renderDetail(
+      { ...atGate1, instance: { ...atGate1.instance, workingCopyRevision: 2 } },
+      false,
+    );
+
+    expect(await screen.findByTestId("working-copy")).toHaveTextContent("revision 2");
+    expect(screen.queryByRole("button", { name: /Edit steps/ })).not.toBeInTheDocument();
+  });
+
+  it("offers no edit at Gate 2", async () => {
+    renderDetail(
+      withRuns([], {
+        instance: { ...base.instance, currentStep: "gate_2" },
+        pendingApproval: { ...gate1, step: { ...gate1.step, id: "gate_2" } },
+      }),
+    );
+
+    await screen.findByText(/Approval gate/);
+    expect(screen.queryByRole("button", { name: /Edit steps/ })).not.toBeInTheDocument();
   });
 });
 

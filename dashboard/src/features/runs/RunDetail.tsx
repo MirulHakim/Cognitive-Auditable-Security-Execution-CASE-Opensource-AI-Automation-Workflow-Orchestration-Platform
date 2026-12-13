@@ -16,6 +16,7 @@ import {
   FiGitBranch,
   FiShare2,
   FiDatabase,
+  FiEdit2,
   FiShield,
 } from "react-icons/fi";
 import {
@@ -34,6 +35,7 @@ import type {
   WorkflowProvenance,
 } from "../../api/types";
 import { formatDateTime } from "../../lib/format";
+import { WorkflowEditor } from "../workflows/WorkflowEditor";
 import { StatusBadge } from "./RunsView";
 
 interface RunDetailProps {
@@ -217,6 +219,8 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [busy, setBusy] = useState(false);
   const [intakeFile, setIntakeFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
+  // Gate 1 only: the canvas editor, editing this run's steps (not its template).
+  const [editingSteps, setEditingSteps] = useState(false);
 
   const refresh = useCallback(() => {
     setError(null);
@@ -326,6 +330,38 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const runsByStep = new Map(stepRuns.map((run) => [run.stepId, run]));
   const isTerminal = TERMINAL.includes(instance.status);
   const inputEntries = Object.entries(instance.input);
+  const atGate1 =
+    instance.status === "PAUSED" &&
+    pendingApproval?.kind === "approval" &&
+    pendingApproval.step.id === "gate_1";
+  const revision = instance.workingCopyRevision ?? 0;
+
+  if (editingSteps && atGate1) {
+    // The same canvas editor as the Workflows page, editing this run only.
+    return (
+      <div className="fixed inset-0 z-40 bg-background">
+        <WorkflowEditor
+          workingCopy={{
+            instanceId: instance.instanceId,
+            name: instance.templateName,
+            steps: instance.steps,
+            revision,
+          }}
+          onBack={() => setEditingSteps(false)}
+          onWorkingCopySaved={(updated) => {
+            setDetail(updated);
+            setEditingSteps(false);
+            const saved = updated.instance.workingCopyRevision ?? 0;
+            onNotice?.(
+              saved > revision
+                ? `Steps saved for this run (revision ${saved}). Review them, then approve Gate 1.`
+                : "No step changed, so nothing was saved.",
+            );
+          }}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 space-y-5 max-w-6xl mx-auto w-full">
@@ -508,6 +544,30 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               decision={pendingApproval.aiDecision}
               templateName={instance.templateName}
             />
+          )}
+
+          {atGate1 && (revision > 0 || canRespond) && (
+            <div
+              data-testid="working-copy"
+              className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/30 bg-surface p-3"
+            >
+              <p className="text-xs text-secondary">
+                {revision > 0
+                  ? `The steps of this run were edited at Gate 1 (revision ${revision}). The template is not changed.`
+                  : "You can change this run's steps before approving. The template is not changed."}
+              </p>
+              {canRespond && (
+                <button
+                  type="button"
+                  onClick={() => setEditingSteps(true)}
+                  disabled={busy}
+                  className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-strong bg-surface-hover/60 px-3 py-1.5 text-xs font-medium text-secondary hover:bg-surface-hover disabled:opacity-60"
+                >
+                  <FiEdit2 className="h-3.5 w-3.5" />
+                  Edit steps
+                </button>
+              )}
+            </div>
           )}
 
           {pendingApproval.deliveries && pendingApproval.deliveries.length > 0 && (
