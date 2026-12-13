@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import "./App.css";
 import Login from "./features/auth/Login";
 import Header from "./components/Header";
@@ -18,6 +18,8 @@ import SetupWizard, { SetupWaiting } from "./features/setup/SetupWizard";
 import type { NotificationItem } from "./components/Notification";
 import { useSession } from "./context/SessionContext";
 import { useHeartbeat } from "./hooks/usePresence";
+import { useAutoRefresh } from "./hooks/useAutoRefresh";
+import { useWorkspaceChanged } from "./lib/liveRefresh";
 import { getSetupStatus, listInstances, listTemplates } from "./api/client";
 import type { SetupStatus } from "./api/types";
 import { initials, uiRole } from "./lib/format";
@@ -158,17 +160,19 @@ export default function App() {
     }
   }, [currentTab, can]);
 
+  // A notification the operator cleared stays cleared. Without this, the next
+  // poll would bring it straight back.
+  const dismissed = useRef<Set<string>>(new Set());
+
   // Notifications are derived from real state: runs waiting for a decision and
-  // templates waiting for review.
-  useEffect(() => {
+  // templates waiting for review. A poll makes them arrive without a click.
+  const loadNotifications = useCallback(async () => {
     if (!member) return;
-    let cancelled = false;
-    Promise.all([
+    const [paused, pending] = await Promise.all([
       listInstances({ status: "PAUSED" }).catch(() => []),
       listTemplates({ status: "PENDING" }).catch(() => []),
-    ]).then(([paused, pending]) => {
-      if (cancelled) return;
-      const items: NotificationItem[] = [
+    ]);
+    const items: NotificationItem[] = [
         ...paused.map((instance) => ({
           id: `run-${instance.instanceId}`,
           title: "Approval waiting",
@@ -190,13 +194,30 @@ export default function App() {
             templateId: template.templateId,
           },
         })),
-      ];
-      setNotifications(items);
+    ];
+    // Forget a cleared item once the server no longer reports it, so the same
+    // run can notify again if it pauses a second time.
+    const live = new Set(items.map((item) => item.id));
+    dismissed.current.forEach((id) => {
+      if (!live.has(id)) dismissed.current.delete(id);
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [member, currentTab]);
+    setNotifications(items.filter((item) => !dismissed.current.has(item.id)));
+  }, [member]);
+
+  useEffect(() => {
+    void loadNotifications();
+  }, [loadNotifications, currentTab]);
+
+  const clearNotifications = () => {
+    setNotifications((current) => {
+      current.forEach((item) => dismissed.current.add(item.id));
+      return [];
+    });
+  };
+
+  useAutoRefresh(loadNotifications, 8_000, member !== null);
+  // A gate answer or a started run changes this list; do not wait for the tick.
+  useWorkspaceChanged(() => void loadNotifications());
 
   if (loading) {
     return (
@@ -298,6 +319,8 @@ export default function App() {
             onNavigateToEmployees={() => openTab("employees")}
             onNavigateToRuns={() => openTab("runs")}
             onOpenWorkflow={openWorkflow}
+            onNavigateToIntegrations={() => openTab("integrations")}
+            onNavigateToWhitelist={() => openTab("whitelist")}
           />
         );
       case "notifications":
@@ -305,7 +328,7 @@ export default function App() {
           <NotificationsView
             notifications={notifications}
             onOpen={openNotification}
-            onClearAll={() => setNotifications([])}
+            onClearAll={clearNotifications}
           />
         );
       case "workflows":
@@ -347,7 +370,7 @@ export default function App() {
         <Header
           currentUser={currentUser}
           notifications={notifications}
-          onClearNotifications={() => setNotifications([])}
+          onClearNotifications={clearNotifications}
           onOpenNotification={openNotification}
           onViewAllNotifications={openAllNotifications}
           onMenuClick={() => {

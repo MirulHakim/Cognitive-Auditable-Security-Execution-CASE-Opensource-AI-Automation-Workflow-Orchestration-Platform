@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   activateTemplate,
   archiveTemplate,
@@ -13,6 +13,7 @@ import {
 } from "../../api/client";
 import type { Member, Template, WorkflowInstance } from "../../api/types";
 import { timeAgo } from "../../lib/format";
+import { useAutoRefresh } from "../../hooks/useAutoRefresh";
 import type { WorkflowItem } from "./components/list/WorkflowTable";
 
 /**
@@ -63,11 +64,23 @@ export function useWorkflowData() {
   const [notice, setNotice] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
-  const refresh = useCallback(() => setReloadKey((key) => key + 1), []);
+  // A background reload keeps the lists current without the loading state, so
+  // the dashboard does not flash every few seconds.
+  const silentReload = useRef(false);
+
+  const refresh = useCallback((silent = false) => {
+    silentReload.current = silent;
+    setReloadKey((key) => key + 1);
+  }, []);
+
+  // Templates and runs change while the operator watches: poll, quietly.
+  useAutoRefresh(() => refresh(true), 15_000);
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
+    const silent = silentReload.current;
+    silentReload.current = false;
+    if (!silent) setLoading(true);
     Promise.all([
       listTemplates(),
       listTemplates({ archived: "true" }).catch(() => [] as Template[]),
@@ -83,10 +96,11 @@ export function useWorkflowData() {
         setError(null);
       })
       .catch((caught) => {
-        if (!cancelled) setError(errorMessage(caught));
+        // A failed background poll keeps the data that is already on screen.
+        if (!cancelled && !silent) setError(errorMessage(caught));
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled && !silent) setLoading(false);
       });
     return () => {
       cancelled = true;

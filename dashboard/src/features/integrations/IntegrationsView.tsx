@@ -4,6 +4,7 @@ import TelegramIntegrationCard from "./components/TelegramIntegrationCard";
 import GmailIntegrationCard from "./components/GmailIntegrationCard";
 import IngressListenerStatusPanel from "./components/IngressListenerStatusPanel";
 import ConfirmModal from "../../components/ConfirmModal";
+import OnboardingHint from "../../components/onboarding/OnboardingHint";
 import { useSectionTour } from "../../components/tour/useTour";
 import { INTEGRATIONS_TOUR, TOUR_SECTIONS } from "../../components/tour/tourSteps";
 import {
@@ -210,6 +211,14 @@ export const IntegrationsView: React.FC = () => {
           <FiAlertCircle className="w-4 h-4 shrink-0" />
           {actionError}
         </div>
+      )}
+
+      {status && !isLoading && !status.telegram.connected && !status.gmail.connected && (
+        <OnboardingHint
+          dataTour="integrations-start"
+          title="Start by connecting one channel"
+          body="A workflow cannot receive anything until a message can reach CASE. Connect Telegram or Gmail in one of the cards below. CASE checks the credential before it saves it."
+        />
       )}
 
       {/* Integration Cards Grid */}

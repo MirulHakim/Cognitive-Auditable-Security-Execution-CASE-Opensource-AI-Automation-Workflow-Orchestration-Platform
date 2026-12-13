@@ -379,7 +379,10 @@ const WhitelistView: React.FC = () => {
             ))}
           </div>
         ) : visibleEntries.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-subtle bg-surface/60 px-4 py-10 text-center">
+          <div
+            data-tour="whitelist-empty"
+            className="rounded-xl border border-dashed border-subtle bg-surface/60 px-4 py-10 text-center"
+          >
             <FiShield className="mx-auto h-6 w-6 text-faint" />
             <p className="mt-2 text-sm font-medium text-primary">
               {tab === "personal"
@@ -393,6 +396,19 @@ const WhitelistView: React.FC = () => {
                   ? "Add organisation-wide senders or domains every operator can rely on."
                   : "No organisation-wide sender or domain is allowed yet."}
             </p>
+            {tab === "personal" && (
+              <button
+                type="button"
+                onClick={() => {
+                  document
+                    .querySelector<HTMLInputElement>("[data-whitelist-identifier]")
+                    ?.focus();
+                }}
+                className="mt-3 inline-flex min-h-11 items-center justify-center rounded-lg bg-accent-primary px-3.5 text-xs font-semibold text-accent-contrast hover:bg-accent-primary-hover"
+              >
+                Add your first rule
+              </button>
+            )}
           </div>
         ) : (
           <ul className="space-y-3">
@@ -594,6 +610,7 @@ const AddRuleForm: React.FC<AddRuleFormProps> = ({ scope, onCreated }) => {
         <input
           id={`${scope}-identifier`}
           type="text"
+          data-whitelist-identifier
           value={identifier}
           onChange={(event) => {
             setIdentifier(event.target.value);

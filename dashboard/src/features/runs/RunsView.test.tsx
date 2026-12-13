@@ -19,6 +19,10 @@ vi.mock("../../api/client", () => ({
 
 vi.mock("./RunDetail", () => ({ default: () => <div>run detail</div> }));
 
+vi.mock("../../components/tour/useTour", () => ({
+  useSectionTour: () => ({ replay: () => undefined }),
+}));
+
 function request(overrides: Partial<IngressRequest>): IngressRequest {
   return {
     id: "c-1",

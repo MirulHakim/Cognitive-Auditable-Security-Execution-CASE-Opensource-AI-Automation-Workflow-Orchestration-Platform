@@ -101,6 +101,9 @@ describe("Workflow sidebar", () => {
     expect(panel.getByText("t-1")).toBeInTheDocument();
     expect(panel.getByText("2 steps")).toBeInTheDocument();
     expect(screen.queryByTestId("node-settings-panel")).toBeNull();
+    // Docked from tablet width up; below that it is the slide-over.
+    expect(sidebar().className).toContain("md:flex");
+    expect(sidebar().className).not.toContain("lg:flex");
   });
 
   it("selects a node, switches nodes and clears back to workflow details", async () => {
@@ -175,7 +178,7 @@ describe("Workflow sidebar", () => {
     expect(screen.queryByText("Unsaved changes")).toBeNull();
   });
 
-  it("double-click still opens the settings dialog without breaking the panel", async () => {
+  it("double-click opens the node in the right panel, never a stacked dialog", async () => {
     api.getTemplate.mockResolvedValue(template());
     renderEditor();
 
@@ -184,8 +187,8 @@ describe("Workflow sidebar", () => {
       screen.getByText("Check the request").closest("div[title]") as HTMLElement,
     );
 
-    expect(await screen.findByTestId("node-settings-modal")).toBeInTheDocument();
-    expect(screen.getByTestId("node-settings-panel")).toBeInTheDocument();
+    expect(await screen.findByTestId("node-settings-panel")).toBeInTheDocument();
+    expect(screen.queryByTestId("node-settings-modal")).toBeNull();
   });
 
   it("editing in the panel still saves through the existing flow", async () => {

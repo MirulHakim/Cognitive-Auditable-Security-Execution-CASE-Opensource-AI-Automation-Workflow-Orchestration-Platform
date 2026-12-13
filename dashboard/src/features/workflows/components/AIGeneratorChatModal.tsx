@@ -107,7 +107,7 @@ export const AIGeneratorChatModal: React.FC<AIGeneratorChatModalProps> = ({
       />
 
       {/* Chat Panel */}
-      <div className="relative w-full max-w-lg bg-surface border border-subtle rounded-2xl shadow-2xl flex flex-col max-h-[85vh] overflow-hidden z-10 animate-in fade-in zoom-in-95 duration-150">
+      <div className="relative w-full max-w-lg bg-surface border border-subtle rounded-2xl shadow-2xl flex flex-col max-h-[85dvh] overflow-hidden z-10 animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="p-4 border-b border-subtle flex items-center justify-between">
           <div className="flex items-center gap-2.5">
