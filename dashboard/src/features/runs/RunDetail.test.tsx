@@ -240,6 +240,36 @@ describe("RunDetail Gate 1 AI decision", () => {
     expect(card).toHaveTextContent("25% match");
   });
 
+  it("explains a template the AI drafted because nothing matched", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.12",
+            explanation: "The steps review the permit request.",
+            intentLabel: "permit application",
+            method: "LLM",
+            drafted: true,
+            noMatchExplanation: "None of the templates handle permits.",
+            draftName: "Beekeeping permit",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("New template drafted by the AI");
+    expect(card).toHaveTextContent("Best existing match: 12%");
+    expect(card).toHaveTextContent("Beekeeping permit");
+    expect(card).toHaveTextContent(
+      "Why no existing template: None of the templates handle permits.",
+    );
+    expect(card).toHaveTextContent("Why this draft: The steps review the permit request.");
+    expect(card).toHaveTextContent("This draft runs once, for this request only.");
+    expect(card).not.toHaveTextContent("Chosen by the AI");
+  });
+
   it("shows no AI card for a run started by hand", async () => {
     renderDetail(withRuns([]));
 

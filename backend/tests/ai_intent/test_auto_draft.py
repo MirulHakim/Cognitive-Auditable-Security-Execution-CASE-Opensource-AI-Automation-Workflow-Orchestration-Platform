@@ -1,0 +1,292 @@
+"""A NO_MATCH inbound request is drafted straight away and waits at Gate 1.
+
+Unit tests: the template service and the instance service are fakes, and the
+extraction is patched, so only the request-flow decisions are under test. The
+real database path is in tests/workflow/integration/test_auto_draft.py.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from src.ai_intent import request_flow
+from src.ai_intent.drafter import draft_template
+from src.ai_intent.extraction import ExtractionError
+from src.ai_intent.llm import LlmUnavailable
+from src.ai_intent.request_flow import DRAFT_EXPLANATION, start_request
+from src.security.models import CurrentUser, Role
+from src.standardization.schemas import MessageSource
+from src.workflow.config import get_workflow_settings
+from src.workflow.errors import upstream
+
+WS = get_workflow_settings().workspace_id
+NO_MATCH_WHY = "None of the templates handle beekeeping permits."
+DRAFT_WHY = "The steps review the permit request and summarise it for the approver."
+
+NO_MATCH_DECISION = {
+    "matched": False,
+    "reason": "NO_CONFIDENT_MATCH",
+    "candidatesChecked": 2,
+    "method": "LLM",
+    "intentLabel": "permit application",
+    "confidence": "0.12",
+    "explanation": NO_MATCH_WHY,
+}
+
+DRAFTED = {
+    "templateId": "draft-1",
+    "name": "Beekeeping permit",
+    "reviewStatus": "PENDING",
+    "isActive": False,
+}
+
+
+class _Templates:
+    """Answers select() with a NO_MATCH and generate() with a PENDING draft."""
+
+    def __init__(self, *, generated=None, error=None) -> None:
+        self._generated = {"template": DRAFTED, "reason": DRAFT_WHY} if generated is None else generated
+        self._error = error
+        self.prompts: list[str] = []
+
+    async def select(self, text, user, *, execution_id=None, selection_values=None):
+        return dict(NO_MATCH_DECISION)
+
+    async def generate(self, prompt, user, *, execution_id=None):
+        self.prompts.append(prompt)
+        if self._error is not None:
+            raise self._error
+        return self._generated
+
+
+class _Instances:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    async def start(self, **kwargs):
+        self.calls.append(kwargs)
+        return {"instance": {"instanceId": kwargs.get("instance_id")}}
+
+
+def _extraction(*, missing: list[str] | None = None):
+    return SimpleNamespace(
+        needs_clarification=bool(missing),
+        fields=lambda: {"location": "Jalan Ampang"},
+    )
+
+
+@pytest.fixture
+def extracted(monkeypatch):
+    """Patch the extraction call; the value can be swapped per test."""
+    state = {"result": _extraction(), "calls": 0}
+
+    async def fake_extract(text, llm):
+        state["calls"] += 1
+        result = state["result"]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(request_flow, "extract_request", fake_extract)
+    return state
+
+
+def _user() -> CurrentUser:
+    return CurrentUser(
+        user_id="u-1", role=Role.OPERATOR, workspace_id=WS, email="u@example.com", display_name="U"
+    )
+
+
+def _message():
+    return SimpleNamespace(
+        source=MessageSource.GMAIL,
+        subject="Permit",
+        body_text="I would like a permit for a rooftop beekeeping hive.",
+    )
+
+
+async def _start(templates, instances, *, llm=object(), request_ref=None):
+    return await start_request(
+        templates=templates,
+        instances=instances,
+        message=_message(),
+        user=_user(),
+        execution_id=str(uuid4()),
+        request_ref=request_ref,
+        auto_draft_llm=llm,
+    )
+
+
+# ---------------------------------------------------------------------------
+# A draft is made and the run waits at Gate 1
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_a_no_match_is_drafted_and_started_once(extracted):
+    templates, instances = _Templates(), _Instances()
+
+    result = await _start(templates, instances, request_ref="b" * 64)
+
+    assert result["status"] == "STARTED"
+    assert result["drafted"] is True
+    assert result["runOnce"] is True
+    call = instances.calls[0]
+    assert call["template_id"] == "draft-1"
+    assert call["run_once"] is True
+    # The AI did not select an approved template, so no AI selection is claimed.
+    assert call["ai_template_id"] is None
+    # The run keeps the ingress lineage, like a matched request.
+    assert call["request_ref"] == "b" * 64
+    assert call["source"] == "GMAIL"
+    # Grounded facts become run input fields, as for a hand-made draft.
+    assert call["case_input"]["location"] == "Jalan Ampang"
+    assert call["case_input"]["subject"] == "Permit"
+
+
+@pytest.mark.anyio
+async def test_gate_1_explains_the_draft(extracted):
+    instances = _Instances()
+
+    await _start(_Templates(), instances)
+
+    assert instances.calls[0]["ai_decision"] == {
+        "confidence": "0.12",
+        "explanation": DRAFT_WHY,
+        "intentLabel": "permit application",
+        "method": "LLM",
+        "drafted": True,
+        "noMatchExplanation": NO_MATCH_WHY,
+        "draftName": "Beekeeping permit",
+    }
+
+
+@pytest.mark.anyio
+async def test_a_draft_without_a_reason_still_says_what_happened(extracted):
+    instances = _Instances()
+
+    await _start(_Templates(generated={"template": DRAFTED, "reason": None}), instances)
+
+    assert instances.calls[0]["ai_decision"]["explanation"] == DRAFT_EXPLANATION
+
+
+@pytest.mark.anyio
+async def test_the_draft_prompt_carries_only_the_extracted_facts(extracted):
+    templates = _Templates()
+
+    await _start(templates, _Instances())
+
+    assert "- location: Jalan Ampang" in templates.prompts[0]
+    assert "invent nothing else" in templates.prompts[0]
+
+
+# ---------------------------------------------------------------------------
+# No draft can be made: the request stays a plain NO_MATCH
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_without_auto_draft_a_no_match_starts_nothing(extracted):
+    templates, instances = _Templates(), _Instances()
+
+    result = await _start(templates, instances, llm=None)
+
+    assert result["status"] == "NO_MATCH"
+    assert result["explanation"] == NO_MATCH_WHY
+    assert extracted["calls"] == 0
+    assert instances.calls == []
+
+
+@pytest.mark.anyio
+async def test_a_request_missing_details_is_not_drafted(extracted):
+    extracted["result"] = _extraction(missing=["location"])
+    templates, instances = _Templates(), _Instances()
+
+    result = await _start(templates, instances)
+
+    assert result["status"] == "NO_MATCH"
+    assert templates.prompts == []
+    assert instances.calls == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "failure",
+    [LlmUnavailable("OLLAMA_UNAVAILABLE"), ExtractionError("EXTRACTION_INVALID", "bad answer")],
+)
+async def test_an_unreadable_request_is_not_drafted(extracted, failure):
+    extracted["result"] = failure
+    instances = _Instances()
+
+    result = await _start(_Templates(), instances)
+
+    assert result["status"] == "NO_MATCH"
+    assert instances.calls == []
+
+
+@pytest.mark.anyio
+async def test_a_failed_draft_is_not_started(extracted):
+    instances = _Instances()
+    failing = _Templates(error=upstream("AI template generation failed.", {"reason": "OLLAMA_UNAVAILABLE"}))
+
+    result = await _start(failing, instances)
+
+    assert result["status"] == "NO_MATCH"
+    assert instances.calls == []
+
+
+@pytest.mark.anyio
+async def test_a_draft_that_asks_a_question_is_not_started(extracted):
+    instances = _Instances()
+    asking = _Templates(generated={"needsClarification": True, "question": "Which road?"})
+
+    result = await _start(asking, instances)
+
+    assert result["status"] == "NO_MATCH"
+    assert instances.calls == []
+
+
+@pytest.mark.anyio
+async def test_an_active_draft_is_refused(extracted):
+    instances = _Instances()
+    active = {**DRAFTED, "reviewStatus": "APPROVED", "isActive": True}
+
+    result = await _start(_Templates(generated={"template": active, "reason": DRAFT_WHY}), instances)
+
+    assert result["status"] == "NO_MATCH"
+    assert instances.calls == []
+
+
+# ---------------------------------------------------------------------------
+# The drafter passes the model's reason along
+# ---------------------------------------------------------------------------
+
+
+class _DraftLlm:
+    def __init__(self, answer) -> None:
+        self._answer = answer
+
+    async def generate_json(self, *args, **kwargs):
+        return self._answer
+
+
+@pytest.mark.anyio
+async def test_the_drafter_keeps_the_model_reason():
+    draft, question = await draft_template(
+        "permit request", [], _DraftLlm({"name": "Permit", "steps": [], "reason": DRAFT_WHY})
+    )
+
+    assert question is None
+    assert draft == {"name": "Permit", "steps": [], "reason": DRAFT_WHY}
+
+
+@pytest.mark.anyio
+async def test_the_drafter_ignores_a_reason_that_is_not_text():
+    draft, _ = await draft_template(
+        "permit request", [], _DraftLlm({"name": "Permit", "steps": [], "reason": 7})
+    )
+
+    assert draft == {"name": "Permit", "steps": []}

@@ -8,6 +8,14 @@ Classification and the run it starts share that id, which is also the LangGraph
 D2: after NO_MATCH an operator may draft a template and pass it as
 `draft_template_id`; it runs once under Gate 1 and stays PENDING, so it is not
 offered to later requests until it is approved.
+
+With `auto_draft` (inbound Gmail/Telegram requests), a NO_MATCH drafts that
+template straight away instead of waiting for an operator: the same extraction,
+the same catalogue/business-rule validation, the same run-once rule. The run
+still stops at Gate 1, where the approver reads why no template fitted and why
+the draft does. When a draft cannot be made (the model is down, or the request
+lacks details only its sender could give), the request stays a plain NO_MATCH
+and the operator can still draft it by hand.
 """
 
 from __future__ import annotations
@@ -23,13 +31,19 @@ from ..audit.port import AuditLogger, NullAuditLogger, ProvenanceSealer
 from ..security.models import CurrentUser
 from ..standardization.schemas import StandardMessage
 from ..workflow.config import get_workflow_settings
-from ..workflow.errors import conflict, not_found
+from ..workflow.errors import WorkflowError, conflict, not_found
+from .extraction import ExtractionError, extract_request
+from .llm import LlmUnavailable
+from .matcher import EXPLANATION_LIMIT
 from .selection import audit_source, message_values
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids an import cycle
     from ..storage.database import Database
     from ..workflow.instance_service import InstanceService
     from ..workflow.template_service import TemplateService
+    from .llm import LlmClient
+
+DRAFT_EXPLANATION = "The AI drafted these steps for this request."
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +75,88 @@ def ai_decision_of(decision: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def draft_prompt(text: str, facts: Mapping[str, str]) -> str:
+    """The drafting prompt: the request plus only the facts it states."""
+    fact_lines = "\n".join(f"- {field}: {value}" for field, value in facts.items()) or "- none"
+    return (
+        f"{text.strip()}\n\n"
+        "Facts extracted from the request (use only these; invent nothing else):\n"
+        f"{fact_lines}"
+    )
+
+
+def _short(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.split())[:EXPLANATION_LIMIT].strip()
+    return text or None
+
+
+def drafted_decision_of(
+    decision: Mapping[str, Any], template: Mapping[str, Any], reason: Any
+) -> dict[str, Any]:
+    """Gate 1 for an AI draft: why no template fitted, and why this draft does.
+
+    `confidence` stays the best existing template's score, so the approver sees
+    how far the closest approved template was from this request.
+    """
+    return {
+        **ai_decision_of(decision),
+        "method": "LLM",
+        "drafted": True,
+        "noMatchExplanation": decision.get("explanation"),
+        "explanation": _short(reason) or DRAFT_EXPLANATION,
+        "draftName": template.get("name"),
+    }
+
+
+async def auto_draft(
+    *,
+    templates: "TemplateService",
+    llm: "LlmClient",
+    text: str,
+    user: CurrentUser,
+    execution_id: str,
+) -> tuple[dict[str, Any], dict[str, str], Any] | None:
+    """Draft a PENDING template for one unmatched request, or None.
+
+    Returns (template, facts, reason). None means no draft could be made: the
+    model is unreachable or answered badly, the request lacks details that only
+    its sender could supply, or the draft failed validation. The caller then
+    keeps the plain NO_MATCH, which an operator can still draft by hand.
+    """
+    try:
+        extraction = await extract_request(text, llm)
+    except ExtractionError as exc:
+        logger.info("request.auto_draft.skipped reason=%s", exc.code)
+        return None
+    except LlmUnavailable as exc:
+        logger.info("request.auto_draft.skipped reason=%s", exc.reason_code)
+        return None
+    if extraction.needs_clarification:
+        logger.info("request.auto_draft.skipped reason=NEEDS_CLARIFICATION")
+        return None
+
+    facts = extraction.fields()
+    try:
+        generated = await templates.generate(
+            draft_prompt(text, facts), user, execution_id=execution_id
+        )
+    except WorkflowError as exc:
+        logger.info("request.auto_draft.skipped reason=%s", exc.code)
+        return None
+    if generated.get("needsClarification"):
+        logger.info("request.auto_draft.skipped reason=NEEDS_CLARIFICATION")
+        return None
+
+    template = generated["template"]
+    if template.get("reviewStatus") != "PENDING" or template.get("isActive"):
+        # Defence in depth: a request draft never skips human review.
+        logger.warning("request.auto_draft.refused reason=NOT_PENDING")
+        return None
+    return template, facts, generated.get("reason")
+
+
 async def start_request(
     *,
     templates: "TemplateService",
@@ -72,6 +168,7 @@ async def start_request(
     input_override: dict[str, str] | None = None,
     request_ref: str | None = None,
     std_message_output_hash: str | None = None,
+    auto_draft_llm: "LlmClient | None" = None,
 ) -> dict[str, Any]:
     """Classify the request, then start the matching (or drafted) template.
 
@@ -83,6 +180,10 @@ async def start_request(
     forwarded to the run, whose own JOB_RECEIVED carries them, so the sealed
     provenance objective resolves to the originating request. A web-app call
     passes neither; nothing is hashed here to fill them in.
+
+    `auto_draft_llm` turns on drafting for a NO_MATCH (inbound requests): the
+    draft runs once and waits at Gate 1 like a hand-made draft. Without it, or
+    when no draft can be made, a NO_MATCH starts nothing.
     """
     # Validate the id before any audit write: an AI decision recorded under an
     # id that cannot be an execution id would be an orphan in the chain.
@@ -102,7 +203,26 @@ async def start_request(
         execution_id=run_id,
         selection_values=message_values(message),
     )
+    run_input = input_override or case_input(message)
+    ai_decision: dict[str, Any] | None = None
+    drafted = False
     if not decision.get("matched"):
+        if draft_template_id is None and auto_draft_llm is not None:
+            made = await auto_draft(
+                templates=templates,
+                llm=auto_draft_llm,
+                text=request_text(message),
+                user=user,
+                execution_id=run_id,
+            )
+            if made is not None:
+                template, facts, reason = made
+                draft_template_id = str(template["templateId"])
+                # Each grounded fact is also a run input field, as for a
+                # hand-made draft, so a drafted validation step can execute.
+                run_input = {**run_input, **facts}
+                ai_decision = drafted_decision_of(decision, template, reason)
+                drafted = True
         if draft_template_id is None:
             return {
                 "status": "NO_MATCH",
@@ -116,10 +236,11 @@ async def start_request(
     else:
         template_id = str(decision["templateId"])
         run_once = False
+        ai_decision = ai_decision_of(decision)
 
     detail = await instances.start(
         template_id=template_id,
-        case_input=input_override or case_input(message),
+        case_input=run_input,
         user=user,
         run_once=run_once,
         source=source,
@@ -127,13 +248,14 @@ async def start_request(
         instance_id=run_id,
         request_ref=request_ref,
         std_message_output_hash=std_message_output_hash,
-        ai_decision=ai_decision_of(decision) if decision.get("matched") else None,
+        ai_decision=ai_decision,
     )
     return {
         "status": "STARTED",
         "executionId": run_id,
         "templateId": template_id,
         "runOnce": run_once,
+        "drafted": drafted,
         "instance": detail,
     }
 

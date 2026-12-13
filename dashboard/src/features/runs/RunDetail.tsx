@@ -111,6 +111,46 @@ const AiDecisionCard: React.FC<{ decision: AiDecision; templateName: string }> =
 }) => {
   const percent = confidencePercent(decision.confidence);
   const byKeywords = decision.method === "TOKENS";
+  if (decision.drafted) {
+    return (
+      <div
+        data-testid="ai-decision"
+        className="mt-3 rounded-lg border border-accent-primary/30 bg-surface p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[10px] uppercase tracking-wider text-faint flex items-center gap-1.5">
+            <FiCpu className="w-3.5 h-3.5" />
+            New template drafted by the AI
+          </span>
+          <span className="rounded-full border border-subtle px-2 py-0.5 text-[11px] text-muted">
+            Best existing match: {percent}%
+          </span>
+        </div>
+        <p className="mt-2 text-sm font-medium text-primary">
+          {decision.draftName || templateName}
+        </p>
+        {decision.intentLabel && (
+          <p className="mt-0.5 text-[11px] text-muted">Request type: {decision.intentLabel}</p>
+        )}
+        {decision.noMatchExplanation && (
+          <p className="mt-2 text-xs text-secondary">
+            <span className="font-semibold">Why no existing template: </span>
+            {decision.noMatchExplanation}
+          </p>
+        )}
+        {decision.explanation && (
+          <p className="mt-1 text-xs text-secondary">
+            <span className="font-semibold">Why this draft: </span>
+            {decision.explanation}
+          </p>
+        )}
+        <p className="mt-2 text-[10px] text-faint">
+          This draft runs once, for this request only. Approve it on the Workflows
+          page before later requests can use it.
+        </p>
+      </div>
+    );
+  }
   return (
     <div
       data-testid="ai-decision"

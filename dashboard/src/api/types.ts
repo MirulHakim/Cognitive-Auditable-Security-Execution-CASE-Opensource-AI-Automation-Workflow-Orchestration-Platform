@@ -408,6 +408,14 @@ export interface AiDecision {
   intentLabel: string | null;
   /** "LLM" when the model chose; "TOKENS" for the keyword fallback. */
   method: string | null;
+  /**
+   * True when no approved template fitted and the AI drafted this one. Then
+   * `confidence` is the best existing template's score and `explanation` says
+   * why the draft fits; `noMatchExplanation` says why nothing existing did.
+   */
+  drafted?: boolean;
+  noMatchExplanation?: string | null;
+  draftName?: string | null;
 }
 
 export interface PendingApproval {

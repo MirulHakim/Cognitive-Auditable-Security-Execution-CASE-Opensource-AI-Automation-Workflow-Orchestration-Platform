@@ -21,7 +21,7 @@ from ..workflow.context import WorkflowContext, get_workflow_context
 from ..workflow.errors import conflict, unprocessable, upstream
 from .extraction import ExtractionError, extract_request
 from .llm import LlmUnavailable, get_llm_client
-from .request_flow import reject_request, start_draft
+from .request_flow import draft_prompt, reject_request, start_draft
 
 router = APIRouter(prefix="/api/ai", tags=["ai"])
 
@@ -95,7 +95,10 @@ async def request_specific_draft(
     _start_permission: CurrentUser = Depends(require_permission(START_RUNS)),
     context: WorkflowContext = Depends(get_workflow_context),
 ):
-    """Draft a template for one unmatched request, only when asked (P1/D2).
+    """Draft a template for one unmatched request when an operator asks (P1/D2).
+
+    Inbound Gmail/Telegram requests are drafted automatically on NO_MATCH
+    (request_flow.auto_draft); this route covers the ones that could not be.
 
     Steps, in order: refuse a request that already owns a run (one draft per
     request), extract structured fields from the request text, ask a clarifying
@@ -139,17 +142,8 @@ async def request_specific_draft(
         )
 
     facts = extraction.fields()
-    fact_lines = (
-        "\n".join(f"- {field}: {value}" for field, value in facts.items())
-        or "- none"
-    )
-    prompt = (
-        f"{body.text.strip()}\n\n"
-        "Facts extracted from the request (use only these; invent nothing else):\n"
-        f"{fact_lines}"
-    )
     generated = await context.template_service.generate(
-        prompt, user, execution_id=run_id
+        draft_prompt(body.text, facts), user, execution_id=run_id
     )
     if generated.get("needsClarification"):
         return _json(

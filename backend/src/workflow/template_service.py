@@ -235,6 +235,10 @@ class TemplateService:
         if question is not None:
             return {"needsClarification": True, "question": question}
 
+        # The model's reason is shown at Gate 1 only: it is not part of the
+        # template, its hash or the audit record.
+        reason = draft.pop("reason", None)
+
         try:
             request = CreateTemplateRequest.model_validate(draft)
         except Exception:
@@ -326,7 +330,7 @@ class TemplateService:
                 source="SYSTEM",
                 execution_id=run_id,
             )
-        return {"template": template}
+        return {"template": template, "reason": reason}
 
     # -- reads ---------------------------------------------------------
 

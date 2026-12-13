@@ -86,7 +86,9 @@ const Facts: React.FC<{ extraction: RequestExtraction }> = ({ extraction }) => (
 /**
  * One operator action: draft a template for a single unmatched request.
  *
- * Nothing is drafted automatically when matching finds no template. The request
+ * Inbound Gmail/Telegram requests are drafted automatically on NO_MATCH (see
+ * ai_intent/request_flow.auto_draft); this modal covers the ones the AI could
+ * not draft, and requests from elsewhere. The request
  * text is read in English or Malay, missing details get a question first, and the
  * saved draft stays pending and inactive: it runs once for this request and a
  * human must approve it before a later request can match it.
@@ -157,10 +159,11 @@ export const RequestDraftModal: React.FC<RequestDraftModalProps> = ({
 
         <form onSubmit={submit} className="p-4 space-y-3 overflow-y-auto">
           <p className="text-xs text-muted leading-relaxed">
-            An unmatched request is never drafted automatically. Paste the request
-            reference from the classification result, then the request itself
-            (English or Malay). The AI asks for anything it cannot read, and the
-            draft stays pending and inactive until a person approves it.
+            An unmatched email or Telegram request is drafted automatically when
+            the AI can read it. Use this for one it could not draft: paste the
+            request reference from the classification result, then the request
+            itself (English or Malay). The AI asks for anything it cannot read, and
+            the draft stays pending and inactive until a person approves it.
           </p>
 
           <label className="block">
