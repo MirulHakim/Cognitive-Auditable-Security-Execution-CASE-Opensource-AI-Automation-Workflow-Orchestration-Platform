@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { InstanceDetail, PendingApproval, StepRun } from "../../api/types";
@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
   cancelInstance: vi.fn(),
   uploadIntake: vi.fn(),
   openInstanceDocument: vi.fn(),
+  listWhitelist: vi.fn(),
 }));
 
 vi.mock("../../api/client", () => ({
@@ -85,6 +86,11 @@ function renderDetail(detail: InstanceDetail, canRespond = true, onNotice = vi.f
 }
 
 beforeEach(() => {
+  api.listWhitelist.mockResolvedValue({
+    workspaceEntries: [],
+    personalEntries: [],
+    canManageWorkspace: false,
+  });
   api.respondInstance.mockResolvedValue({
     ...base,
     instance: { ...base.instance, status: "COMPLETED", currentStep: null },
@@ -199,6 +205,179 @@ describe("RunDetail", () => {
       screen.getByText(/Only an operator or admin can answer this gate/),
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Approve & continue/ })).not.toBeInTheDocument();
+  });
+});
+
+describe("RunDetail Gate 2 recipient choice", () => {
+  function gate2With(deliveries: PendingApproval["deliveries"]): InstanceDetail {
+    const gate2: PendingApproval = {
+      kind: "approval",
+      instanceId: "i-1",
+      stepNumber: 4,
+      totalSteps: 4,
+      step: { id: "gate_2", name: "Gate 2 — approve delivery", type: "review", description: "" },
+      deliveries,
+    };
+    return withRuns([], {
+      instance: { ...base.instance, currentStep: "gate_2" },
+      pendingApproval: gate2,
+    });
+  }
+
+  beforeEach(() => {
+    api.listWhitelist.mockResolvedValue({
+      workspaceEntries: [
+        {
+          id: "w-1",
+          scope: "WORKSPACE",
+          channel: "GMAIL",
+          matchType: "EXACT",
+          identifier: "ai.pick@example.com",
+          label: null,
+          createdBy: "u-admin",
+          createdAt: "2026-12-01T00:00:00Z",
+        },
+        {
+          id: "w-2",
+          scope: "WORKSPACE",
+          channel: "GMAIL",
+          matchType: "EXACT",
+          identifier: "finance@example.com",
+          label: null,
+          createdBy: "u-admin",
+          createdAt: "2026-12-01T00:00:00Z",
+        },
+        {
+          id: "w-3",
+          scope: "WORKSPACE",
+          channel: "GMAIL",
+          matchType: "DOMAIN",
+          identifier: "@example.com",
+          label: null,
+          createdBy: "u-admin",
+          createdAt: "2026-12-01T00:00:00Z",
+        },
+        {
+          id: "w-4",
+          scope: "WORKSPACE",
+          channel: "TELEGRAM",
+          matchType: "EXACT",
+          identifier: "-100123",
+          label: null,
+          createdBy: "u-admin",
+          createdAt: "2026-12-01T00:00:00Z",
+        },
+      ],
+      personalEntries: [],
+      canManageWorkspace: true,
+    });
+  });
+
+  it("shows the AI suggestion first and sends a whitelisted override", async () => {
+    const user = userEvent.setup();
+    renderDetail(
+      gate2With([
+        {
+          stepId: "send-1",
+          channel: "GMAIL",
+          mode: "ai",
+          resolved: true,
+          recipient: "ai.pick@example.com",
+          suggestedRecipient: "ai.pick@example.com",
+        },
+      ]),
+    );
+
+    expect(await screen.findByText(/AI suggested recipient/)).toBeInTheDocument();
+    const select = screen.getByRole("combobox");
+    const options = within(select)
+      .getAllByRole("option")
+      .map((option) => option.textContent);
+    // The AI suggestion is first; a domain rule is not a destination.
+    expect(options[0]).toBe("Recommended — ai.pick@example.com");
+    expect(options).toContain("finance@example.com");
+    expect(options).not.toContain("@example.com");
+
+    // The dropdown starts on the AI suggestion; the reviewer switches to a
+    // manual pick first, then chooses another whitelisted address.
+    await user.click(screen.getByRole("button", { name: /Choose recipient/ }));
+    await user.selectOptions(select, "finance@example.com");
+    await user.click(screen.getByRole("button", { name: /Approve & continue/ }));
+
+    expect(api.respondInstance).toHaveBeenCalledWith("i-1", {
+      approved: true,
+      comments: undefined,
+      deliveries: { "send-1": "finance@example.com" },
+    });
+  });
+
+  it("keeps the AI choice when the reviewer leaves it on auto", async () => {
+    const user = userEvent.setup();
+    renderDetail(
+      gate2With([
+        {
+          stepId: "send-1",
+          channel: "GMAIL",
+          mode: "ai",
+          resolved: true,
+          recipient: "ai.pick@example.com",
+          suggestedRecipient: "ai.pick@example.com",
+        },
+      ]),
+    );
+
+    await screen.findByText(/AI suggested recipient/);
+    await user.click(screen.getByRole("button", { name: /Approve & continue/ }));
+
+    expect(api.respondInstance).toHaveBeenCalledWith("i-1", {
+      approved: true,
+      comments: undefined,
+    });
+  });
+
+  it("offers only Telegram ids for a Telegram delivery", async () => {
+    renderDetail(
+      gate2With([
+        {
+          stepId: "send-2",
+          channel: "TELEGRAM",
+          mode: "ai",
+          resolved: true,
+          recipient: "-100123",
+          suggestedRecipient: "-100123",
+        },
+      ]),
+    );
+
+    const select = await screen.findByRole("combobox");
+    const options = within(select)
+      .getAllByRole("option")
+      .map((option) => option.textContent);
+    expect(options).toEqual(["Recommended — -100123"]);
+    expect(
+      screen.getByText(/Send to a whitelisted Telegram chat id/),
+    ).toBeInTheDocument();
+  });
+  it("drops the tg: prefix from a Telegram suggestion", async () => {
+    renderDetail(
+      gate2With([
+        {
+          stepId: "send-2",
+          channel: "TELEGRAM",
+          mode: "ai",
+          resolved: true,
+          recipient: "tg:1103193915",
+          suggestedRecipient: "tg:1103193915",
+        },
+      ]),
+    );
+
+    const select = await screen.findByRole("combobox");
+    const options = within(select)
+      .getAllByRole("option")
+      .map((option) => option.textContent);
+    expect(options[0]).toBe("Recommended — 1103193915");
+    expect(options).not.toContain("Recommended — tg:1103193915");
   });
 });
 

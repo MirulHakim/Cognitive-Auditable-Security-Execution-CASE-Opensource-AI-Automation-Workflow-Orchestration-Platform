@@ -30,6 +30,7 @@ from ..audit.catalogue import AuditAction
 from ..audit.port import AuditLogger, NullAuditLogger
 from ..security.models import CurrentUser
 from ..security.services import VaultService
+from ..security.whitelist import WhitelistStore, evaluate_ingress
 from ..standardization.utils import sha256_hex
 from ..storage.database import Database
 from .config import get_workflow_settings
@@ -149,6 +150,9 @@ class InstanceService:
         self._llm = llm
         self._vault = vault
         self._audit = audit or NullAuditLogger()
+        # Gate 2 destinations are checked with the same layered evaluator the
+        # ingress gate uses: workspace rules, then the reviewer's own rules.
+        self._whitelist = WhitelistStore(database)
         self.settings = get_workflow_settings()
         self._leases = leases
         # Phase 1: the fence is on only when the app says so AND a lease
@@ -391,7 +395,14 @@ class InstanceService:
 
     @staticmethod
     def _destination_mode(payload: dict[str, Any]) -> str:
-        """Audit vocabulary for who chose the destination."""
+        """Audit vocabulary for who chose the destination.
+
+        Delivery already resolved this (a Gate 2 reviewer overrides it), so its
+        answer wins; `recipientMode` is the fallback for older rows.
+        """
+        decided = str(payload.get("destinationMode") or "").strip().upper()
+        if decided in {"MANUAL", "AI_DECIDED"}:
+            return decided
         mode = str(payload.get("recipientMode") or "manual").strip().lower()
         return "AI_DECIDED" if mode == "ai" else "MANUAL"
 
@@ -504,6 +515,7 @@ class InstanceService:
             except DeliveryError as exc:
                 previews.append(
                     {
+                        "stepId": str(step.get("id")),
                         "channel": channel,
                         "mode": mode,
                         "resolved": False,
@@ -513,9 +525,12 @@ class InstanceService:
                 continue
             previews.append(
                 {
+                    "stepId": str(step.get("id")),
                     "channel": plan.channel,
                     "mode": plan.mode,
                     "resolved": True,
+                    # What the send will use if the reviewer keeps this choice.
+                    "suggestedRecipient": plan.recipient,
                     "recipient": plan.recipient,
                     "subject": plan.subject,
                     "bodyPreview": plan.body[:600],
@@ -524,6 +539,109 @@ class InstanceService:
                 }
             )
         return previews
+
+    async def _review_delivery_choices(
+        self,
+        instance_id: str,
+        requested: dict[str, str],
+        user: CurrentUser,
+    ) -> tuple[dict[str, str], dict[str, Any]]:
+        """Check the Gate 2 destinations a reviewer picked.
+
+        A reviewer may only send to an address or chat id that the workspace or
+        their own whitelist already allows (the same layered evaluator as the
+        ingress gate). An unknown step, an empty value or an unlisted
+        destination is refused: the run never guesses a destination and never
+        silently drops the choice.
+
+        Returns the cleaned choices and the audit summary of the modes.
+        """
+        instance = await self._instances.get(instance_id)
+        if instance is None:
+            raise not_found(f"Workflow instance {instance_id} not found.")
+        if instance.get("status") != "PAUSED" or instance.get("currentStep") != "gate_2":
+            raise conflict(
+                "Delivery choices can only be made at Gate 2.",
+                {"instanceStatus": instance.get("status")},
+            )
+
+        terminal = {
+            str(step.get("id")): step
+            for step in instance.get("steps") or []
+            if step.get("type") in TERMINAL_TYPES
+        }
+        unknown = sorted(set(requested) - set(terminal))
+        if unknown:
+            raise unprocessable(
+                "That step is not a delivery step of this run.",
+                {"stepIds": unknown},
+            )
+
+        runs = await self._instances.step_runs(instance_id)
+        events = [
+            {
+                "stepType": run.get("stepType"),
+                "status": run.get("status"),
+                "result": run.get("result") or {},
+            }
+            for run in runs
+        ]
+        ai_text = latest_ai_text(events)
+        case_input = dict(instance.get("input") or {})
+
+        cleaned: dict[str, str] = {}
+        modes: list[str] = []
+        changed = False
+        for step_id, step in terminal.items():
+            configured = str(
+                (step.get("config") or {}).get("recipientMode") or "manual"
+            ).strip().lower()
+            chosen = requested.get(step_id)
+            if chosen is None:
+                modes.append("AI_DECIDED" if configured == "ai" else "MANUAL")
+                continue
+
+            channel = "GMAIL" if step.get("type") == "gmail" else "TELEGRAM"
+            try:
+                suggestion = resolve_plan(
+                    step,
+                    case_input=case_input,
+                    ai_text=ai_text,
+                    prior_events=events,
+                ).recipient
+            except DeliveryError:
+                suggestion = ""
+
+            decided = await evaluate_ingress(
+                store=self._whitelist,
+                workspace_id=str(self.settings.workspace_id),
+                operator_id=user.user_id,
+                channel=channel,
+                sender_identifier=chosen,
+            )
+            if not decided.allowed:
+                raise unprocessable(
+                    "This recipient is not on the workspace or personal whitelist.",
+                    {"stepId": step_id, "reasonCode": decided.reason_code},
+                )
+
+            same = (
+                chosen.lower() == suggestion.lower()
+                if channel == "GMAIL"
+                else chosen == suggestion
+            )
+            changed = changed or (not suggestion) or (not same)
+            cleaned[step_id] = chosen
+            modes.append("MANUAL")
+
+        summary: dict[str, Any] = {}
+        if modes:
+            summary = {
+                "delivery_count": len(modes),
+                "destination_mode": modes[0] if len(set(modes)) == 1 else "MIXED",
+                "recipient_changed_by_human": changed,
+            }
+        return cleaned, summary
 
     def pending_gate(self, instance: dict[str, Any]) -> dict[str, Any] | None:
         if instance.get("status") != "PAUSED":
@@ -877,10 +995,33 @@ class InstanceService:
         approved: bool,
         comments: str | None,
         user: CurrentUser,
+        deliveries: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         comment_hash = self._comment_hash(comments)
         decision = {"approved": approved, "by": user.user_id, "comments": comments}
         modified = False
+
+        # Gate 2: a reviewer may replace the AI's destination with one from the
+        # whitelist. The choice is checked before the decision transaction, so
+        # an unlisted address fails without touching the run.
+        choices: dict[str, str] = {}
+        choice_summary: dict[str, Any] = {}
+        if approved:
+            pre = await self._instances.get(instance_id)
+            at_gate2 = (
+                pre is not None
+                and pre.get("status") == "PAUSED"
+                and pre.get("currentStep") == "gate_2"
+            )
+            if at_gate2:
+                choices, choice_summary = await self._review_delivery_choices(
+                    instance_id, deliveries or {}, user
+                )
+            elif deliveries:
+                raise conflict(
+                    "Delivery choices can only be made at Gate 2.",
+                    {"instanceStatus": (pre or {}).get("status")},
+                )
 
         # Claim the decision under a row lock. The status change, the step run
         # and the audit rows share one transaction, so two people answering the
@@ -1021,6 +1162,10 @@ class InstanceService:
                 # must never be recorded as a Gate 2 decision.
                 action = AuditAction.GATE2_APPROVED if approved else AuditAction.GATE2_REJECTED
                 details = {"document_hash": await self._latest_document_hash(instance_id)}
+                if approved:
+                    # Where each send goes, and whether a person replaced the
+                    # AI's pick. Names and counts only: never the destination.
+                    details.update(choice_summary)
                 if comment_hash:
                     details["comment_hash"] = comment_hash
                 await self._log(
@@ -1083,6 +1228,11 @@ class InstanceService:
                 "The working copy changed after approval; execution was refused.",
                 {"instanceId": instance_id, "reasonCode": "WORKING_COPY_MODIFIED"},
             )
+
+        if choices:
+            # The engine resumes with this decision, so the deliver step sends
+            # to the reviewer's destination instead of the AI's.
+            decision["deliveries"] = dict(choices)
 
         if not approved:
             await self._seal(instance_id)
@@ -1571,6 +1721,9 @@ class InstanceService:
                         "size_bytes": payload.get("size_bytes")
                         or payload.get("bytes"),
                         "placeholder_count": payload.get("placeholderCount"),
+                        # AUTO or PATTERN only: the file name itself may hold
+                        # request subjects, so it never reaches the audit log.
+                        "naming_mode": payload.get("namingMode"),
                         "workflow_instance_id": instance_id,
                     },
                     session=tx,
@@ -1592,6 +1745,9 @@ class InstanceService:
                         # both keys carry the same SHA-256, never the address.
                         "recipient_hash": recipient_hash,
                         "identifier_hash": recipient_hash,
+                        "recipient_changed_by_human": bool(
+                            payload.get("recipientChangedByHuman")
+                        ),
                         "attachment_count": int(payload.get("attachmentCount") or 0),
                         "attachment_ids": [
                             str(item) for item in (payload.get("attachmentIds") or [])

@@ -12,6 +12,7 @@ import type {
   DocumentTemplate,
   DocumentsResponse,
   GeneratedDocument,
+  GeneratedDocumentPreview,
   HardRevokeResult,
   HeartbeatResult,
   IngressRequest,
@@ -711,7 +712,12 @@ export function startInstance(body: {
 
 export function respondInstance(
   id: string,
-  body: { approved: boolean; comments?: string },
+  body: {
+    approved: boolean;
+    comments?: string;
+    /** Gate 2 only: step id -> the whitelisted recipient the reviewer chose. */
+    deliveries?: Record<string, string>;
+  },
 ): Promise<InstanceDetail> {
   return request<InstanceDetail>(`/api/instances/${id}/respond`, {
     method: "POST",
@@ -868,6 +874,24 @@ export async function downloadDocument(
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+/** Plain text of one generated document, for the library preview. */
+export async function previewGeneratedDocument(
+  documentId: string,
+): Promise<GeneratedDocumentPreview> {
+  const payload = await request<{ preview: GeneratedDocumentPreview }>(
+    `/api/documents/generated/${encodeURIComponent(documentId)}/preview`,
+  );
+  return payload.preview;
+}
+
+/** Removes one generated document, its row and its stored file. */
+export async function deleteGeneratedDocument(documentId: string): Promise<void> {
+  await request<{ deleted: boolean }>(
+    `/api/documents/generated/${encodeURIComponent(documentId)}`,
+    { method: "DELETE" },
+  );
 }
 
 /** Test-fills a template with sample values without creating a workflow run. */

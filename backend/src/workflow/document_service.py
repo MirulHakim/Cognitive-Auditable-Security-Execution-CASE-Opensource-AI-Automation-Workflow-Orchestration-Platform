@@ -26,12 +26,16 @@ from .config import get_workflow_settings
 from .document_engine import (
     EXTENSION_BY_FORMAT,
     MIME_BY_FORMAT,
+    NAMING_PATTERN,
     DocumentError,
+    auto_document_name,
     compile_custom_document,
     compile_document,
     custom_schema,
     extract_template_schema,
     managed_root,
+    naming_mode,
+    preview_document,
     remove_stored_file,
     render_filename,
     resolve_stored_path,
@@ -39,6 +43,7 @@ from .document_engine import (
     store_file,
     synthesize_custom_payload,
     synthesize_payload,
+    take_suggested_filename,
 )
 from .document_repo import DocumentRepo, generated_to_json, template_to_json
 
@@ -234,6 +239,25 @@ class DocumentService:
             raise DocumentError("DOCUMENT_NOT_FOUND", "That document was not found.", 404)
         return row
 
+    async def preview_generated(self, document_id: str, user: CurrentUser) -> dict[str, Any]:
+        """Readable text of one generated document, for the library preview."""
+        row = await self.get_generated_row(document_id, user)
+        path = resolve_stored_path(str(row.get("storage_path") or ""))
+        data = await anyio.to_thread.run_sync(path.read_bytes)
+        result = await anyio.to_thread.run_sync(
+            partial(preview_document, str(row.get("format") or ""), data)
+        )
+        return {"documentId": document_id, "name": row.get("name"), **result}
+
+    async def delete_generated(self, document_id: str, user: CurrentUser) -> dict[str, Any]:
+        """Remove one generated document: its row, its file, and nothing else."""
+        row = await self.get_generated_row(document_id, user)
+        deleted = await self._repo.delete_generated(document_id)
+        if deleted is None:
+            raise DocumentError("DOCUMENT_NOT_FOUND", "That document was not found.", 404)
+        remove_stored_file(str(row.get("storage_path") or ""))
+        return deleted
+
     # ------------------------------------------------------------------
     # Generation
     # ------------------------------------------------------------------
@@ -368,6 +392,7 @@ class DocumentService:
         output_scope: str,
         filename_pattern: str,
         instructions: str | None,
+        fallback_name: str | None = None,
     ) -> dict[str, Any]:
         user_id = str(state.get("operatorId") or "")
         if not user_id:
@@ -402,18 +427,21 @@ class DocumentService:
         payload, used_ai, model = await synthesize_payload(
             self._llm, schema, context, instructions
         )
-        name = render_filename(
-            filename_pattern or f"{row.get('name') or 'document'}",
-            fmt=fmt,
-            payload=payload,
-            case_input=dict(state.get("input") or {}),
-        )
-        if not name or name == f".{EXTENSION_BY_FORMAT[fmt]}":
+        # The reserved key names the file; it is removed here so no template
+        # placeholder can render it and the payload digest stays clean.
+        suggested = take_suggested_filename(payload)
+        case_input = dict(state.get("input") or {})
+        naming = naming_mode(filename_pattern)
+        if naming == NAMING_PATTERN:
             name = render_filename(
-                str(row.get("name") or "document"),
+                filename_pattern, fmt=fmt, payload=payload, case_input=case_input
+            )
+        else:
+            name = auto_document_name(
                 fmt=fmt,
-                payload=payload,
-                case_input=dict(state.get("input") or {}),
+                case_input=case_input,
+                template_name=str(row.get("name") or fallback_name or "Document"),
+                suggested=suggested,
             )
         document = await self._generate(
             user_id=user_id,
@@ -424,7 +452,14 @@ class DocumentService:
             name=name,
             workflow_instance_id=str(state.get("instanceId") or "") or None,
         )
-        document.update({"usedAi": used_ai, "model": model, "templateId": template_id})
+        document.update(
+            {
+                "usedAi": used_ai,
+                "model": model,
+                "templateId": template_id,
+                "namingMode": naming,
+            }
+        )
         if used_ai:
             # The run records AI_CONTENT_GENERATED from this hash and length.
             document["payloadHash"], document["payloadChars"] = _payload_digest(payload)
@@ -438,6 +473,7 @@ class DocumentService:
         output_scope: str,
         filename_pattern: str,
         instructions: str | None,
+        fallback_name: str | None = None,
     ) -> dict[str, Any]:
         user_id = str(state.get("operatorId") or "")
         if not user_id:
@@ -459,12 +495,20 @@ class DocumentService:
         payload, used_ai, model = await synthesize_custom_payload(
             self._llm, fmt, context, instructions
         )
-        name = render_filename(
-            filename_pattern or "document",
-            fmt=fmt,
-            payload=payload,
-            case_input=dict(state.get("input") or {}),
-        )
+        suggested = take_suggested_filename(payload)
+        case_input = dict(state.get("input") or {})
+        naming = naming_mode(filename_pattern)
+        if naming == NAMING_PATTERN:
+            name = render_filename(
+                filename_pattern, fmt=fmt, payload=payload, case_input=case_input
+            )
+        else:
+            name = auto_document_name(
+                fmt=fmt,
+                case_input=case_input,
+                template_name=str(fallback_name or "Document"),
+                suggested=suggested,
+            )
         workspace_id = str(self.settings.workspace_id)
         folder = managed_root()
         temporary = folder / f".compile-{uuid4().hex}.{EXTENSION_BY_FORMAT[fmt]}"
@@ -516,6 +560,7 @@ class DocumentService:
             "usedAi": used_ai,
             "model": model,
             "templateId": None,
+            "namingMode": naming,
         }
         if used_ai:
             # The run records AI_CONTENT_GENERATED from this hash and length.

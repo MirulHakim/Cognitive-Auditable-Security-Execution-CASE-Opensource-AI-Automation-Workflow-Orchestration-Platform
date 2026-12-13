@@ -52,6 +52,191 @@ const REVIEW_ICON: Record<ReviewStatus, React.ComponentType<{ className?: string
   REJECTED: FiXCircle,
 };
 
+/** Plain words for a node type, so a reviewer need not read the canvas id. */
+const STEP_TYPE_LABEL: Record<string, string> = {
+  review: "Human review",
+  validation: "Checks the details",
+  approval: "Approval",
+  intake: "Uploads a file",
+  document: "Makes a document",
+  notification: "Sends a notice",
+  llm_agent: "AI answer",
+  agent_react: "AI agent",
+  logic_condition: "Decision",
+  http_request: "Calls a website",
+  db_query: "Reads the database",
+  gmail: "Sends an email",
+  telegram: "Sends a Telegram message",
+  trigger_telegram: "Starts from Telegram",
+  trigger_email: "Starts from email",
+  trigger_cron: "Starts on a schedule",
+  trigger_webhook: "Starts from a website call",
+};
+
+const CONFIG_LABEL: Record<string, string> = {
+  templateId: "Template",
+  templateName: "Template name",
+  outputFormat: "File type",
+  outputScope: "Saved to",
+  filenamePattern: "File name",
+  instructions: "AI guidance",
+  instruction: "Instruction",
+  recipientMode: "Who picks the destination",
+  emailRecipient: "Email recipient",
+  telegramChatId: "Telegram chat",
+  subject: "Subject",
+  body: "Message",
+  telegramMessage: "Message",
+  attachGenerated: "Attach the document",
+  acceptedFileTypes: "Accepts files",
+  senderScope: "Who can start it",
+  whitelistEntryId: "Allowed sender",
+  expression: "Condition",
+  branches: "Branches",
+  service: "Service",
+  operation: "Action",
+  temperature: "AI temperature",
+  cronExpression: "Schedule",
+  humanTime: "Schedule (plain words)",
+  endpoint: "Address",
+  method: "Method",
+};
+
+/** Config keys that only repeat what the row already shows. */
+const HIDDEN_CONFIG = new Set(["name", "description", "mapping"]);
+
+function friendlyType(type: string): string {
+  const known = STEP_TYPE_LABEL[type];
+  if (known) return known;
+  const words = type.replace(/[_-]+/g, " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Step";
+}
+
+/** One setting as a short sentence a non-technical reviewer can read. */
+function readableValue(key: string, value: unknown): string | null {
+  if (key === "recipientMode") {
+    return value === "ai" ? "The AI picks who gets it" : "Set in the workflow";
+  }
+  if (key === "outputScope") {
+    return value === "WORKSPACE" ? "Workspace" : "Personal";
+  }
+  if (key === "templateId") {
+    return value === "CUSTOM_FORMAT" ? "Built from the case data" : "A chosen template";
+  }
+  if (key === "filenamePattern") {
+    const text = String(value ?? "").trim();
+    // The old default named nothing; the server now reads it as auto.
+    if (!text || text.toLowerCase() === "document_{{name}}") {
+      return "Named from the request";
+    }
+    return text;
+  }
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (Array.isArray(value)) {
+    const parts = value
+      .map((item) =>
+        typeof item === "string" || typeof item === "number"
+          ? String(item)
+          : item && typeof item === "object"
+            ? `${Object.keys(item).length} fields`
+            : "",
+      )
+      .filter(Boolean);
+    return parts.length ? parts.join(" / ") : null;
+  }
+  if (value && typeof value === "object") {
+    const count = Object.keys(value).length;
+    return count ? `${count} settings` : null;
+  }
+  const text = String(value ?? "").trim();
+  return text || null;
+}
+
+function readableConfig(config: Record<string, unknown>): { label: string; value: string }[] {
+  const rows: { label: string; value: string }[] = [];
+  for (const [key, value] of Object.entries(config ?? {})) {
+    if (key.startsWith("__") || HIDDEN_CONFIG.has(key)) continue;
+    const text = readableValue(key, value);
+    if (!text) continue;
+    rows.push({
+      label: CONFIG_LABEL[key] ?? key.replace(/[_-]+/g, " "),
+      value: text,
+    });
+  }
+  return rows;
+}
+
+/**
+ * One step: the plain summary is always visible, the settings open on a click.
+ * The raw JSON stays in a second dropdown for the people who need it, so it
+ * never greets a reviewer who just wants to know what the workflow does.
+ */
+const StepReviewRow: React.FC<{
+  step: Template["steps"][number];
+  index: number;
+}> = ({ step, index }) => {
+  const [open, setOpen] = useState(false);
+  const rows = readableConfig(step.config ?? {});
+  const summary = (step.description || step.instruction || "").trim();
+
+  return (
+    <li className="rounded-lg border border-subtle">
+      <button
+        type="button"
+        onClick={() => setOpen((current) => !current)}
+        aria-expanded={open}
+        className="flex w-full items-start gap-2 p-3 text-left hover:bg-surface-hover/40"
+      >
+        <span className="w-5 shrink-0 text-[11px] font-semibold text-faint">
+          {index + 1}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-primary">{step.name}</span>
+            <span className="rounded border border-subtle bg-surface-hover px-1.5 py-0.5 text-[10px] text-muted">
+              {friendlyType(step.type)}
+            </span>
+          </span>
+          {summary && (
+            <span className="mt-0.5 block text-[11px] text-muted">{summary}</span>
+          )}
+        </span>
+        <span className="ml-auto shrink-0 text-[10px] font-medium text-accent-primary">
+          {open ? "Hide details" : "Details"}
+        </span>
+      </button>
+
+      {open && (
+        <div className="space-y-2 border-t border-subtle p-3">
+          {rows.length > 0 ? (
+            <dl className="grid gap-2 text-xs sm:grid-cols-2">
+              {rows.map((row) => (
+                <div key={row.label}>
+                  <dt className="text-[10px] uppercase tracking-wider text-faint">
+                    {row.label}
+                  </dt>
+                  <dd className="mt-0.5 break-words text-secondary">{row.value}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : (
+            <p className="text-[11px] text-faint">No settings for this step.</p>
+          )}
+
+          <details className="rounded-lg border border-subtle bg-surface-sunken/40 p-2">
+            <summary className="cursor-pointer text-[10px] font-medium text-faint hover:text-secondary">
+              Technical details (JSON)
+            </summary>
+            <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-relaxed text-secondary">
+              {JSON.stringify(step.config, null, 2)}
+            </pre>
+          </details>
+        </div>
+      )}
+    </li>
+  );
+};
+
 /**
  * The complete review experience for one generated template.
  *
@@ -193,8 +378,16 @@ export const TemplateReviewPanel: React.FC<TemplateReviewPanelProps> = ({
   const StatusIcon = template ? REVIEW_ICON[template.reviewStatus] : FiClock;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/60 backdrop-blur-sm p-4 sm:p-6">
-      <div className="w-full max-w-3xl my-4 bg-surface border border-subtle rounded-2xl shadow-2xl overflow-hidden">
+    <div
+      data-testid="review-overlay"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/60 backdrop-blur-sm p-4 sm:p-6"
+    >
+      <div
+        // A click inside the panel must never reach the overlay behind it.
+        onClick={(event) => event.stopPropagation()}
+        className="w-full max-w-3xl my-4 bg-surface border border-subtle rounded-2xl shadow-2xl overflow-hidden"
+      >
         <div className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-subtle bg-surface p-4">
           <div className="min-w-0">
             <h2 className="truncate text-sm font-semibold text-primary">
@@ -308,50 +501,9 @@ export const TemplateReviewPanel: React.FC<TemplateReviewPanelProps> = ({
                   Steps ({template.steps.length})
                 </h3>
                 <ol className="mt-3 space-y-2.5">
-                  {template.steps.map((step, index) => {
-                    const config = Object.entries(step.config ?? {});
-                    return (
-                      <li key={step.id} className="rounded-lg border border-subtle p-3">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="w-5 text-[11px] font-semibold text-faint">
-                            {index + 1}
-                          </span>
-                          <span className="text-xs font-medium text-primary">{step.name}</span>
-                          <span className="px-1.5 py-0.5 rounded border border-subtle bg-surface-hover text-[10px] text-muted">
-                            {step.type}
-                          </span>
-                          {step.assignedRole && (
-                            <span className="text-[10px] text-faint">
-                              role: {step.assignedRole}
-                            </span>
-                          )}
-                          {step.channel && (
-                            <span className="text-[10px] text-faint">
-                              channel: {step.channel}
-                            </span>
-                          )}
-                        </div>
-                        {step.description && (
-                          <p className="mt-1 text-xs text-muted">{step.description}</p>
-                        )}
-                        {step.acceptedFileTypes && step.acceptedFileTypes.length > 0 && (
-                          <p className="mt-1 text-[10px] text-faint">
-                            Accepts {step.acceptedFileTypes.join(" / ")}
-                          </p>
-                        )}
-                        {step.instruction && (
-                          <p className="mt-1 text-[11px] text-muted">
-                            Instruction: {step.instruction}
-                          </p>
-                        )}
-                        {config.length > 0 && (
-                          <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-subtle bg-surface-sunken/40 p-2 font-mono text-[10px] leading-relaxed text-secondary">
-                            {JSON.stringify(step.config, null, 2)}
-                          </pre>
-                        )}
-                      </li>
-                    );
-                  })}
+                  {template.steps.map((step, index) => (
+                    <StepReviewRow key={step.id} step={step} index={index} />
+                  ))}
                 </ol>
               </section>
 

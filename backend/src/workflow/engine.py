@@ -57,6 +57,9 @@ class ExecutionState(TypedDict, total=False):
     finalStatus: str | None
     failureCode: str | None
     events: Annotated[list[dict[str, Any]], operator.add]
+    # Gate 2 only: step id -> the recipient the reviewer picked. Steps left out
+    # keep the AI or configured destination.
+    deliveryChoices: dict[str, str]
 
 
 def _gate_payload(state: ExecutionState, gate: int) -> dict[str, Any]:
@@ -271,7 +274,15 @@ def build_execution_graph(
                 "finalStatus": "REJECTED_GATE2",
                 "events": [_gate_event(2, False, decision)],
             }
-        return {"events": [_gate_event(2, True, decision)]}
+        update: dict[str, Any] = {"events": [_gate_event(2, True, decision)]}
+        chosen = decision.get("deliveries")
+        if isinstance(chosen, dict) and chosen:
+            update["deliveryChoices"] = {
+                str(key): str(value).strip()
+                for key, value in chosen.items()
+                if str(value or "").strip()
+            }
+        return update
 
     async def deliver(state: ExecutionState) -> dict[str, Any]:
         steps = state.get("steps") or []
@@ -312,7 +323,14 @@ def build_execution_graph(
             # event carries only a recipient hash.
             try:
                 result = await deliver_terminal(
-                    step, state=state, vault=vault, delivery=delivery, outbox=outbox
+                    step,
+                    state=state,
+                    vault=vault,
+                    delivery=delivery,
+                    outbox=outbox,
+                    recipient_choice=(state.get("deliveryChoices") or {}).get(
+                        str(step["id"])
+                    ),
                 )
             except DeliveryError as exc:
                 return {

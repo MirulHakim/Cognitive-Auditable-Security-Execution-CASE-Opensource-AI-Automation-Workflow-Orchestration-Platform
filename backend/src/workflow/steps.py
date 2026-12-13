@@ -285,11 +285,10 @@ async def execute_step(
                     template_id=template_id,
                     state=state,
                     output_scope=str(config.get("outputScope") or "PERSONAL"),
-                    filename_pattern=str(
-                        config.get("filenamePattern")
-                        or step.get("name")
-                        or "document"
-                    ),
+                    # Empty means AUTO: the service names the file from this
+                    # request, and the step name is only the fallback stem.
+                    filename_pattern=str(config.get("filenamePattern") or ""),
+                    fallback_name=str(step.get("name") or "document"),
                     instructions=str(config.get("instructions") or "") or None,
                 )
             except DocumentError as exc:
@@ -316,11 +315,8 @@ async def execute_step(
                     state=state,
                     output_format=str(config.get("outputFormat") or "DOCX"),
                     output_scope=str(config.get("outputScope") or "PERSONAL"),
-                    filename_pattern=str(
-                        config.get("filenamePattern")
-                        or step.get("name")
-                        or "document"
-                    ),
+                    filename_pattern=str(config.get("filenamePattern") or ""),
+                    fallback_name=str(step.get("name") or "document"),
                     instructions=str(config.get("instructions") or "") or None,
                 )
             except DocumentError as exc:

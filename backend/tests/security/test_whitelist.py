@@ -264,6 +264,8 @@ async def test_telegram_ids_match_exactly_and_ignore_domain_rules():
     )
     assert (await _evaluate(store, OPERATOR_A, "123456789", "TELEGRAM")).allowed is True
     assert (await _evaluate(store, OPERATOR_A, "@OPS_BOT", "TELEGRAM")).allowed is True
+    # "tg:<id>" is the standardisation form of the same sender.
+    assert (await _evaluate(store, OPERATOR_A, "tg:123456789", "TELEGRAM")).allowed is True
     assert (await _evaluate(store, OPERATOR_B, "ops_bot", "TELEGRAM")).allowed is False
 
 

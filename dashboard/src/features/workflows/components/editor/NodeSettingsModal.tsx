@@ -974,12 +974,31 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
             </div>
           </div>
 
-          {renderTextField(
-            "filenamePattern",
-            "File name pattern",
-            "Document_{{name}}",
-            "Invoice_{{customer_name}}",
-          )}
+          <div className="mb-3">
+            <label className="block text-[11px] uppercase tracking-wider text-muted font-semibold mb-1.5">
+              File name
+            </label>
+            <input
+              type="text"
+              // A saved node may still hold the old default. It names nothing,
+              // so show it as blank: the field means auto when empty.
+              value={
+                (config.filenamePattern ?? "").trim().toLowerCase() === "document_{{name}}"
+                  ? ""
+                  : config.filenamePattern ?? ""
+              }
+              onChange={(event) => updateFieldValue("filenamePattern", event.target.value)}
+              placeholder="Auto — named from the request"
+              spellCheck={false}
+              className="w-full bg-background border border-strong rounded-lg px-3 py-2 text-xs text-primary placeholder:text-faint focus:outline-none focus:border-accent-primary transition-colors font-mono"
+            />
+            <p className="mt-1.5 text-[10px] text-faint">
+              Leave this blank to let CASE name each file from its incoming
+              request, for example Invoice_Acme_Logistics.pdf. Set a pattern to
+              override it, such as Invoice_{"{{"}customer_name{"}}"}. The extension is added
+              from the file type.
+            </p>
+          </div>
           <div>
             <label className="block text-[11px] uppercase tracking-wider text-muted font-semibold mb-1.5">
               AI mapping guidance

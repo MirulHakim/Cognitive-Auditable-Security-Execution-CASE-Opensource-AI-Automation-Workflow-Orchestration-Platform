@@ -22,6 +22,7 @@ import shutil
 import zipfile
 from copy import copy
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -53,7 +54,21 @@ FORMAT_BY_EXTENSION = {
     "json": "JSON",
 }
 MAX_TEMPLATE_BYTES = 15 * 1024 * 1024
-MAX_DOCUMENT_NAME = 120
+MAX_DOCUMENT_NAME = 80
+PREVIEW_MAX_CHARS = 6000
+
+# Naming modes of a Document node. AUTO names each file from the request;
+# PATTERN renders the user's own ``{{placeholder}}`` template.
+NAMING_AUTO = "AUTO"
+NAMING_PATTERN = "PATTERN"
+# One reserved key in the AI's JSON answer. It names the file only, and the
+# service removes it before the payload is rendered, so a template can never
+# render it and a placeholder can never collide with it.
+SUGGESTED_FILENAME_KEY = "_suggested_filename"
+# The default pattern older workflows saved. `{{name}}` was never a template
+# placeholder, so it rendered empty and every file became "Document.docx".
+# It is read as AUTO so a saved workflow gets the new naming too.
+LEGACY_DEFAULT_PATTERN = "document_{{name}}"
 
 _PLACEHOLDER = re.compile(r"{{\s*([^{}]+?)\s*}}")
 _LOOP_TAG = re.compile(
@@ -69,6 +84,9 @@ _ROW_FIELD = re.compile(
     r"([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)"
 )
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._ -]+")
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+_RESERVED_CHARS = re.compile(r'[<>:"|?*]')
+_SPACES = re.compile(r"\s+")
 
 
 class DocumentError(Exception):
@@ -153,8 +171,97 @@ def remove_stored_file(storage_path: str) -> None:
 
 
 def safe_filename_stem(value: str, fallback: str = "document") -> str:
-    stem = _SAFE_NAME.sub("-", (value or "").strip()).strip(" .-_")
-    return (stem or fallback)[:MAX_DOCUMENT_NAME]
+    """Make one safe file stem for disk, zip and mail attachments.
+
+    Path separators are dropped, control characters and ``<>:"|?*`` are
+    removed, spaces become underscores and every underscore run is collapsed.
+    The result is capped at MAX_DOCUMENT_NAME characters and never starts or
+    ends with a dot, dash or underscore. `fallback` is returned when nothing
+    usable is left.
+    """
+    text = str(value or "").replace("\\", "/").rsplit("/", 1)[-1]
+    text = _CONTROL_CHARS.sub("", text).replace("..", " ")
+    text = _RESERVED_CHARS.sub(" ", text)
+    text = _SAFE_NAME.sub(" ", text)
+    text = _SPACES.sub("_", text)
+    text = re.sub(r"_+", "_", text)
+    text = re.sub(r"\.{2,}", ".", text)
+    text = text[:MAX_DOCUMENT_NAME].strip(" ._-")
+    return text or fallback
+
+
+def naming_mode(pattern: str | None) -> str:
+    """AUTO when no pattern is set (or it says auto); PATTERN otherwise."""
+    text = (pattern or "").strip()
+    if not text or text.lower() == "auto":
+        return NAMING_AUTO
+    if text.lower() == LEGACY_DEFAULT_PATTERN:
+        return NAMING_AUTO
+    return NAMING_PATTERN
+
+
+def strip_document_extension(stem: str) -> str:
+    """Drop a known document extension so it is never appended twice."""
+    text = (stem or "").strip()
+    lowered = text.lower()
+    for extension in set(EXTENSION_BY_FORMAT.values()):
+        if lowered.endswith(f".{extension}"):
+            text = text[: -(len(extension) + 1)]
+            break
+    return text.strip(" ._-")
+
+
+def with_extension(stem: str, fmt: str) -> str:
+    """Sanitized stem plus the one canonical extension for the format."""
+    extension = EXTENSION_BY_FORMAT.get(str(fmt or "").upper(), "bin")
+    clean = strip_document_extension(stem)
+    return f"{clean or 'document'}.{extension}"
+
+
+def request_subject(case_input: dict[str, Any] | None) -> str:
+    """The first meaningful line of the request, for a fallback file name."""
+    if not isinstance(case_input, dict):
+        return ""
+    for key in ("subject", "title", "message", "body", "text", "description"):
+        value = case_input.get(key)
+        if not isinstance(value, str):
+            continue
+        line = next((part.strip() for part in value.splitlines() if part.strip()), "")
+        if line:
+            return line[:60]
+    return ""
+
+
+def auto_document_name(
+    *,
+    fmt: str,
+    case_input: dict[str, Any] | None,
+    template_name: str,
+    suggested: str = "",
+    now: datetime | None = None,
+) -> str:
+    """Name one generated file from this request, never from a UUID.
+
+    The AI's short title wins, then the request's own first line. Both are
+    sanitized. When neither exists the template name and date stamp make a
+    deterministic name, so the same request keeps the same file name.
+    """
+    stamp = now or datetime.now(timezone.utc)
+    template = safe_filename_stem(template_name, fallback="Document")
+    for candidate in (suggested, request_subject(case_input)):
+        stem = safe_filename_stem(candidate, fallback="")
+        if stem:
+            return with_extension(stem, fmt)
+    dated = safe_filename_stem(f"{template}_{stamp.strftime('%Y-%m-%d')}", fallback="")
+    if not dated:
+        dated = f"Document_{stamp.strftime('%Y%m%d_%H%M%S')}"
+    return with_extension(dated, fmt)
+
+
+def take_suggested_filename(payload: dict[str, Any]) -> str:
+    """Remove the reserved naming key so it never reaches a template."""
+    value = payload.pop(SUGGESTED_FILENAME_KEY, "") if isinstance(payload, dict) else ""
+    return " ".join(str(value or "").split())
 
 
 # ---------------------------------------------------------------------------
@@ -514,6 +621,14 @@ def schema_prompt(schema: dict[str, Any], context: dict[str, Any], instructions:
         "empty string when the data is genuinely unavailable.\n\n"
         f"Format: {schema.get('format')}\n"
         f"Placeholders: {', '.join(fields) if fields else '(none — return an object with a content field)'}\n"
+        + (
+            'Also add exactly one extra top-level key "'
+            f'{SUGGESTED_FILENAME_KEY}": a short, specific 2-6 word title for this '
+            "document for this request, taken from its subject or entity, for "
+            'example "Invoice_Acme_Logistics" or "Leave_Request_Amirul". Use no '
+            "ids, serial numbers or file extensions. It is not a template "
+            "placeholder, so do not repeat it under any other key.\n"
+        )
         + (("Repeating blocks:\n" + "\n".join(loop_lines) + "\n") if loop_lines else "")
         + (f"Instructions: {instructions.strip()}\n" if instructions and instructions.strip() else "")
         + "\nWorkflow data (JSON):\n"
@@ -968,6 +1083,12 @@ async def synthesize_custom_payload(
         "is a real column name for this case and each row holds that case's real "
         "values. Never copy the field names or the example wording.\n\n"
         f"Output format: {chosen}\nRequired shape: {shape}\n"
+        + (
+            'Also add exactly one extra top-level key "'
+            f'{SUGGESTED_FILENAME_KEY}": a short, specific 2-6 word title for this '
+            "document for this request, taken from its subject or entity. Use no "
+            "ids, serial numbers or file extensions.\n"
+        )
         + (f"Instructions: {instructions.strip()}\n" if instructions and instructions.strip() else "")
         + "Workflow data (JSON):\n"
         + wrap_document(json.dumps(context, ensure_ascii=False, default=str)[:24000])
@@ -1128,15 +1249,82 @@ def render_filename(
     payload: dict[str, Any],
     case_input: dict[str, Any],
 ) -> str:
+    """PATTERN mode: fill the user's pattern, then sanitize and add the extension."""
     source = _render_text(
         pattern or "document",
         {**case_input, **payload},
     )
-    stem = safe_filename_stem(source)
-    extension = EXTENSION_BY_FORMAT.get(fmt, "bin")
-    if stem.lower().endswith(f".{extension}"):
-        return stem
-    return f"{stem}.{extension}"
+    return with_extension(safe_filename_stem(source), fmt)
+
+
+def preview_document(
+    fmt: str, data: bytes, *, max_chars: int = PREVIEW_MAX_CHARS
+) -> dict[str, Any]:
+    """Plain text of a stored document, for an on-screen preview.
+
+    The binary is read, never changed. The text is capped so a large file does
+    not flood the browser; `truncated` says whether the rest was left out.
+    """
+    chosen = (fmt or "").upper()
+    if not data:
+        raise DocumentError("DOCUMENT_EMPTY", "That file is empty.")
+    try:
+        if chosen == "DOCX":
+            import docx
+
+            document = docx.Document(io.BytesIO(data))
+            parts = [p.text for p in document.paragraphs if p.text.strip()]
+            for table in document.tables:
+                for row in table.rows:
+                    cells = [cell.text.strip() for cell in row.cells]
+                    if any(cells):
+                        parts.append(" | ".join(cells))
+            text = "\n".join(parts)
+        elif chosen == "XLSX":
+            from openpyxl import load_workbook
+
+            workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+            parts: list[str] = []
+            try:
+                for sheet in workbook.worksheets:
+                    parts.append(f"[{sheet.title}]")
+                    for index, row in enumerate(sheet.iter_rows(values_only=True)):
+                        if index >= 60:
+                            parts.append("…")
+                            break
+                        cells = ["" if value is None else str(value) for value in row]
+                        if any(cell.strip() for cell in cells):
+                            parts.append(" | ".join(cells))
+            finally:
+                workbook.close()
+            text = "\n".join(parts)
+        elif chosen == "PDF":
+            pages, _used = _pdf_text_fitz(data)
+            if not pages:
+                pages = _pdf_text_pypdf(data)
+            text = "\n".join(str(page.get("text") or "") for page in pages).strip()
+        elif chosen == "JSON":
+            try:
+                value = json.loads(data.decode("utf-8-sig"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                raise DocumentError("JSON_INVALID", "That JSON file could not be read.") from None
+            text = json.dumps(value, ensure_ascii=False, indent=2)
+        else:
+            raise DocumentError(
+                "UNSUPPORTED_DOCUMENT_FORMAT", f"Unsupported format: {chosen}"
+            )
+    except DocumentError:
+        raise
+    except Exception:
+        raise DocumentError(
+            "DOCUMENT_PREVIEW_FAILED", "That document could not be read for a preview.", 422
+        ) from None
+    text = (text or "").strip() or "This document has no readable text."
+    return {
+        "format": chosen,
+        "text": text[:max_chars],
+        "truncated": len(text) > max_chars,
+    }
 
 
 def remove_tree(path: Path) -> None:
@@ -1151,8 +1339,13 @@ __all__ = [
     "DocumentError",
     "EXTENSION_BY_FORMAT",
     "FORMAT_BY_EXTENSION",
+    "LEGACY_DEFAULT_PATTERN",
     "MAX_TEMPLATE_BYTES",
     "MIME_BY_FORMAT",
+    "NAMING_AUTO",
+    "NAMING_PATTERN",
+    "SUGGESTED_FILENAME_KEY",
+    "auto_document_name",
     "compile_custom_document",
     "compile_document",
     "custom_schema",
@@ -1161,12 +1354,18 @@ __all__ = [
     "fallback_payload",
     "format_from_filename",
     "managed_root",
+    "naming_mode",
+    "preview_document",
     "remove_stored_file",
     "render_filename",
+    "request_subject",
     "resolve_stored_path",
     "safe_filename_stem",
     "schema_prompt",
     "store_file",
+    "strip_document_extension",
     "synthesize_custom_payload",
     "synthesize_payload",
+    "take_suggested_filename",
+    "with_extension",
 ]

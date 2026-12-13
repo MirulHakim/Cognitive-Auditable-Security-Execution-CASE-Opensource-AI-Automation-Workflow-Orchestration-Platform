@@ -257,6 +257,18 @@ class DocumentRepo:
                 (document_id,),
             )
 
+    async def delete_generated(self, document_id: str) -> dict[str, Any] | None:
+        async with self._db.connection() as conn:
+            row = await self._one(
+                conn,
+                "DELETE FROM generated_documents WHERE document_id = %s "
+                "RETURNING document_id, workspace_id, scope, operator_id, template_id, "
+                "          workflow_instance_id, name, format, mime_type, storage_path, "
+                "          size_bytes, created_at",
+                (document_id,),
+            )
+        return generated_to_json(row) if row else None
+
     async def list_generated(self, *, workspace_id: str, operator_id: str) -> list[dict[str, Any]]:
         async with self._db.connection() as conn:
             rows = await self._all(

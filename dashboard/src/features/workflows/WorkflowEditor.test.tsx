@@ -730,7 +730,7 @@ describe("WorkflowEditor working copy (Gate 1)", () => {
       aiDraft[0],
       aiDraft[1],
       aiDraft[2],
-      { id: "step-4", name: "Report", type: "document" as const, description: "", config: { title: "Report" } },
+      { id: "step-4", name: "Report", type: "document", description: "", config: { title: "Report" } },
     ]);
 
     const saved = await saveRun();

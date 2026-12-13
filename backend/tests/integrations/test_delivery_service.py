@@ -152,6 +152,44 @@ async def test_telegram_sends_the_message_then_each_document(monkeypatch) -> Non
     assert document["files"]["document"][0] == "report.pdf"
 
 
+async def test_telegram_sends_only_the_document_when_the_text_is_empty(monkeypatch) -> None:
+    # A workflow step that sends a generated report and leaves the message
+    # blank must not call sendMessage: Telegram refuses empty text.
+    FakeHttpClient.posts = []
+    FakeHttpClient.reply = {"ok": True}
+    monkeypatch.setattr("httpx.AsyncClient", FakeHttpClient)
+    service = DeliveryService(FakeVault({"telegram": "123456:abcdefghij"}))
+
+    await service.deliver(
+        provider="telegram",
+        operator_id="op-1",
+        recipient="1103193915",
+        body="",
+        attachments=[("report.docx", "application/msword", b"PK")],
+    )
+
+    assert [url.rsplit("/", 1)[-1] for url, _ in FakeHttpClient.posts] == [
+        "sendDocument"
+    ]
+    _, document = FakeHttpClient.posts[0]
+    assert document["data"] == {"chat_id": "1103193915"}
+
+
+async def test_telegram_with_no_text_and_no_file_is_a_clear_error(monkeypatch) -> None:
+    FakeHttpClient.posts = []
+    FakeHttpClient.reply = {"ok": True}
+    monkeypatch.setattr("httpx.AsyncClient", FakeHttpClient)
+    service = DeliveryService(FakeVault({"telegram": "123456:abcdefghij"}))
+
+    with pytest.raises(DeliveryError) as exc:
+        await service.deliver(
+            provider="telegram", operator_id="op-1", recipient="1103193915", body="   "
+        )
+
+    assert exc.value.code == "TELEGRAM_MESSAGE_EMPTY"
+    assert FakeHttpClient.posts == []
+
+
 async def test_telegram_refusal_propagates_a_structured_error(monkeypatch) -> None:
     FakeHttpClient.posts = []
     FakeHttpClient.reply = {"ok": False, "description": "Bad Request: chat not found"}

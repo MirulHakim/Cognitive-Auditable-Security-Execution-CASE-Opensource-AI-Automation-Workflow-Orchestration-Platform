@@ -381,6 +381,15 @@ export interface GeneratedDocument {
   createdAt: string;
 }
 
+/** Readable text of a generated document, shown in the library preview. */
+export interface GeneratedDocumentPreview {
+  documentId: string;
+  name: string | null;
+  format: DocumentFormat;
+  text: string;
+  truncated: boolean;
+}
+
 export interface DocumentsResponse {
   workspaceTemplates: DocumentTemplate[];
   personalTemplates: DocumentTemplate[];
@@ -399,9 +408,13 @@ export interface WorkflowAttachment {
 
 /** Gate 2: where each terminal step will send once the reviewer approves. */
 export interface DeliveryPreview {
+  /** The terminal step this delivery belongs to; the reviewer's choice is sent back under it. */
+  stepId?: string;
   channel: "GMAIL" | "TELEGRAM";
   mode: "manual" | "ai";
   resolved: boolean;
+  /** What the send will use if the reviewer keeps the AI or configured choice. */
+  suggestedRecipient?: string;
   recipient?: string;
   subject?: string;
   bodyPreview?: string;

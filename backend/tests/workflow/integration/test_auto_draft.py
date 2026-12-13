@@ -215,6 +215,9 @@ async def test_a_later_request_that_matches_the_draft_passes_its_validation(
     )
     template_id = drafted["templateId"]
     await stack.template_service.approve(template_id, user, "Approved for the test.")
+    # The Start Node rule allows one active manual run per operator and
+    # workflow, so close the drafted run before the second request arrives.
+    await stack.instance_service.cancel(first_run, user)
 
     class _MatchingLlm(_UnmatchedLlm):
         def __init__(self) -> None:

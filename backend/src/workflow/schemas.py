@@ -482,7 +482,7 @@ NODE_CATALOGUE: list[NodeDefinition] = [
             "templateId": "CUSTOM_FORMAT",
             "outputFormat": "DOCX",
             "outputScope": "PERSONAL",
-            "filenamePattern": "Document_{{name}}",
+            "filenamePattern": "",
             "instructions": "",
             "title": "AI Generated Report",
         },
@@ -511,9 +511,13 @@ NODE_CATALOGUE: list[NodeDefinition] = [
             _f(
                 "filenamePattern",
                 "File name",
-                default="Document_{{name}}",
+                default="",
                 placeholder="Invoice_{{customer_name}}",
-                help="Placeholders are filled from the same data as the template.",
+                help=(
+                    "Leave this blank to name each file from its request. A "
+                    "pattern overrides that; placeholders fill from the same "
+                    "data as the template."
+                ),
             ),
             _f(
                 "instructions",
@@ -784,6 +788,28 @@ class RespondRequest(BaseModel):
 
     approved: bool
     comments: str | None = Field(default=None, max_length=2000)
+    # Gate 2 only: step id -> the recipient the reviewer chose. A step left out
+    # keeps the AI or configured destination. Every value is checked against
+    # the layered whitelist before the run resumes.
+    deliveries: dict[str, str] | None = None
+
+    @field_validator("deliveries")
+    @classmethod
+    def _clean_deliveries(
+        cls, value: dict[str, str] | None
+    ) -> dict[str, str] | None:
+        if value is None:
+            return None
+        clean: dict[str, str] = {}
+        for key, recipient in value.items():
+            step_id = str(key or "").strip()
+            if not step_id or len(step_id) > 64:
+                raise ValueError("Each delivery step id must be 1-64 characters.")
+            chosen = str(recipient or "").strip()
+            if not chosen or len(chosen) > 320:
+                raise ValueError("Choose a recipient of 1-320 characters.")
+            clean[step_id] = chosen
+        return clean
 
 
 class UpdateWorkingCopyRequest(BaseModel):
