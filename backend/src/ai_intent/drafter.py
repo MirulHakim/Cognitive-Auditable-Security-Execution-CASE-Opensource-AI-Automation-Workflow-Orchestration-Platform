@@ -17,6 +17,7 @@ import json
 import re
 from typing import Any
 
+from .concepts import tokenise
 from .llm import LlmClient, LlmUnavailable
 
 # C4.2: a drafted purpose must come from the user's own words. These words are
@@ -29,20 +30,26 @@ _PURPOSE_GENERIC = {
     "this", "that", "will", "must", "should", "then", "with", "from", "into",
     "each", "every", "when", "what", "which", "their", "they", "them", "and",
 }
-_PURPOSE_WORD = re.compile(r"[a-z0-9]{3,}")
 
 
 def _purpose_tokens(text: str) -> set[str]:
-    return set(_PURPOSE_WORD.findall((text or "").lower())) - _PURPOSE_GENERIC
+    """Meaningful words, with the shared bilingual concept expansion applied.
+
+    Concept expansion lets a valid paraphrase (``time off`` and ``vacation`` for
+    ``leave``) pass the grounding check. It does not prove meaning; it only stops
+    a small vocabulary difference from discarding a honest purpose.
+    """
+    return tokenise(text) - _PURPOSE_GENERIC
 
 
 def grounded_purpose(purpose: str | None, prompt: str) -> bool:
     """Is this purpose built from the user's supplied information?
 
     At least two meaningful words (or one word of five or more letters) must
-    also appear in the request. A model that invents a purpose when the request
-    is thin then fails this check, and the caller stores no purpose instead of a
-    made-up one. This is a lexical check, not a semantic proof.
+    also appear in the request, after the shared concept expansion. A model that
+    invents a purpose when the request is thin then fails this check, and the
+    caller stores no purpose instead of a made-up one. This is a concept-level
+    check, not a semantic proof.
     """
     if not purpose:
         return False

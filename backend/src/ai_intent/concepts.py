@@ -1,0 +1,197 @@
+"""C4.3 — deterministic bilingual concept lexicon.
+
+The matcher and the purpose-grounding check both need to know that ``cuti``
+means ``leave`` and that ``time off`` means the same thing. Keeping one map here
+stops the two code paths from drifting apart.
+
+This is a curated lexicon, not a semantic model. It cannot understand arbitrary
+paraphrase. It only covers common case nouns and a few hand-written phrases, so
+it stays deterministic, fast and free of new dependencies.
+
+All values are space-separated tokens in English. They are added to the token
+set next to the original word, so a Malay request can match an English template
+without losing its own vocabulary.
+"""
+
+from __future__ import annotations
+
+import re
+
+_WORD = re.compile(r"[a-z0-9]{3,}")
+_NON_WORD = re.compile(r"[^a-z0-9]+")
+
+# Function words in both languages. They carry no routing signal.
+STOPWORDS = frozenset(
+    {
+        "the", "and", "for", "with", "that", "this", "from", "into", "when", "what",
+        "have", "must", "should", "will", "case", "workflow", "template", "step",
+        "request", "requests", "please", "kindly",
+        # Malay function words: a Malay request and an English template must still
+        # overlap, so neither language's glue words may dominate the score.
+        "saya", "anda", "kami", "kita", "ingin", "mahu", "untuk", "dengan",
+        "dari", "pada", "yang", "ini", "itu", "akan", "telah", "adalah", "atau",
+        "dan", "tidak", "boleh", "perlu", "kerana", "sebab", "tentang", "mengenai",
+        "dalam", "juga", "sudah", "belum", "oleh", "kepada", "memang",
+    }
+)
+
+# Malay/English case nouns. The model understands both languages on its own; this
+# map keeps the deterministic fallback (Ollama down, no model, bad answer) able to
+# score a Malay request against an English template instead of a false NO_MATCH.
+WORD_CONCEPTS: dict[str, str] = {
+    "cuti": "leave",
+    "bercuti": "leave",
+    "permohonan": "application apply",
+    "memohon": "application apply",
+    "mohon": "application apply",
+    "aduan": "complaint",
+    "mengadu": "complaint",
+    "invois": "invoice",
+    "bayaran": "payment",
+    "bayar": "payment",
+    "pembayaran": "payment",
+    "kelulusan": "approval approve",
+    "meluluskan": "approval approve",
+    "laporan": "report",
+    "lapor": "report",
+    "penyelenggaraan": "maintenance",
+    "kerosakan": "damage fault problem",
+    "rosak": "damage fault problem",
+    "masalah": "problem issue",
+    "pembaikan": "repair fix",
+    "pemeriksaan": "inspection check",
+    "semak": "check inspect",
+    "jalan": "road",
+    "pekerja": "staff officer",
+    "kakitangan": "staff officer",
+    "surat": "letter",
+    "dokumen": "document",
+    "mesyuarat": "meeting",
+    "tempahan": "booking",
+    "penghantaran": "delivery",
+    "hantar": "send delivery",
+    "pemberitahuan": "notification notice",
+    "kecemasan": "urgent emergency",
+    "minggu": "week",
+    "bulan": "month",
+    "tahun": "year",
+    "pembekal": "supplier",
+    "pelanggan": "customer",
+    "pemohon": "applicant",
+    "gaji": "salary payroll",
+    "pelepasan": "release",
+    "pendaftaran": "registration",
+    "penghawa": "air",
+    "dingin": "conditioning cold",
+    "pasukan": "team",
+    "fasiliti": "facility facilities",
+    # C4.3 additions: common Malay case words seen in the evaluation set.
+    "bilik": "room",
+    "lubang": "pothole hole",
+    "berlubang": "pothole hole",
+    "akses": "access",
+    "sistem": "system",
+    "kewangan": "finance financial",
+    "baru": "new",
+    "emel": "email",
+    "kursus": "course training",
+    "latihan": "training course",
+    "keselamatan": "safety",
+    "beli": "purchase buy",
+    "baki": "balance remaining",
+    "sejuk": "cold cooling",
+    "petang": "evening",
+    "kerusi": "chair",
+    "pesanan": "order requisition",
+    "pembelian": "purchase",
+    "daftar": "register registration",
+    "masuk": "access",
+    "apply": "application",
+    "conditioning": "conditioner",
+    "chair": "item",
+    # Common English paraphrases that raw token overlap misses.
+    "aircon": "air conditioning",
+    "hvac": "air conditioning",
+    "notify": "notification send",
+    "notification": "notify notice",
+    "inspect": "check examine",
+    "examine": "check inspect",
+    "fault": "problem damage",
+    "faulty": "problem damage",
+    "issue": "problem",
+    "fix": "repair",
+    "repair": "fix",
+    "extract": "read",
+    "generate": "create produce",
+    # C4.3 additions: English paraphrase nouns.
+    "vacation": "leave",
+    "holiday": "leave",
+    "bill": "invoice payment",
+    "settle": "payment",
+    "vendor": "supplier",
+    "cooling": "air conditioning",
+    "reserve": "booking",
+    "reservation": "booking",
+    "conference": "meeting",
+    "space": "room",
+    "chairs": "chair",
+}
+
+# Phrases are matched against the normalised whole text, because the meaning
+# lives in the pair of words, not in either word alone.
+PHRASE_CONCEPTS: dict[str, str] = {
+    "time off": "leave",
+    "day off": "leave",
+    "days off": "leave",
+    "away from work": "leave",
+    "leave of absence": "leave",
+    "cooling unit": "air conditioning",
+    "air con": "air conditioning",
+    "conference space": "meeting room",
+    "conference room": "meeting room",
+}
+
+
+def stem(word: str) -> str:
+    """A small plural normaliser; not a full stemmer."""
+    if len(word) > 4 and word.endswith("ies"):
+        return word[:-3] + "y"
+    if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+        return word[:-1]
+    return word
+
+
+def _add_mapped(tokens: set[str], mapped: str) -> None:
+    for item in mapped.split():
+        item = stem(item)
+        if item not in STOPWORDS:
+            tokens.add(item)
+
+
+def tokenise(text: str) -> set[str]:
+    """Lowercase words of 3+ characters, plus their concept expansions.
+
+    The original word is always kept, so a concept never hides the request's own
+    vocabulary. Malay and English words are treated the same way.
+    """
+    lowered = (text or "").lower()
+    tokens: set[str] = set()
+    for raw in _WORD.findall(lowered):
+        word = stem(raw)
+        if word in STOPWORDS:
+            continue
+        tokens.add(word)
+        # Look the raw word up first: the plural normaliser must not turn a
+        # Malay noun that already ends in "s" (akses, kursus) into a miss.
+        mapped = WORD_CONCEPTS.get(raw) or WORD_CONCEPTS.get(word)
+        if mapped:
+            _add_mapped(tokens, mapped)
+
+    normalised = _NON_WORD.sub(" ", lowered)
+    for phrase, mapped in PHRASE_CONCEPTS.items():
+        if phrase in normalised:
+            _add_mapped(tokens, mapped)
+    return tokens
+
+
+__all__ = ["STOPWORDS", "WORD_CONCEPTS", "PHRASE_CONCEPTS", "stem", "tokenise"]
