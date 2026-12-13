@@ -237,7 +237,7 @@ export function startConnectionIssue(
   const real = realNodes(nodes);
   if (!start) {
     return real.length > 0
-      ? "The Start card is missing. Reload the workflow before saving."
+      ? "Add a Start node from the node list and connect it to the first step."
       : null;
   }
   if (real.length === 0) return null;
@@ -459,17 +459,18 @@ export function graphFromTemplate(template: Pick<Template, "steps">): {
   });
 
   // Design §5: Start is canvas-only. It sits before the first stored step, and
-  // its edge is rebuilt on every load as Start → template.steps[0].
+  // its edge is rebuilt on every load as Start → template.steps[0]. A template
+  // with no steps loads empty, so the user adds Start from the node list.
   const firstStep = stepNodes[0];
-  const nodes: CanvasNodeData[] = [
-    {
-      ...newStartNode(),
-      position: firstStep
-        ? { x: firstStep.position.x - 320, y: firstStep.position.y }
-        : { x: 80, y: 80 },
-    },
-    ...stepNodes,
-  ];
+  const nodes: CanvasNodeData[] = firstStep
+    ? [
+        {
+          ...newStartNode(),
+          position: { x: firstStep.position.x - 320, y: firstStep.position.y },
+        },
+        ...stepNodes,
+      ]
+    : [];
 
   const nodeIds = new Set(nodes.map((node) => node.id));
   const typeById = new Map(nodes.map((node) => [node.id, node.type]));
@@ -769,11 +770,12 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
 
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
   // Working-copy mode starts from the run's own steps; template mode loads
-  // them from the template API below, and starts with the Start node alone.
+  // them from the template API below. A new canvas starts empty: the user adds
+  // Start from the node list as the first node.
   const [initialGraph] = useState(() =>
     workingCopy
       ? graphFromTemplate(workingCopy)
-      : { nodes: [newStartNode()], edges: [] as CanvasEdge[] },
+      : { nodes: [] as CanvasNodeData[], edges: [] as CanvasEdge[] },
   );
   const [nodes, setNodes] = useState<CanvasNodeData[]>(initialGraph.nodes);
   const [edges, setEdges] = useState<CanvasEdge[]>(initialGraph.edges);
@@ -1633,8 +1635,14 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   };
 
   const createNode = (type: string, pos: { x: number; y: number }) => {
-    // Start is never created from the catalogue or a drop: one already exists.
-    if (type === START_NODE_TYPE) return;
+    // Start comes from the catalogue like any node, but a canvas has only one.
+    if (type === START_NODE_TYPE) {
+      if (nodes.some(isStartNode)) return;
+      setNodes((prev) => [...prev, { ...newStartNode(), position: pos }]);
+      setIsCatalogOpen(false);
+      markDirty();
+      return;
+    }
     const registryEntry = NODE_REGISTRY.find((item) => item.type === type);
     let nextId = "";
     do {
@@ -2187,8 +2195,8 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
             )}
           </svg>
 
-          {/* Empty State — Start is always present, so "empty" means no real step. */}
-          {realNodes(nodes).length === 0 && (
+          {/* Empty State — nothing on the canvas yet; Start is the first node. */}
+          {nodes.length === 0 && (
             <div
               className="absolute top-0 left-0 -translate-x-1/2 -translate-y-1/2 pointer-events-auto"
               style={{ left: 520, top: 180 }}
@@ -2201,8 +2209,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
                   Empty Pipeline Canvas
                 </h3>
                 <p className="text-xs text-muted mt-1 mb-4 leading-relaxed">
-                  Click or drag your first trigger node into the workspace to
-                  begin.
+                  Add the Start node first. Every run begins there.
                 </p>
                 <button
                   type="button"
@@ -2482,6 +2489,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
         isOpen={isCatalogOpen}
         onClose={() => setIsCatalogOpen(false)}
         onSelectNode={handleSelectNode}
+        hasStart={nodes.some(isStartNode)}
       />
 
     </div>
