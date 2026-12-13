@@ -500,8 +500,26 @@ export const RunDetail: React.FC<RunDetailProps> = ({
 
   const { instance, stepRuns, pendingApproval, provenance } = detail;
   const runsByStep = new Map(stepRuns.map((run) => [run.stepId, run]));
+  // The newest generated file. Its Download button sits at the top of the page,
+  // so a reviewer can read the file before Gate 2 sends it on.
+  const documentRun = [...stepRuns]
+    .reverse()
+    .find((run) => typeof run.result.file === "string" && run.result.file.length > 0);
+  const documentStepName = documentRun
+    ? (instance.steps.find((step) => step.id === documentRun.stepId)?.name ??
+      documentRun.stepId)
+    : "";
   const isTerminal = TERMINAL.includes(instance.status);
-  const inputEntries = Object.entries(instance.input);
+  // The friendly sender fields are shown beside `sender`, not as their own rows.
+  const FRIENDLY_SENDER_KEYS = new Set(["sender_name", "sender_username"]);
+  const inputEntries = Object.entries(instance.input).filter(
+    ([key]) => !FRIENDLY_SENDER_KEYS.has(key),
+  );
+  const inputText = (key: string): string =>
+    typeof instance.input[key] === "string" ? (instance.input[key] as string) : "";
+  const senderFriendly = [inputText("sender_username"), inputText("sender_name")]
+    .filter(Boolean)
+    .join(" · ");
   const atGate1 =
     instance.status === "PAUSED" &&
     pendingApproval?.kind === "approval" &&
@@ -554,7 +572,30 @@ export const RunDetail: React.FC<RunDetailProps> = ({
             </h1>
             <p className="mt-1 break-all font-mono text-[10px] text-faint">{instance.instanceId}</p>
           </div>
-          <StatusBadge status={instance.status} />
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusBadge status={instance.status} />
+            {documentRun && (
+              <button
+                type="button"
+                onClick={() =>
+                  void saveDocument(
+                    documentRun.stepId,
+                    typeof documentRun.result.fileName === "string"
+                      ? documentRun.result.fileName
+                      : documentStepName,
+                  )
+                }
+                disabled={downloadingStep === documentRun.stepId}
+                title={`Download the document made by "${documentStepName}"`}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-strong bg-surface-hover/60 px-3 py-1.5 text-xs font-medium text-secondary hover:bg-surface-hover disabled:opacity-60"
+              >
+                <FiDownload className="h-3.5 w-3.5" />
+                {downloadingStep === documentRun.stepId
+                  ? "Downloading…"
+                  : "Download document"}
+              </button>
+            )}
+          </div>
         </div>
         <dl className="mt-4 grid gap-4 text-xs sm:grid-cols-3">
           <div>
@@ -783,6 +824,19 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                 );
                 const channelLabel =
                   delivery.channel === "GMAIL" ? "email address" : "Telegram chat id";
+                // A whitelist label, when one matches this exact recipient, so
+                // the reviewer can recognize the destination at a glance.
+                const recipientValue = cleanRecipient(
+                  delivery.channel,
+                  delivery.recipient ?? "",
+                );
+                const recipientLabel = whitelist.find(
+                  (entry) =>
+                    entry.channel === delivery.channel &&
+                    entry.matchType === "EXACT" &&
+                    entry.identifier.trim().toLowerCase() ===
+                      recipientValue.toLowerCase(),
+                )?.label;
                 return (
                   <div key={key} className="rounded-lg border border-warning/30 bg-surface p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -807,6 +861,11 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                           >
                             {cleanRecipient(delivery.channel, delivery.recipient ?? "")}
                           </span>
+                          {recipientLabel && (
+                            <span className="ml-2 text-[11px] text-muted">
+                              {recipientLabel}
+                            </span>
+                          )}
                         </p>
                         {delivery.subject && (
                           <p className="mt-0.5 text-[11px] text-muted">
@@ -976,7 +1035,14 @@ export const RunDetail: React.FC<RunDetailProps> = ({
             {inputEntries.map(([key, value]) => (
               <div key={key} className="flex gap-2">
                 <dt className="w-36 shrink-0 text-muted">{key}</dt>
-                <dd className="min-w-0 flex-1 break-words text-secondary">{value}</dd>
+                <dd className="min-w-0 flex-1 break-words text-secondary">
+                  {value}
+                  {key === "sender" && senderFriendly && (
+                    <span className="ml-2 text-[11px] text-muted" data-testid="sender-friendly">
+                      {senderFriendly}
+                    </span>
+                  )}
+                </dd>
               </div>
             ))}
           </dl>
@@ -1058,23 +1124,6 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                           className="px-2 py-0.5 rounded border border-accent-primary/40 text-[10px] text-accent-primary hover:bg-accent-primary/10"
                         >
                           Open document
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void saveDocument(
-                              step.id,
-                              typeof run?.result.fileName === "string"
-                                ? run.result.fileName
-                                : step.name,
-                            )
-                          }
-                          disabled={downloadingStep === step.id}
-                          aria-label={`Download ${step.name} document`}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-subtle text-[10px] text-secondary hover:bg-surface-hover disabled:opacity-60"
-                        >
-                          <FiDownload className="h-2.5 w-2.5" />
-                          {downloadingStep === step.id ? "Downloading…" : "Download"}
                         </button>
                       </span>
                     )}
