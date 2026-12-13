@@ -398,6 +398,18 @@ export interface DeliveryPreview {
   error?: string;
 }
 
+/**
+ * Why the AI chose this run's template. Stored on the run, never in the audit
+ * log. `confidence` is a decimal string such as "0.87".
+ */
+export interface AiDecision {
+  confidence: string;
+  explanation: string | null;
+  intentLabel: string | null;
+  /** "LLM" when the model chose; "TOKENS" for the keyword fallback. */
+  method: string | null;
+}
+
 export interface PendingApproval {
   kind: "approval";
   instanceId: string;
@@ -406,6 +418,8 @@ export interface PendingApproval {
   step: WorkflowStep;
   /** Only on Gate 2: one row per terminal send in this workflow. */
   deliveries?: DeliveryPreview[];
+  /** Only on Gate 1 of a run the AI started from a request. */
+  aiDecision?: AiDecision;
 }
 
 /** A run paused at an intake step: it needs a readable PDF/JPG to continue. */

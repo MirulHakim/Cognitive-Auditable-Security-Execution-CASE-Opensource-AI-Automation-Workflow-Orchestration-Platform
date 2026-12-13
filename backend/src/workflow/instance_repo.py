@@ -16,7 +16,7 @@ INSTANCE_SELECT = """
 SELECT instance_id, template_id, template_name, template_version, steps, status,
        source, current_step, cursor_index, input, approved_template_hash,
        executed_template_hash, final_status, failure_code, created_by, created_at,
-       updated_at, closed_at
+       updated_at, closed_at, ai_decision
   FROM workflow_instances
 """
 
@@ -53,6 +53,8 @@ def instance_to_json(row: dict[str, Any]) -> dict[str, Any]:
         "createdAt": iso_utc(row["created_at"]),
         "updatedAt": iso_utc(row["updated_at"]),
         "closedAt": iso_utc(row.get("closed_at")),
+        # Why the AI chose this template (016); None for a hand-started run.
+        "aiDecision": _json(row.get("ai_decision")),
     }
 
 
@@ -105,14 +107,17 @@ class InstanceRepo:
         executed_template_hash: str,
         source: str = "WEB_APP",
         instance_id: str | None = None,
+        ai_decision: dict[str, Any] | None = None,
         session: AsyncConnection | None = None,
     ) -> dict[str, Any]:
         columns = (
             "template_id, template_name, template_version, steps, status, source, "
             "current_step, cursor_index, input, approved_template_hash, "
-            "executed_template_hash, created_by"
+            "executed_template_hash, created_by, ai_decision"
         )
-        values = "%s, %s, %s, %s::jsonb, 'RUNNING', %s, NULL, 0, %s::jsonb, %s, %s, %s"
+        values = (
+            "%s, %s, %s, %s::jsonb, 'RUNNING', %s, NULL, 0, %s::jsonb, %s, %s, %s, %s::jsonb"
+        )
         params: list[Any] = [
             template_id,
             template_name,
@@ -123,6 +128,7 @@ class InstanceRepo:
             approved_template_hash,
             executed_template_hash,
             created_by,
+            json.dumps(ai_decision) if ai_decision is not None else None,
         ]
         if instance_id:
             # Ingress supplies the request id, so audit, instance and thread agree.

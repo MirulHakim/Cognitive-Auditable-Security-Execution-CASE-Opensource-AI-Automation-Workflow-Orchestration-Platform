@@ -368,6 +368,8 @@ class TemplateService:
             "candidatesChecked": match.candidates_checked,
             "method": match.method,
             "intentLabel": match.intent_label,
+            "confidence": match.confidence_string(),
+            "explanation": match.explanation,
         }
 
     @staticmethod
@@ -380,6 +382,7 @@ class TemplateService:
             "candidatesChecked": match.candidates_checked,
             "method": match.method,
             "intentLabel": match.intent_label,
+            "explanation": match.explanation,
         }
 
     async def _candidates(self) -> list[dict[str, Any]]:
@@ -434,6 +437,7 @@ class TemplateService:
             candidates_checked=len(candidates),
             reason_code=NO_SELECTION_MATCH,
             method=TOKEN_METHOD,
+            explanation="No active template's selection condition matches this message.",
         )
 
     async def select(

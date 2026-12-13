@@ -191,3 +191,59 @@ describe("RunDetail", () => {
     expect(screen.queryByRole("button", { name: /Approve & continue/ })).not.toBeInTheDocument();
   });
 });
+
+describe("RunDetail Gate 1 AI decision", () => {
+  const gate1 = base.pendingApproval as PendingApproval;
+
+  it("shows how sure the AI was and why it chose the template", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.87",
+            explanation: "The request asks for a refund, which this template handles.",
+            intentLabel: "refund request",
+            method: "LLM",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Refund case");
+    expect(card).toHaveTextContent("87% match");
+    expect(card).toHaveTextContent("Chosen by the AI");
+    expect(card).toHaveTextContent("Request type: refund request");
+    expect(card).toHaveTextContent(
+      "Why: The request asks for a refund, which this template handles.",
+    );
+  });
+
+  it("says when the keyword fallback chose instead of the AI", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.25",
+            explanation: "Chosen by keyword overlap.",
+            intentLabel: null,
+            method: "TOKENS",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Chosen by keyword match");
+    expect(card).toHaveTextContent("25% match");
+  });
+
+  it("shows no AI card for a run started by hand", async () => {
+    renderDetail(withRuns([]));
+
+    await screen.findByText(/Approval gate — step 2 of 4/);
+    expect(screen.queryByTestId("ai-decision")).not.toBeInTheDocument();
+  });
+});

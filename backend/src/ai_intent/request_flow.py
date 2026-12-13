@@ -48,6 +48,19 @@ def case_input(message: StandardMessage) -> dict[str, str]:
     }
 
 
+def ai_decision_of(decision: Mapping[str, Any]) -> dict[str, Any]:
+    """What Gate 1 shows about the AI's choice: how sure it was and why.
+
+    Stored on the run (workflow_instances.ai_decision), never in the audit log.
+    """
+    return {
+        "confidence": str(decision.get("confidence") or "0.00"),
+        "explanation": decision.get("explanation"),
+        "intentLabel": decision.get("intentLabel"),
+        "method": decision.get("method"),
+    }
+
+
 async def start_request(
     *,
     templates: "TemplateService",
@@ -95,6 +108,7 @@ async def start_request(
                 "status": "NO_MATCH",
                 "executionId": run_id,
                 "reason": decision.get("reason"),
+                "explanation": decision.get("explanation"),
                 "candidatesChecked": decision.get("candidatesChecked"),
             }
         template_id = draft_template_id
@@ -113,6 +127,7 @@ async def start_request(
         instance_id=run_id,
         request_ref=request_ref,
         std_message_output_hash=std_message_output_hash,
+        ai_decision=ai_decision_of(decision) if decision.get("matched") else None,
     )
     return {
         "status": "STARTED",

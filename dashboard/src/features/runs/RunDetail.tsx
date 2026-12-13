@@ -27,6 +27,7 @@ import {
   uploadIntake,
 } from "../../api/client";
 import type {
+  AiDecision,
   InstanceDetail,
   StepRunStatus,
   StepType,
@@ -92,6 +93,51 @@ const STEP_ICON: Partial<Record<StepType, React.ComponentType<{ className?: stri
 };
 
 const TERMINAL = ["COMPLETED", "REJECTED", "CANCELLED", "FAILED"];
+
+/** "0.87" -> 87. Anything unreadable counts as 0. */
+function confidencePercent(confidence: string): number {
+  const value = Number(confidence);
+  if (!Number.isFinite(value)) return 0;
+  return Math.round(Math.min(1, Math.max(0, value)) * 100);
+}
+
+/**
+ * Gate 1: why the AI picked this template and how sure it was, so the approver
+ * can judge the choice before any step runs.
+ */
+const AiDecisionCard: React.FC<{ decision: AiDecision; templateName: string }> = ({
+  decision,
+  templateName,
+}) => {
+  const percent = confidencePercent(decision.confidence);
+  const byKeywords = decision.method === "TOKENS";
+  return (
+    <div
+      data-testid="ai-decision"
+      className="mt-3 rounded-lg border border-accent-primary/30 bg-surface p-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[10px] uppercase tracking-wider text-faint flex items-center gap-1.5">
+          <FiCpu className="w-3.5 h-3.5" />
+          {byKeywords ? "Chosen by keyword match" : "Chosen by the AI"}
+        </span>
+        <span className="rounded-full border border-accent-primary/40 px-2 py-0.5 text-[11px] font-semibold text-accent-primary">
+          {percent}% match
+        </span>
+      </div>
+      <p className="mt-2 text-sm font-medium text-primary">{templateName}</p>
+      {decision.intentLabel && (
+        <p className="mt-0.5 text-[11px] text-muted">Request type: {decision.intentLabel}</p>
+      )}
+      {decision.explanation && (
+        <p className="mt-2 text-xs text-secondary">
+          <span className="font-semibold">Why: </span>
+          {decision.explanation}
+        </p>
+      )}
+    </div>
+  );
+};
 
 export const RunDetail: React.FC<RunDetailProps> = ({
   instanceId,
@@ -392,6 +438,13 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               </p>
             )}
           </div>
+
+          {pendingApproval.aiDecision && (
+            <AiDecisionCard
+              decision={pendingApproval.aiDecision}
+              templateName={instance.templateName}
+            />
+          )}
 
           {pendingApproval.deliveries && pendingApproval.deliveries.length > 0 && (
             <div className="mt-3 space-y-2">
