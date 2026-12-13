@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React from "react";
 import {
   FiAlertTriangle,
   FiArrowRight,
@@ -8,33 +8,23 @@ import {
   FiSend,
   FiSlash,
 } from "react-icons/fi";
-import { errorMessage, listIngressRequests } from "../../api/client";
 import type { IngressRequest, IngressRequestStage } from "../../api/types";
 import { formatDateTime, timeAgo } from "../../lib/format";
+import { BLOCK_LABEL } from "./useIncomingRequests";
 
 interface IncomingRequestsProps {
+  /** The latest inbound requests, newest first (from `useIncomingRequests`). */
+  items: IngressRequest[];
+  error: string | null;
   /** Open the run a request started. */
   onOpenInstance: (instanceId: string) => void;
-  /** A request finished processing: the runs list may have a new row. */
-  onSettled?: () => void;
-  /** How many requests to show; the newest first. */
-  limit?: number;
 }
-
-/** Poll quickly while something is being processed, slowly otherwise. */
-const BUSY_POLL_MS = 5_000;
-const IDLE_POLL_MS = 15_000;
 
 const STAGE_LABEL: Record<IngressRequestStage, string> = {
   CLASSIFYING: "The AI is reading the request and looking for a template…",
   DRAFTING: "No template matched. The AI is drafting a new one…",
   STARTING_RUN: "Starting the run…",
   PROCESSING: "Processing…",
-};
-
-const BLOCK_LABEL: Record<string, string> = {
-  BLOCKED_NOT_WHITELISTED: "the sender is not on the whitelist",
-  BLOCKED_INVALID_SENDER: "the sender could not be read",
 };
 
 function readable(label: string | null): string | null {
@@ -72,7 +62,7 @@ const Outcome: React.FC<{
     return (
       <span className="flex flex-wrap items-center gap-2 text-success">
         <FiCheckCircle className="h-3.5 w-3.5 shrink-0" />
-        Run started, waiting at Gate 1.
+        Run started.
         {item.executionIds.map((id) => (
           <button
             key={id}
@@ -122,62 +112,14 @@ const Outcome: React.FC<{
  * Inbound Telegram/Gmail requests, from the moment they arrive.
  *
  * A run only exists once a template is chosen or drafted, which can take a
- * while for an unmatched request. This panel shows each request before that,
+ * while for an unmatched request. This list shows each request before that,
  * and one that ended without a run, so nothing happens only in the audit log.
  */
 export const IncomingRequests: React.FC<IncomingRequestsProps> = ({
+  items,
+  error,
   onOpenInstance,
-  onSettled,
-  limit = 5,
 }) => {
-  const [items, setItems] = useState<IngressRequest[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const processing = useRef<Set<string>>(new Set());
-  const settled = useRef(onSettled);
-
-  useEffect(() => {
-    settled.current = onSettled;
-  }, [onSettled]);
-
-  useEffect(() => {
-    let cancelled = false;
-    let timer: number | undefined;
-
-    const load = async () => {
-      let busy = false;
-      try {
-        const next = await listIngressRequests();
-        if (cancelled) return;
-        setItems(next);
-        setError(null);
-        const nowProcessing = new Set(
-          next.filter((item) => item.status === "CLAIMED").map((item) => item.id),
-        );
-        // A request that was processing and is not any more may have started
-        // a run: let the runs list refresh.
-        const finished = [...processing.current].some((id) => !nowProcessing.has(id));
-        processing.current = nowProcessing;
-        busy = nowProcessing.size > 0;
-        if (finished) settled.current?.();
-      } catch (caught) {
-        if (cancelled) return;
-        setError(errorMessage(caught));
-      }
-      if (!cancelled) {
-        timer = window.setTimeout(load, busy ? BUSY_POLL_MS : IDLE_POLL_MS);
-      }
-    };
-
-    void load();
-    return () => {
-      cancelled = true;
-      if (timer !== undefined) window.clearTimeout(timer);
-    };
-  }, []);
-
-  if (error && items.length === 0) return null;
-  if (items.length === 0) return null;
-
   return (
     <section
       data-testid="incoming-requests"
@@ -190,8 +132,16 @@ export const IncomingRequests: React.FC<IncomingRequestsProps> = ({
           still being processed. Message content is not shown here.
         </p>
       </div>
+      {error && (
+        <p className="px-4 py-3 text-xs text-danger">{error}</p>
+      )}
+      {items.length === 0 && !error && (
+        <p className="px-4 py-10 text-center text-xs text-faint">
+          No Telegram or Gmail requests in the last 24 hours.
+        </p>
+      )}
       <ul className="divide-y divide-subtle/60">
-        {items.slice(0, limit).map((item) => {
+        {items.map((item) => {
           const Icon = item.channel === "GMAIL" ? FiMail : FiSend;
           const intent = readable(item.intentLabel);
           return (

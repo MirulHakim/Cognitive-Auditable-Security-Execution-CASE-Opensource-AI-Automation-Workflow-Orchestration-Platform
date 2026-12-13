@@ -10,6 +10,7 @@ import type { InstanceStatus, Template, WorkflowInstance } from "../../api/types
 import { formatDateTime, timeAgo } from "../../lib/format";
 import { Select } from "../../components/Select";
 import IncomingRequests from "./IncomingRequests";
+import { needsAttention, useIncomingRequests } from "./useIncomingRequests";
 import RunDetail from "./RunDetail";
 
 interface RunsViewProps {
@@ -77,6 +78,12 @@ export const RunsView: React.FC<RunsViewProps> = ({
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  // Polled on both tabs: the badge stays current, and a request that
+  // finishes refreshes the runs list.
+  const [tab, setTab] = useState<"runs" | "requests">("runs");
+  const requests = useIncomingRequests(refresh);
+  const attention = requests.items.filter(needsAttention).length;
 
   const waitingLabel = useMemo(
     () => (instance: WorkflowInstance) => {
@@ -172,8 +179,50 @@ export const RunsView: React.FC<RunsViewProps> = ({
         </div>
       )}
 
-      <IncomingRequests onOpenInstance={onOpenInstance} onSettled={refresh} />
+      <div
+        role="tablist"
+        aria-label="Runs or inbound requests"
+        className="flex items-center gap-1.5 border-b border-subtle"
+      >
+        {(
+          [
+            { id: "runs", label: "Runs" },
+            { id: "requests", label: "Requests" },
+          ] as const
+        ).map((entry) => (
+          <button
+            key={entry.id}
+            type="button"
+            role="tab"
+            aria-selected={tab === entry.id}
+            onClick={() => setTab(entry.id)}
+            className={`-mb-px inline-flex min-h-11 sm:min-h-9 items-center gap-2 border-b-2 px-3 py-1.5 text-xs font-semibold transition-colors ${
+              tab === entry.id
+                ? "border-accent-primary text-accent-primary"
+                : "border-transparent text-muted hover:text-secondary"
+            }`}
+          >
+            {entry.label}
+            {entry.id === "requests" && attention > 0 && (
+              <span
+                data-testid="requests-badge"
+                aria-label={`${attention} need attention`}
+                className="inline-flex min-w-5 items-center justify-center rounded-full bg-warning/15 px-1.5 text-[10px] font-bold text-warning"
+              >
+                {attention}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
 
+      {tab === "requests" ? (
+        <IncomingRequests
+          items={requests.items}
+          error={requests.error}
+          onOpenInstance={onOpenInstance}
+        />
+      ) : (
       <div className="bg-surface border border-subtle rounded-xl overflow-hidden shadow-sm">
         <p className="px-4 pt-2 text-[10px] text-faint md:hidden">
           Swipe sideways to see every column.
@@ -237,6 +286,7 @@ export const RunsView: React.FC<RunsViewProps> = ({
         </table>
         </div>
       </div>
+      )}
 
       {startOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
