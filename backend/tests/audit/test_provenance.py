@@ -13,7 +13,7 @@ from src.audit.queries import summarize
 from src.audit.schemas import ProvenanceRecord
 from tests.audit.conftest import WS, WS_OTHER
 from tests.audit.scenarios import (TPL_DRAFTED, TPL_LEAVE, TPL_ROOM, Request, h, scenario_a, scenario_b,
-                                   scenario_c, scenario_d)
+                                   scenario_c, scenario_d, scenario_d_auto)
 from tests.audit.test_verifier import edit
 
 pytestmark = pytest.mark.anyio
@@ -325,6 +325,28 @@ class TestTemplateChoice:
         assert (d.template_id, d.template_version, d.source_template_hash) == TPL_DRAFTED
         assert d.template_created_in_request is True
         assert d.classification_outcome.value == "NO_MATCH"
+
+    async def test_ai_drafted_new_when_nobody_asked_for_the_draft(self, service):
+        # Auto-draft of an unmatched inbound request: no TEMPLATE_REQUESTED, so the
+        # record must not say an operator requested it.
+        await scenario_d_auto(service)
+        record = await seal(service, "job-d-auto")
+        d = record.decision
+        assert d.template_choice.value == "AI_DRAFTED_NEW"
+        assert (d.template_id, d.template_version, d.source_template_hash) == TPL_DRAFTED
+        assert d.template_created_in_request is True
+        assert d.classification_outcome.value == "NO_MATCH"
+        assert summarize(record).decision == (
+            f"No template matched; AI drafted a new template -> {TPL_DRAFTED[0]} v{TPL_DRAFTED[1]}"
+        )
+
+    async def test_an_operator_request_still_wins_over_an_ai_draft(self, service):
+        # A hand-made draft has TEMPLATE_REQUESTED as well as AI_TEMPLATE_DRAFTED.
+        req = Request(service, "job-hand")
+        await req.ai_no_match()
+        await req.template_requested()
+        await req.ai_drafted()
+        assert derive_template_choice(req.events).value == "OPERATOR_REQUESTED_NEW"
 
     async def test_summary_wording_with_and_without_an_ai_suggestion(self, service):
         # Operator picked the template with no AI suggestion (how the web app starts a run today).

@@ -11,7 +11,7 @@ import pytest
 
 from tests.audit.conftest import WS
 from tests.audit.scenarios import (TPL_DRAFTED, TPL_LEAVE, TPL_ROOM, scenario_a, scenario_b, scenario_c,
-                                   scenario_d, scenario_e, scenario_g)
+                                   scenario_d, scenario_d_auto, scenario_e, scenario_g)
 
 pytestmark = pytest.mark.anyio
 
@@ -61,6 +61,18 @@ async def test_c_operator_switches(service):
     assert record.decision.ai_suggested_template_id == TPL_LEAVE[0]   # X: the AI's choice
     assert record.decision.template_id == TPL_ROOM[0]                 # Y: the operator's choice
     assert record.result.final_status == "DELIVERED"
+
+
+async def test_d_auto_ai_drafts_when_nothing_matches(service):
+    req = await scenario_d_auto(service)
+    record, result = await seal_and_verify(service, req)
+    assert result.is_valid, result.problems
+    assert record.decision.template_choice.value == "AI_DRAFTED_NEW"
+    assert record.decision.template_created_in_request is True
+    assert record.decision.template_id == TPL_DRAFTED[0]
+    assert [(a.gate, a.decision) for a in record.approvals] == [("GATE1", "APPROVED"), ("GATE2", "APPROVED")]
+    # Nobody asked for the draft.
+    assert "TEMPLATE_REQUESTED" not in actions(req)
 
 
 async def test_d_operator_requests_new_template(service):

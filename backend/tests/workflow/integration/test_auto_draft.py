@@ -164,7 +164,6 @@ async def test_an_unmatched_request_is_drafted_and_waits_at_gate_1(custom_stack,
     actions = [row["action"] for row in rows]
     for action in (
         "AI_TEMPLATE_NO_MATCH",
-        "TEMPLATE_REQUESTED",
         "TEMPLATE_CREATED",
         "AI_TEMPLATE_DRAFTED",
         "TEMPLATE_INSTANTIATED",
@@ -172,9 +171,27 @@ async def test_an_unmatched_request_is_drafted_and_waits_at_gate_1(custom_stack,
     ):
         assert action in actions
     assert actions.index("AI_TEMPLATE_NO_MATCH") < actions.index("AI_TEMPLATE_DRAFTED")
+    # Nobody asked for this draft: no TEMPLATE_REQUESTED, so the sealed record
+    # will read AI_DRAFTED_NEW instead of OPERATOR_REQUESTED_NEW.
+    assert "TEMPLATE_REQUESTED" not in actions
     recorded = json.dumps([row["details"] for row in rows], default=str)
     assert DRAFT_WHY not in recorded
     assert NO_MATCH_WHY not in recorded
+
+    # Approve both gates: the sealed provenance says the AI drafted the template,
+    # not that an operator asked for it.
+    await stack.instance_service.respond(run_id, approved=True, comments=None, user=user)
+    await stack.instance_service.respond(run_id, approved=True, comments=None, user=user)
+    detail = await stack.instance_service.detail(run_id)
+    assert detail["instance"]["status"] == "COMPLETED"
+    async with db.connection() as conn:
+        async with conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                "SELECT decision FROM provenance_records WHERE execution_id = %s", (run_id,)
+            )
+            (sealed,) = await cur.fetchall()
+    assert sealed["decision"]["template_choice"] == "AI_DRAFTED_NEW"
+    assert sealed["decision"]["template_created_in_request"] is True
 
 
 SECOND_REQUEST = "Saya mohon permit sarang lebah kedua di Jalan Ampang untuk bumbung belakang."

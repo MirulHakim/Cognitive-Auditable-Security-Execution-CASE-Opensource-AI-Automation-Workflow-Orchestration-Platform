@@ -51,12 +51,14 @@ class _Templates:
         self._generated = {"template": DRAFTED, "reason": DRAFT_WHY} if generated is None else generated
         self._error = error
         self.prompts: list[str] = []
+        self.operator_requested: list[bool] = []
 
     async def select(self, text, user, *, execution_id=None, selection_values=None):
         return dict(NO_MATCH_DECISION)
 
-    async def generate(self, prompt, user, *, execution_id=None):
+    async def generate(self, prompt, user, *, execution_id=None, operator_requested=True):
         self.prompts.append(prompt)
+        self.operator_requested.append(operator_requested)
         if self._error is not None:
             raise self._error
         return self._generated
@@ -186,6 +188,16 @@ async def test_the_draft_prompt_carries_only_the_extracted_facts(extracted):
 
     assert "- location: Jalan Ampang" in templates.prompts[0]
     assert "invent nothing else" in templates.prompts[0]
+
+
+@pytest.mark.anyio
+async def test_an_automatic_draft_is_not_recorded_as_an_operator_request(extracted):
+    templates = _Templates()
+
+    await _start(templates, _Instances())
+
+    # No TEMPLATE_REQUESTED: provenance then reads AI_DRAFTED_NEW.
+    assert templates.operator_requested == [False]
 
 
 # ---------------------------------------------------------------------------

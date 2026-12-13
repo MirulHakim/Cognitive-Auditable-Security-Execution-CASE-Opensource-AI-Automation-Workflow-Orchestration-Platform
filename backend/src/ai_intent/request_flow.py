@@ -217,8 +217,13 @@ async def auto_draft(
 
     facts = extraction.fields()
     try:
+        # Nobody asked for this draft: no TEMPLATE_REQUESTED, so the sealed
+        # provenance reads AI_DRAFTED_NEW, not OPERATOR_REQUESTED_NEW.
         generated = await templates.generate(
-            draft_prompt(text, facts), user, execution_id=execution_id
+            draft_prompt(text, facts),
+            user,
+            execution_id=execution_id,
+            operator_requested=False,
         )
     except WorkflowError as exc:
         logger.info("request.auto_draft.skipped reason=%s", exc.code)
