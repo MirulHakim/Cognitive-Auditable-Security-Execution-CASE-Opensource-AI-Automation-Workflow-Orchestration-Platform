@@ -60,7 +60,7 @@ export const LogicNode: React.FC<LogicNodeProps> = ({
   const definition = useMemo(() => {
     return (
       NODE_REGISTRY.find((item) => item.type === node.type) || {
-        title: "Logic",
+        title: "Condition",
         description: "",
         icon: FiGitBranch,
       }
@@ -72,10 +72,12 @@ export const LogicNode: React.FC<LogicNodeProps> = ({
     config.branches && config.branches.length > 0
       ? config.branches
       : ["True", "False"];
+  // Display only: stored branch names stay "True"/"False".
+  const PLAIN_LABEL: Record<string, string> = { True: "Yes", False: "No" };
   const IconComponent = definition.icon;
   const description =
     definition.description ||
-    "Checks a condition, then splits the path.";
+    "Checks something, then decides what happens next.";
 
   // Node Dragging Handlers
   const handleMouseDown = (e: React.MouseEvent) => {
@@ -209,12 +211,12 @@ export const LogicNode: React.FC<LogicNodeProps> = ({
             }`}
           >
             <span className="text-[10px] font-medium text-secondary mr-2 truncate">
-              {label}
+              {PLAIN_LABEL[label] ?? label}
             </span>
             <div
               data-port-id={`${node.id}-output-${index}`}
               onMouseDown={(e) => handleOutputPortDown(e, `output-${index}`)}
-              title={`Drag from "${label}" branch`}
+              title={`Drag from "${PLAIN_LABEL[label] ?? label}" to the next step`}
               className="connection-handle absolute -right-2 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full bg-demo border-2 border-background hover:scale-125 transition-transform cursor-crosshair z-30 shadow-md shadow-demo/50"
             />
           </div>

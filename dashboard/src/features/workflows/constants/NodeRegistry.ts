@@ -67,16 +67,29 @@ export type LogicMode = "if-else" | "selection" | "branch";
 export const LOGIC_MODE_OPTIONS: {
   value: string;
   label: string;
+  /** One short line shown under the choice. */
+  hint?: string;
+  /** The longer explanation, shown on hover. */
+  help?: string;
   disabled?: boolean;
 }[] = [
   {
     value: "selection",
-    label: "Selection condition — does this message belong here?",
+    label: "Is this request for this workflow?",
+    hint: "Only matching requests start this workflow.",
+    help: "Checked before the workflow starts. A request that does not match is not sent to this workflow.",
   },
-  { value: "", label: "Information only — no decision is made" },
+  {
+    value: "",
+    label: "Just check and note it",
+    hint: "Records the answer. Nothing changes.",
+    help: "The answer is saved in the run history, and the workflow carries on the same way either way.",
+  },
   {
     value: "branch",
-    label: "Execution branching — run the TRUE or the FALSE path",
+    label: "Choose which steps run next",
+    hint: "Wire Yes and No to different steps on the canvas.",
+    help: "If the check is yes, the steps wired to Yes run. If not, the steps wired to No run. Wire both paths into one shared step so the run carries on after them.",
   },
 ];
 
@@ -256,9 +269,8 @@ export const NODE_REGISTRY: NodeDefinition[] = [
   {
     type: "logic-condition",
     category: "logic",
-    title: "If / else",
-    description:
-      "Checks a condition: does an incoming message belong here, or which path does the run take?",
+    title: "Condition",
+    description: "Checks something, then decides what happens next.",
     icon: FiGitBranch,
     color: "text-demo bg-demo/10 border-demo/20",
     defaultConfig: {
