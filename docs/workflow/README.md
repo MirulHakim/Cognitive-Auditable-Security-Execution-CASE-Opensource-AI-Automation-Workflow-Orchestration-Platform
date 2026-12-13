@@ -26,12 +26,17 @@ text (subject + body) and classified:
    the model names its id.
 2. **The model chooses** one candidate with strict JSON
    (`{"templateId": ..., "confidence": ..., "intentLabel": ...}`). The request
-   text is marked as untrusted data in the system prompt.
-3. **A deterministic token-overlap score is the safety net.** It answers when
+   text is marked as untrusted data in the system prompt. Its answer is used only
+   when its own `confidence` reaches `MODEL_CONFIDENCE_THRESHOLD` (0.20) **and**
+   the chosen template's content shares real words with the request. A high
+   confidence cannot bypass that content check.
+3. **A deterministic weighted-F1 score is the safety net.** It answers when
    the model is unreachable, returns a non-dict, names an id outside the
    candidate list, or gives a confidence that cannot be parsed. Its score must be
-   at least `MATCH_THRESHOLD` (0.2, Jaccard overlap); a weak score is an
-   explicit `NO_MATCH`, never the "least bad" template.
+   at least `MATCH_THRESHOLD` (0.15); a weak score is an explicit `NO_MATCH`,
+   never the "least bad" template. The two constants gate different decisions:
+   `MATCH_THRESHOLD` the lexical score, `MODEL_CONFIDENCE_THRESHOLD` the model's
+   self-reported confidence. Neither value is a calibrated probability.
 4. **`confidence` is always a decimal string** (`"0.87"`), because the audit
    catalogue rejects floats.
 5. A decision is recorded under the request's `execution_id` as

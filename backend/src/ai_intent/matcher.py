@@ -19,6 +19,10 @@ The two confidences stay separate:
   calibrated probability and the code never treats it as one.
 * ``TOKENS`` results carry the local weighted score. It is lexical, not semantic.
 
+Each method has its own acceptance floor: ``MATCH_THRESHOLD`` for the lexical
+score and ``MODEL_CONFIDENCE_THRESHOLD`` for the model's own confidence. Tuning
+one cannot move the other.
+
 The fallback is deliberately lexical. It uses weighted field overlap and a
 per-token inverse-document-frequency (IDF) weight, so a word shared by every
 template counts less than a word that only one template uses. It does not use
@@ -38,6 +42,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable
 
+from .concepts import tokenise
 from .llm import LlmClient, LlmUnavailable
 from .untrusted import wrap_document
 
@@ -45,7 +50,16 @@ logger = logging.getLogger(__name__)
 
 MATCH = "MATCH"
 NO_MATCH = "NO_MATCH"
-MATCH_THRESHOLD = 0.2
+# C4.3 evaluation: 0.15 scored best on both fixed evaluation sets with no
+# measured false positive. 0.2 rejected correct matches that shared two or three
+# real words once a purpose added weight to a template's token total. The
+# two-shared-token rule and the ambiguity margin still guard the lower floor.
+MATCH_THRESHOLD = 0.15
+# The model's self-reported confidence is a different measurement, on a different
+# scale, so it keeps its own floor. This is the value the live-model path used
+# before C4.3 moved the lexical threshold, and it did not change. A change to
+# MATCH_THRESHOLD must not move the model acceptance bar.
+MODEL_CONFIDENCE_THRESHOLD = 0.20
 # One shared word is not enough evidence, even when a short template makes the
 # weighted score look high. This keeps a one-word request from forcing a match.
 MIN_SHARED_TOKENS = 2
@@ -99,84 +113,6 @@ BELOW_THRESHOLD_EXPLANATION = "The AI's best guess was too uncertain to use."
 UNGROUNDED_EXPLANATION = (
     "The AI named a template that the request text does not support, so it was not used."
 )
-_WORD = re.compile(r"[a-z0-9]{3,}")
-_STOP = {
-    "the", "and", "for", "with", "that", "this", "from", "into", "when", "what",
-    "have", "must", "should", "will", "case", "workflow", "template", "step",
-    "request", "requests", "please", "kindly",
-    # Malay function words: a Malay request and an English template must still
-    # overlap, so neither language's glue words may dominate the score.
-    "saya", "anda", "kami", "kita", "ingin", "mahu", "untuk", "dengan",
-    "dari", "pada", "yang", "ini", "itu", "akan", "telah", "adalah", "atau",
-    "dan", "tidak", "boleh", "perlu", "kerana", "sebab", "tentang", "mengenai",
-    "dalam", "juga", "sudah", "belum", "oleh", "kepada", "memang",
-}
-
-# Malay/English case nouns. The model understands both languages on its own; this
-# map keeps the deterministic fallback (Ollama down, no model, bad answer) able to
-# score a Malay request against an English template instead of a false NO_MATCH.
-_SYNONYMS = {
-    "cuti": "leave",
-    "bercuti": "leave",
-    "permohonan": "application apply",
-    "memohon": "application apply",
-    "mohon": "application apply",
-    "aduan": "complaint",
-    "mengadu": "complaint",
-    "invois": "invoice",
-    "bayaran": "payment",
-    "bayar": "payment",
-    "pembayaran": "payment",
-    "kelulusan": "approval approve",
-    "meluluskan": "approval approve",
-    "laporan": "report",
-    "lapor": "report",
-    "penyelenggaraan": "maintenance",
-    "kerosakan": "damage fault problem",
-    "rosak": "damage fault problem",
-    "masalah": "problem issue",
-    "pembaikan": "repair fix",
-    "pemeriksaan": "inspection check",
-    "semak": "check inspect",
-    "jalan": "road",
-    "pekerja": "staff officer",
-    "kakitangan": "staff officer",
-    "surat": "letter",
-    "dokumen": "document",
-    "mesyuarat": "meeting",
-    "tempahan": "booking",
-    "pesanan": "order",
-    "penghantaran": "delivery",
-    "hantar": "send delivery",
-    "pemberitahuan": "notification notice",
-    "kecemasan": "urgent emergency",
-    "minggu": "week",
-    "bulan": "month",
-    "tahun": "year",
-    "pembekal": "supplier",
-    "pelanggan": "customer",
-    "pemohon": "applicant",
-    "gaji": "salary payroll",
-    "pelepasan": "release",
-    "pendaftaran": "registration",
-    "penghawa": "air",
-    "dingin": "conditioning cold",
-    "pasukan": "team",
-    "fasiliti": "facility facilities",
-    # Common English paraphrases that raw token overlap misses.
-    "aircon": "air conditioning",
-    "hvac": "air conditioning",
-    "notify": "notification send",
-    "notification": "notify notice",
-    "inspect": "check examine",
-    "examine": "check inspect",
-    "fault": "problem damage",
-    "issue": "problem",
-    "fix": "repair",
-    "repair": "fix",
-    "extract": "read",
-    "generate": "create produce",
-}
 _CONFIDENCE = re.compile(r"^\d(?:\.\d{1,4})?$")
 _REASON = re.compile(r"[^A-Z0-9_]")
 
@@ -216,29 +152,9 @@ _FIELD_WEIGHTS = {
 _SAFE_VALUE_CONFIG = ("outputFormat", "channel", "dataSource")
 
 
-def _stem(word: str) -> str:
-    """A small plural normaliser; not a full stemmer."""
-    if len(word) > 4 and word.endswith("ies"):
-        return word[:-3] + "y"
-    if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
-        return word[:-1]
-    return word
-
-
 def _tokens(text: str) -> set[str]:
-    tokens: set[str] = set()
-    for word in _WORD.findall((text or "").lower()):
-        word = _stem(word)
-        if word in _STOP:
-            continue
-        tokens.add(word)
-        mapped = _SYNONYMS.get(word)
-        if mapped:
-            for item in mapped.split():
-                item = _stem(item)
-                if item not in _STOP:
-                    tokens.add(item)
-    return tokens
+    """Words plus bilingual concept expansions (see ``concepts.py``)."""
+    return tokenise(text)
 
 
 def _clip(value: Any, limit: int) -> str:
@@ -855,9 +771,10 @@ async def match_template(
         return baseline
 
     confidence = _confidence_string(raw.get("confidence"), baseline.confidence)
-    if float(confidence) < MATCH_THRESHOLD:
+    # The model's own confidence, not the lexical score: its floor is separate.
+    if float(confidence) < MODEL_CONFIDENCE_THRESHOLD:
         # The model named one, but weakly: an ambiguous request is NO_MATCH, not
-        # the least bad template (the same rule the token scorer follows).
+        # the least bad template.
         return MatchResult(
             status=NO_MATCH,
             template_id=None,
@@ -928,6 +845,7 @@ __all__ = [
     "NO_ACTIVE_TEMPLATES",
     "MATCH",
     "MATCH_THRESHOLD",
+    "MODEL_CONFIDENCE_THRESHOLD",
     "MIN_SHARED_TOKENS",
     "AMBIGUITY_MARGIN",
     "PURPOSE_CONTENT_SWING",
