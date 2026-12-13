@@ -30,6 +30,7 @@ const pending: Template = {
   templateId: "t-1",
   lineageId: "l-1",
   name: "Refund draft",
+  purpose: "Handle refund requests and send the decision letter.",
   version: 1,
   steps: [
     {
@@ -86,6 +87,11 @@ describe("TemplateReviewPanel", () => {
     await screen.findByText("Refund draft");
     expect(screen.getAllByText("Pending review").length).toBeGreaterThan(0);
     expect(screen.getByText("AI drafted")).toBeInTheDocument();
+    // C4.2: the reviewer sees the AI-drafted purpose before approval.
+    expect(screen.getByText("Purpose")).toBeInTheDocument();
+    expect(
+      screen.getByText("Handle refund requests and send the decision letter."),
+    ).toBeInTheDocument();
     expect(screen.getByText("Version history")).toBeInTheDocument();
     expect(screen.getByText("v2")).toBeInTheDocument();
     expect(screen.getByText("v1 (viewing)")).toBeInTheDocument();

@@ -7,6 +7,11 @@ interface WorkflowDetailsPanelProps {
   template: Template | null;
   stepCount: number;
   dirty: boolean;
+  /** C4.2: what this workflow is designed to accomplish. */
+  purpose: string;
+  /** True for an approved, archived or run-only workflow: purpose is frozen. */
+  readOnly: boolean;
+  onPurposeChange: (value: string) => void;
   /** Mobile only: hides the slide-over. The docked panel ignores this. */
   onHidePanel: () => void;
 }
@@ -27,6 +32,9 @@ export const WorkflowDetailsPanel: React.FC<WorkflowDetailsPanelProps> = ({
   template,
   stepCount,
   dirty,
+  purpose,
+  readOnly,
+  onPurposeChange,
   onHidePanel,
 }) => {
   const status = template?.reviewStatus ?? "DRAFT";
@@ -75,6 +83,29 @@ export const WorkflowDetailsPanel: React.FC<WorkflowDetailsPanelProps> = ({
           <span className="px-1.5 py-0.5 rounded text-[10px] font-mono border border-subtle bg-surface-hover text-muted">
             {stepCount} step{stepCount === 1 ? "" : "s"}
           </span>
+        </div>
+
+        <div>
+          <label
+            htmlFor="workflow-purpose"
+            className="text-[10px] font-bold uppercase tracking-wider text-muted"
+          >
+            Purpose
+          </label>
+          <textarea
+            id="workflow-purpose"
+            value={purpose}
+            readOnly={readOnly}
+            onChange={(event) => onPurposeChange(event.target.value)}
+            rows={3}
+            maxLength={400}
+            placeholder="What this workflow is for, e.g. Handle staff leave applications and send the decision letter."
+            className="mt-1 w-full rounded-lg border border-subtle bg-background px-2.5 py-2 text-[11px] text-primary placeholder:text-faint focus:outline-none focus:border-accent-primary/60 read-only:opacity-70"
+          />
+          <p className="mt-1 text-[10px] text-faint">
+            The matcher reads this with the steps. 10 to 400 characters. Leave it empty if
+            the purpose is not known.
+          </p>
         </div>
 
         <dl className="space-y-2 text-[11px]">
