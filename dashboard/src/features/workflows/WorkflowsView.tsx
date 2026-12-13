@@ -31,10 +31,15 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) =
   const canGenerate = can("template:generate");
   // Auditors can read the list but must not be offered mutation controls.
   const canMutate = can("template:edit");
+  const canDelete = can("template:delete");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<CategoryFilter>("all");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [workflowToDelete, setWorkflowToDelete] = useState<string | null>(null);
+  const [workflowToArchive, setWorkflowToArchive] = useState<string | null>(null);
+  const [workflowToDeletePermanently, setWorkflowToDeletePermanently] = useState<
+    string | null
+  >(null);
   // Template whose review detail + version history is open, or null.
   const [reviewTemplateId, setReviewTemplateId] = useState<string | null>(null);
   const [isGenerateOpen, setIsGenerateOpen] = useState(false);
@@ -49,7 +54,11 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) =
 
   const filtered = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    return data.rows.filter((row) => {
+    // The archived view reads its own list: archived workflows never appear in
+    // the normal list, and the two sets are never mixed.
+    const rowsForView =
+      selectedCategory === "archived" ? data.archivedRows : data.rows;
+    return rowsForView.filter((row) => {
       const template = data.byId(row.id);
       if (!template) return false;
 
@@ -59,10 +68,14 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) =
         row.description.toLowerCase().includes(query) ||
         template.steps.some((step) => step.name.toLowerCase().includes(query));
 
-      const matchesStatus = statusFilter === "all" || row.status === statusFilter;
+      const matchesStatus =
+        selectedCategory === "archived" ||
+        statusFilter === "all" ||
+        row.status === statusFilter;
 
       const matchesCategory =
         selectedCategory === "all" ||
+        selectedCategory === "archived" ||
         (selectedCategory === "approved" && template.reviewStatus === "APPROVED") ||
         (selectedCategory === "pending" && template.reviewStatus === "PENDING") ||
         (selectedCategory === "rejected" && template.reviewStatus === "REJECTED") ||
@@ -70,7 +83,7 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) =
 
       return matchesSearch && matchesStatus && matchesCategory;
     });
-  }, [data.rows, data.byId, searchQuery, statusFilter, selectedCategory]);
+  }, [data.rows, data.archivedRows, data.byId, searchQuery, statusFilter, selectedCategory]);
 
   const activeCount = data.rows.filter((row) => row.status === "active").length;
   const inactiveCount = data.rows.length - activeCount;
@@ -251,6 +264,8 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) =
             if (template) data.exportJson(template);
           }}
           onDelete={setWorkflowToDelete}
+          onArchive={setWorkflowToArchive}
+          onPermanentDelete={canDelete ? setWorkflowToDeletePermanently : undefined}
           onRename={(id, name) => {
             const template = data.byId(id);
             if (template) void data.rename(template, name);
@@ -280,6 +295,40 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) =
           setWorkflowToDelete(null);
         }}
         onCancel={() => setWorkflowToDelete(null)}
+      />
+
+      <ConfirmModal
+        isOpen={workflowToArchive !== null}
+        title="Archive workflow"
+        message={`Archiving “${
+          data.byId(workflowToArchive ?? "")?.name ?? ""
+        }” stops new runs and moves it out of this list. Its template, every version, its reviews and every run stay available in the Archived view — nothing is deleted.`}
+        confirmLabel="Archive"
+        cancelLabel="Keep workflow"
+        variant="danger"
+        onConfirm={() => {
+          const template = data.byId(workflowToArchive ?? "");
+          if (template) void data.archive(template);
+          setWorkflowToArchive(null);
+        }}
+        onCancel={() => setWorkflowToArchive(null)}
+      />
+
+      <ConfirmModal
+        isOpen={workflowToDeletePermanently !== null}
+        title="Permanently delete workflow"
+        message={`Permanently delete “${
+          data.byId(workflowToDeletePermanently ?? "")?.name ?? ""
+        }” and every version in this workflow? The workflow definitions will be removed. Historical executions, Audit records and generated documents will remain. This cannot be undone through the normal interface.`}
+        confirmLabel="Permanently delete"
+        cancelLabel="Cancel"
+        variant="danger"
+        onConfirm={() => {
+          const template = data.byId(workflowToDeletePermanently ?? "");
+          if (template) void data.permanentDelete(template);
+          setWorkflowToDeletePermanently(null);
+        }}
+        onCancel={() => setWorkflowToDeletePermanently(null)}
       />
 
       {reviewTemplateId && (

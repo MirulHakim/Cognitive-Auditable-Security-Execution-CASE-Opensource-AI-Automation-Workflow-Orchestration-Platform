@@ -172,6 +172,7 @@ export const TriggerNode: React.FC<TriggerNodeProps> = ({
   return (
     <div
       ref={nodeRef}
+      data-node-id={node.id}
       onMouseDown={handleMouseDown}
       onDoubleClick={handleDoubleClick}
       style={{

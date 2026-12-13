@@ -177,6 +177,7 @@ After `EXECUTION_CLOSED`, call `await audit.seal_provenance(workspace_id, execut
 |---|---|---|---|
 | Template saved outside a request (e.g. demo templates) | `TEMPLATE_CREATED` | as above | A |
 | ADMIN deactivates a template | `TEMPLATE_DEACTIVATED` | `template_id`, `template_version`, `reason_code` | A |
+| Authorized operator permanently deletes one workflow lineage | `TEMPLATE_DELETED` | `template_id`, `lineage_id`, `reason_code` | A |
 | Template approved (by anyone, including its creator) | `TEMPLATE_APPROVED` | `template_id`, `template_version`, `template_hash`, `self_approved` (`true` when approver = creator) | A |
 | Template rejected | `TEMPLATE_REJECTED` | `template_id`, `template_version`, `reason_code` (a code, never the comment text); optional `comment_hash` | A |
 | Draft edited (never an approved template; that needs a new version) | `TEMPLATE_UPDATED` | `template_id`, `template_version`, `previous_hash`, `template_hash`, `changed_fields` (names only) | A |

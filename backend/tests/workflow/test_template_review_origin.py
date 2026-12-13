@@ -33,6 +33,7 @@ class _UpdatableTemplates:
     def __init__(self, review_status: str, origin: str) -> None:
         self.row: dict[str, Any] = {
             "templateId": "t-1",
+            "lineageId": "l-1",
             "name": "Manual flow",
             "version": 1,
             "steps": [
@@ -54,6 +55,9 @@ class _UpdatableTemplates:
         self, template_id: str, *, session: Any = None, for_update: bool = False
     ) -> dict[str, Any]:
         return dict(self.row)
+
+    async def lock_versions(self, lineage_id: str, *, session: Any = None) -> None:
+        return None
 
     async def update_fields(self, template_id: str, **kwargs: Any) -> None:
         self.row.update({key: value for key, value in kwargs.items() if key != "session"})

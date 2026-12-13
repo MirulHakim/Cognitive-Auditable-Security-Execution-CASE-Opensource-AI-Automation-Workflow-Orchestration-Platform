@@ -39,6 +39,7 @@ TEMPLATE_CREATE = "template:create"
 TEMPLATE_GENERATE = "template:generate"
 TEMPLATE_EDIT = "template:edit"
 TEMPLATE_DEACTIVATE = "template:deactivate"
+TEMPLATE_DELETE = "template:delete"
 TEMPLATE_APPROVE = "template:approve"
 WORKFLOW_READ = "workflow:read"
 WORKFLOW_START = "workflow:start"
@@ -61,6 +62,7 @@ ROLE_PERMISSIONS: dict[Role, frozenset[str]] = {
         TEMPLATE_GENERATE,
         TEMPLATE_EDIT,
         TEMPLATE_DEACTIVATE,
+        TEMPLATE_DELETE,
         TEMPLATE_APPROVE,
         WORKFLOW_START,
         WORKFLOW_RESPOND,
@@ -74,6 +76,7 @@ ROLE_PERMISSIONS: dict[Role, frozenset[str]] = {
         TEMPLATE_GENERATE,
         TEMPLATE_EDIT,
         TEMPLATE_DEACTIVATE,
+        TEMPLATE_DELETE,
         TEMPLATE_APPROVE,
         WORKFLOW_START,
         WORKFLOW_RESPOND,
@@ -122,6 +125,7 @@ __all__ = [
     "TEMPLATE_GENERATE",
     "TEMPLATE_EDIT",
     "TEMPLATE_DEACTIVATE",
+    "TEMPLATE_DELETE",
     "TEMPLATE_APPROVE",
     "WORKFLOW_READ",
     "WORKFLOW_START",

@@ -147,6 +147,32 @@ class TemplateService:
     def _stored_steps(template: dict[str, Any]) -> list[WorkflowStep]:
         return [WorkflowStep.model_validate(item) for item in template["steps"]]
 
+    @staticmethod
+    def _refuse_archived(template: dict[str, Any]) -> None:
+        """An archived workflow is frozen: no edit, review or lifecycle switch.
+
+        Archive keeps the row (and every version, run and audit reference), so
+        the guard is a conflict, never a delete.
+        """
+        if template.get("archivedAt"):
+            raise conflict(
+                "This workflow is archived. It cannot be changed.",
+                {"templateId": template["templateId"], "archived": True},
+            )
+
+    async def _lock_lifecycle(self, template_id: str, tx: Any) -> dict[str, Any]:
+        """Take the lineage lock before any row lock, then return the row.
+
+        Every lifecycle write uses this order. It serializes version creation,
+        archive, deletion, approval, activation and deactivation without a
+        lock-order cycle.
+        """
+        current = await self._templates.get(template_id)
+        if current is None:
+            raise not_found(f"Template {template_id} not found.")
+        await self._templates.lock_versions(current["lineageId"], session=tx)
+        return current
+
     # -- create / generate ---------------------------------------------
 
     async def create(self, name: str, steps: list[WorkflowStep], user: CurrentUser) -> dict[str, Any]:
@@ -526,9 +552,11 @@ class TemplateService:
             raise unprocessable("Provide at least one of 'name' or 'steps'.")
 
         async with self._db.transaction() as tx:
+            await self._lock_lifecycle(template_id, tx)
             current = await self._templates.get(template_id, session=tx, for_update=True)
             if current is None:
                 raise not_found(f"Template {template_id} not found.")
+            self._refuse_archived(current)
             if current["reviewStatus"] == "APPROVED":
                 raise conflict(
                     "Approved templates cannot be edited directly. Create a new version instead.",
@@ -586,19 +614,21 @@ class TemplateService:
         self, template_id: str, user: CurrentUser, *, name: str | None = None
     ) -> dict[str, Any]:
         async with self._db.transaction() as tx:
+            await self._lock_lifecycle(template_id, tx)
             source = await self._templates.get(template_id, session=tx, for_update=True)
             if source is None:
                 raise not_found(f"Template {template_id} not found.")
+            self._refuse_archived(source)
             if source["reviewStatus"] != "APPROVED":
                 raise conflict(
                     "Only an approved template can get a new version.",
                     {"reviewStatus": source["reviewStatus"]},
                 )
-            # F4: serialize version numbers per name. The statement after the
+            # F4: serialize version numbers per lineage. The statement after the
             # lock sees the versions the winner committed, so the numbers are
-            # unique even when two requests arrive together.
-            await self._templates.lock_versions(source["name"], session=tx)
-            next_version = await self._templates.next_version(source["name"], session=tx)
+            # unique even when two requests arrive together. A same-name row
+            # from another lineage can never take part in this count.
+            next_version = await self._templates.next_version(source["lineageId"], session=tx)
             if int(source["version"]) < next_version - 1:
                 raise conflict(
                     "A newer version of this template already exists. "
@@ -628,6 +658,9 @@ class TemplateService:
                 template_hash=template_hash,
                 version=next_version,
                 based_on_version=int(source["version"]),
+                # Identity is inherited, never inferred from the name, so a
+                # renamed version stays in the same logical workflow.
+                lineage_id=source["lineageId"],
                 session=tx,
             )
             await self._log(
@@ -651,9 +684,11 @@ class TemplateService:
         self, template_id: str, user: CurrentUser, comments: str | None
     ) -> dict[str, Any]:
         async with self._db.transaction() as tx:
+            await self._lock_lifecycle(template_id, tx)
             current = await self._templates.get(template_id, session=tx, for_update=True)
             if current is None:
                 raise not_found(f"Template {template_id} not found.")
+            self._refuse_archived(current)
             if current["reviewStatus"] != "PENDING":
                 raise conflict(
                     f"Only PENDING templates can be approved; this template is {current['reviewStatus']}.",
@@ -666,7 +701,7 @@ class TemplateService:
             )
             await self._templates.set_active(template_id, True, session=tx)
             await self._templates.deactivate_siblings(
-                name=current["name"], keep_id=template_id, session=tx
+                lineage_id=current["lineageId"], keep_id=template_id, session=tx
             )
             await self._log(
                 user=user,
@@ -690,9 +725,11 @@ class TemplateService:
                 "Rejecting a template needs a reason.", {"structural": [], "businessRules": []}
             )
         async with self._db.transaction() as tx:
+            await self._lock_lifecycle(template_id, tx)
             current = await self._templates.get(template_id, session=tx, for_update=True)
             if current is None:
                 raise not_found(f"Template {template_id} not found.")
+            self._refuse_archived(current)
             if current["reviewStatus"] != "PENDING":
                 raise conflict(
                     f"Only PENDING templates can be rejected; this template is {current['reviewStatus']}.",
@@ -719,9 +756,11 @@ class TemplateService:
 
     async def activate(self, template_id: str, user: CurrentUser) -> dict[str, Any]:
         async with self._db.transaction() as tx:
+            await self._lock_lifecycle(template_id, tx)
             current = await self._templates.get(template_id, session=tx, for_update=True)
             if current is None:
                 raise not_found(f"Template {template_id} not found.")
+            self._refuse_archived(current)
             if current["reviewStatus"] != "APPROVED":
                 raise conflict(
                     "Only approved templates can be activated. Approve this template first.",
@@ -729,7 +768,7 @@ class TemplateService:
                 )
             updated = await self._templates.set_active(template_id, True, session=tx)
             await self._templates.deactivate_siblings(
-                name=current["name"], keep_id=template_id, session=tx
+                lineage_id=current["lineageId"], keep_id=template_id, session=tx
             )
             await self._log(
                 user=user,
@@ -746,9 +785,11 @@ class TemplateService:
 
     async def deactivate(self, template_id: str, user: CurrentUser) -> dict[str, Any]:
         async with self._db.transaction() as tx:
+            await self._lock_lifecycle(template_id, tx)
             current = await self._templates.get(template_id, session=tx, for_update=True)
             if current is None:
                 raise not_found(f"Template {template_id} not found.")
+            self._refuse_archived(current)
             # F6: only a template that could have been active may be
             # deactivated. A PENDING or REJECTED draft is already inactive and
             # must go through review, not a lifecycle switch.
@@ -774,6 +815,111 @@ class TemplateService:
             )
         assert updated is not None
         return updated
+
+    async def archive(self, template_id: str, user: CurrentUser) -> dict[str, Any]:
+        """Archive one logical workflow; every version row stays in place.
+
+        Archive is a state, not a delete. It sets `archived_at`/`archived_by`
+        and leaves `is_active` false, so the matcher and the start route refuse
+        it while each existing run keeps its own step snapshot.
+
+        Audit: the catalogue has no archive action and the audit module must not
+        be changed, so this uses TEMPLATE_DEACTIVATED with the distinct
+        `reason_code` OPERATOR_ARCHIVED. A dedicated TEMPLATE_ARCHIVED action
+        needs Audit owner approval (see the Phase 1 report).
+
+        A repeated archive is a no-op: the row comes back and no second event is
+        written, so a double click cannot forge a second lifecycle change.
+        """
+        async with self._db.transaction() as tx:
+            await self._lock_lifecycle(template_id, tx)
+            current = await self._templates.get(template_id, session=tx, for_update=True)
+            if current is None:
+                raise not_found(f"Template {template_id} not found.")
+            if current.get("archivedAt"):
+                return current
+            # F6: a draft is already inactive and must go through review, not
+            # through archive. Only an approved workflow can be archived.
+            if current["reviewStatus"] != "APPROVED":
+                raise conflict(
+                    "Only an approved workflow can be archived. Review or reject this draft instead.",
+                    {
+                        "reviewStatus": current["reviewStatus"],
+                        "templateId": template_id,
+                    },
+                )
+            archived = await self._templates.archive(
+                template_id, archived_by=user.user_id, session=tx
+            )
+            await self._log(
+                user=user,
+                action=AuditAction.TEMPLATE_DEACTIVATED,
+                target=f"template:{template_id}",
+                details={
+                    "template_id": template_id,
+                    "template_version": current["version"],
+                    "reason_code": "OPERATOR_ARCHIVED",
+                },
+                session=tx,
+            )
+        assert archived is not None
+        return archived
+
+    async def permanent_delete(self, template_id: str, user: CurrentUser) -> dict[str, Any]:
+        """Physically delete one workflow lineage and keep its execution history.
+
+        Template-owned rows are removed. Execution rows keep their own snapshot;
+        migration 020 clears their live template reference and keeps the original
+        template id and lineage id. No step run, checkpoint, generated document,
+        attachment or Audit row is deleted.
+
+        A running or paused run still depends on this lineage, so deletion is
+        refused with 409. Completed, failed, rejected and cancelled runs do not
+        block.
+        """
+        async with self._db.transaction() as tx:
+            current = await self._lock_lifecycle(template_id, tx)
+            await self._templates.lock_lineage_rows(current["lineageId"], session=tx)
+            stored = await self._templates.get(template_id, session=tx)
+            if stored is None:
+                raise not_found(f"Template {template_id} not found.")
+            active = await self._templates.active_executions(
+                stored["lineageId"], session=tx
+            )
+            if active:
+                raise conflict(
+                    "This workflow has a running or paused execution. "
+                    "Finish or cancel it before permanent deletion.",
+                    {
+                        "templateId": stored["templateId"],
+                        "lineageId": stored["lineageId"],
+                        "activeCount": len(active),
+                        "activeInstanceId": str(active[0]["instance_id"]),
+                        "instanceStatus": active[0]["status"],
+                    },
+                )
+            await self._log(
+                user=user,
+                action=AuditAction.TEMPLATE_DELETED,
+                target=f"template:{stored['templateId']}",
+                details={
+                    "template_id": stored["templateId"],
+                    "lineage_id": stored["lineageId"],
+                    "reason_code": "OPERATOR_PERMANENT_DELETE",
+                },
+                session=tx,
+            )
+            deleted = await self._templates.permanent_delete(
+                stored["lineageId"], session=tx
+            )
+            if deleted < 1:
+                raise not_found(f"Template {template_id} not found.")
+        return {
+            "deleted": True,
+            "templateId": stored["templateId"],
+            "lineageId": stored["lineageId"],
+            "versionsDeleted": deleted,
+        }
 
 
 __all__ = [

@@ -24,6 +24,12 @@ def test_admin_has_member_management_and_operator_does_not():
     assert has_permission(Role.OPERATOR, "users:manage") is False
 
 
+def test_only_admin_and_operator_can_permanently_delete_templates():
+    assert has_permission(Role.ADMIN, "template:delete") is True
+    assert has_permission(Role.OPERATOR, "template:delete") is True
+    assert has_permission(Role.AUDITOR, "template:delete") is False
+
+
 def test_permission_list_is_sorted_and_stable():
     permissions = permissions_for(Role.OPERATOR)
     assert list(permissions) == sorted(permissions)

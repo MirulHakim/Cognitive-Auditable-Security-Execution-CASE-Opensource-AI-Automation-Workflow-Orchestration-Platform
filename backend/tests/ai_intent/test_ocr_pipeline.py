@@ -98,8 +98,12 @@ class _FakeTesseract:
         self._error = error
         self.calls: list[dict[str, Any]] = []
 
-    def image_to_data(self, image: Any, lang: str = "eng", output_type: Any = None) -> dict:
-        self.calls.append({"size": image.size, "mode": image.mode, "lang": lang})
+    def image_to_data(
+        self, image: Any, lang: str = "eng", output_type: Any = None, **kwargs: Any
+    ) -> dict:
+        self.calls.append(
+            {"size": image.size, "mode": image.mode, "lang": lang, **kwargs}
+        )
         if self._error is not None:
             raise self._error
         return _DataMap(self._lines, self._conf)
@@ -154,7 +158,8 @@ def test_png_jpg_and_jpeg_are_all_read_by_ocr(
     assert reading["method"] == "ocr"
     assert reading["text"] == "Equipment: Air conditioner\nLocation: Level 3"
     assert reading["language"] == "eng"
-    assert fake.calls and fake.calls[0]["mode"] == "RGB"
+    # The reader hands the engine grayscale pixels: steadier text, less memory.
+    assert fake.calls and fake.calls[0]["mode"] == "L"
 
 
 def test_the_configured_ocr_language_is_used(monkeypatch: pytest.MonkeyPatch) -> None:

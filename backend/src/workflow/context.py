@@ -20,6 +20,7 @@ from .document_service import DocumentService
 from .engine import WorkflowEngine
 from .instance_repo import InstanceRepo
 from .instance_service import InstanceService
+from .lease_repo import LeaseRepo
 from .template_repo import TemplateRepo
 from .template_service import TemplateService
 
@@ -47,6 +48,7 @@ def build_workflow_context(
     llm: LlmClient | None = None,
 ) -> WorkflowContext:
     auditor = audit or NullAuditLogger()
+    artifact_settings = get_workflow_settings()
     client = llm or get_llm_client()
     templates = TemplateRepo(database)
     instances = InstanceRepo(database)
@@ -68,6 +70,13 @@ def build_workflow_context(
         delivery=delivery,
         outbox=outbox,
     )
+    # Phase 1: the fence is only armed when the flag is on. Off keeps the
+    # pre-Phase-1 behaviour exactly: no lease rows, no ownership checks.
+    leases = (
+        LeaseRepo(database, ttl_seconds=artifact_settings.lease_ttl_seconds)
+        if artifact_settings.fence_enabled
+        else None
+    )
     instance_service = InstanceService(
         database,
         templates,
@@ -76,6 +85,8 @@ def build_workflow_context(
         client,
         vault=vault,
         audit=auditor,
+        leases=leases,
+        fence_enabled=artifact_settings.fence_enabled,
     )
     return WorkflowContext(
         settings=get_workflow_settings(),

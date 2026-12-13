@@ -40,7 +40,9 @@ class _FakeTesseract:
     class TesseractError(Exception):
         pass
 
-    def image_to_data(self, image: Any, lang: str = "eng", output_type: Any = None) -> dict:
+    def image_to_data(
+        self, image: Any, lang: str = "eng", output_type: Any = None, **kwargs: Any
+    ) -> dict:
         text: list[str] = []
         conf: list[int] = []
         lines: list[int] = []

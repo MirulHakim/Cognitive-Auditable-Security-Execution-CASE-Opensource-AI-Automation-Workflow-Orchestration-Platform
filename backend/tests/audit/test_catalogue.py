@@ -18,6 +18,7 @@ PLAN_ACTIONS = {
     "AI_TEMPLATE_DRAFTED": "AI_DECISION", "AI_CONTENT_GENERATED": "AI_DECISION",
     "TEMPLATE_MANUALLY_SELECTED": "USER_ACTION", "TEMPLATE_REQUESTED": "USER_ACTION",
     "TEMPLATE_CREATED": "USER_ACTION", "TEMPLATE_DEACTIVATED": "USER_ACTION",
+    "TEMPLATE_DELETED": "USER_ACTION",
     "TEMPLATE_APPROVED": "USER_ACTION", "TEMPLATE_REJECTED": "USER_ACTION",
     "TEMPLATE_UPDATED": "USER_ACTION", "TEMPLATE_ACTIVATED": "USER_ACTION",
     "EXECUTION_TEMPLATE_MODIFIED": "USER_ACTION", "REQUEST_UNSUPPORTED": "USER_ACTION",
@@ -61,6 +62,7 @@ PLAN_REQUIRED_KEYS = {
     "AI_TEMPLATE_DRAFTED": {"template_id", "template_version", "template_hash", "prompt_hash"},
     "TEMPLATE_CREATED": {"template_id", "template_version", "template_hash", "origin"},
     "TEMPLATE_DEACTIVATED": {"template_id", "template_version", "reason_code"},
+    "TEMPLATE_DELETED": {"template_id", "lineage_id", "reason_code"},
     "TEMPLATE_APPROVED": {"template_id", "template_version", "template_hash", "self_approved"},
     "TEMPLATE_REJECTED": {"template_id", "template_version", "reason_code"},
     "TEMPLATE_UPDATED": {"template_id", "template_version", "previous_hash", "template_hash", "changed_fields"},
@@ -98,7 +100,7 @@ PLAN_REQUIRED_KEYS = {
 class TestActions:
     def test_actions_match_the_plan(self):
         assert {a.value for a in AuditAction} == set(PLAN_ACTIONS)
-        assert len(AuditAction) == 64
+        assert len(AuditAction) == 65
 
     def test_every_action_has_the_planned_event_type(self):
         assert set(EVENT_TYPES) == set(AuditAction)
