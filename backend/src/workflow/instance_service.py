@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -34,8 +35,10 @@ from ..storage.database import Database
 from .config import get_workflow_settings
 from .documents import resolve_document
 from .engine import WorkflowEngine
-from .errors import WorkflowError, conflict, not_found, unprocessable
+from .errors import OwnershipLost, WorkflowError, conflict, not_found, unprocessable
+from .fenced_saver import is_fence_error, lease_token
 from .instance_repo import InstanceRepo, instance_to_json
+from .lease_repo import LeaseHeartbeat, LeaseRepo, LeaseToken
 from .outbound import DeliveryError, latest_ai_text, resolve_plan
 from .rules import validate_business_rules
 from .schemas import (
@@ -47,6 +50,7 @@ from .schemas import (
     normalise_steps,
     step_to_json,
 )
+from .start_guard import refuse_active_manual_start
 from .steps import ai_content_details, attachment_event, file_hash, intake_payload
 from .template_repo import TemplateRepo
 from .template_service import compute_template_hash
@@ -116,6 +120,15 @@ def execution_id_of(value: str) -> str:
         ) from None
 
 
+@asynccontextmanager
+async def _no_transaction():
+    """Stand-in for `Database.transaction()` when the service has no database.
+
+    Only the in-memory fakes in the existing test suites build it that way.
+    """
+    yield None
+
+
 class InstanceService:
     def __init__(
         self,
@@ -126,6 +139,8 @@ class InstanceService:
         llm: LlmClient,
         vault: VaultService | None = None,
         audit: AuditLogger | None = None,
+        leases: LeaseRepo | None = None,
+        fence_enabled: bool | None = None,
     ) -> None:
         self._db = database
         self._templates = templates
@@ -135,6 +150,17 @@ class InstanceService:
         self._vault = vault
         self._audit = audit or NullAuditLogger()
         self.settings = get_workflow_settings()
+        self._leases = leases
+        # Phase 1: the fence is on only when the app says so AND a lease
+        # repository was wired in. There is no silent unfenced path behind a
+        # `leases=None` default: flag-off keeps the pre-Phase-1 behaviour.
+        self._fence = bool(fence_enabled) and leases is not None
+        self._heartbeat_seconds = max(1, int(self.settings.heartbeat_seconds))
+        # One reconciliation transaction may renew the lease for at most this
+        # long. Config validation keeps it inside the lease TTL, and
+        # LeaseRepo.renew clamps it again, so a stuck reconcile cannot hold a
+        # run longer than one ordinary lease.
+        self._reconcile_seconds = max(1, int(self.settings.reconciliation_seconds))
         # Last seal outcome per execution, reported by detail(). Audit remains
         # the owner of the record itself; this only mirrors its status so the
         # caller can see a run that closed without a provenance record.
@@ -168,6 +194,146 @@ class InstanceService:
             details=details,
             execution_id=instance_id,
             session=session,
+        )
+
+    # ------------------------------------------------------------------
+    # Lease helpers (Phase 1)
+    # ------------------------------------------------------------------
+
+    async def _take_over(self, instance_id: str) -> LeaseToken | None:
+        """Claim the run for this process; refuse a run someone else owns."""
+        if not self._fence:
+            return None
+        assert self._leases is not None
+        token = await self._leases.takeover(instance_id)
+        if token is None:
+            raise conflict(
+                "Another worker is executing this workflow. Try again when it has finished.",
+                {"instanceId": instance_id},
+            )
+        return token
+
+    async def _verify_owner(
+        self, instance_id: str, token: LeaseToken | None, session: Any
+    ) -> None:
+        if token is None or not self._fence:
+            return
+        assert self._leases is not None
+        await self._leases.verify(instance_id, token, session=session)
+
+    async def _release_quietly(
+        self, instance_id: str, token: LeaseToken | None, reason: str
+    ) -> None:
+        if token is None or not self._fence:
+            return
+        assert self._leases is not None
+        try:
+            await self._leases.release(instance_id, token, reason)
+        except Exception:
+            logger.warning(
+                "workflow lease release failed instance=%s reason=%s",
+                instance_id,
+                reason,
+                exc_info=True,
+            )
+
+    async def _engine_then_reconcile(
+        self,
+        *,
+        instance_id: str,
+        token: LeaseToken | None,
+        call: Any,
+        user: CurrentUser,
+        existing: set[tuple[str, str]],
+        failure_code: str,
+    ) -> dict[str, Any]:
+        """Run one engine call, stop the heartbeat, then reconcile.
+
+        The order is fixed (Phase 1):
+
+        1. the lease is already held by the caller: `start` acquired generation
+           1 with the run, `respond`/`submit_intake` took over the released
+           lease in the transaction that also claimed the pause;
+        2. the heartbeat starts;
+        3. the engine runs under the lease token, so every checkpoint write
+           carries this generation and owner;
+        4. the heartbeat stops and is awaited immediately after the engine call
+           returns, before any reconciliation SQL runs, so no beat can contend
+           with the reconciliation transaction;
+        5. `_reconcile` locks the run, verifies the lease, renews it for a
+           bounded window, and writes step rows, audit rows, the status change
+           and the release in one transaction;
+        6. after that commit `detail()` reads the instance and `_reconcile`
+           seals provenance through the Audit port.
+
+        A worker whose heartbeat reported a lost lease does not reconcile: the
+        engine may have finished, but this process no longer owns the run, so
+        the current owner (or Phase 2 recovery) decides the outcome.
+        """
+        heartbeat = (
+            LeaseHeartbeat(self._leases, instance_id, token, self._heartbeat_seconds)
+            if token is not None and self._leases is not None
+            else None
+        )
+        if heartbeat is not None:
+            await heartbeat.start()
+        try:
+            try:
+                with lease_token(token):
+                    result = await call()
+            finally:
+                # Stop and await the beat before reconciliation starts. This is
+                # what keeps heartbeat updates and reconciliation from racing.
+                if heartbeat is not None:
+                    await heartbeat.stop()
+        except OwnershipLost:
+            # Another generation owns this run now. Write nothing, close
+            # nothing: the current owner decides the outcome.
+            return await self.detail(instance_id)
+        except Exception as exc:
+            if is_fence_error(exc):
+                return await self.detail(instance_id)
+            logger.exception(
+                "workflow engine call failed instance=%s code=%s",
+                instance_id,
+                failure_code,
+            )
+            await self._fail_instance(
+                instance_id, user, failure_code, token=token
+            )
+            return await self.detail(instance_id)
+
+        if heartbeat is not None and heartbeat.lost:
+            logger.warning(
+                "workflow lease lost during execution; not reconciling instance=%s",
+                instance_id,
+            )
+            return await self.detail(instance_id)
+
+        try:
+            return await self._reconcile(instance_id, result, user, existing, token)
+        except OwnershipLost:
+            return await self.detail(instance_id)
+        except Exception as exc:
+            if is_fence_error(exc):
+                return await self.detail(instance_id)
+            logger.exception(
+                "workflow reconcile failed instance=%s code=%s",
+                instance_id,
+                failure_code,
+            )
+            await self._fail_instance(
+                instance_id, user, failure_code, token=token
+            )
+            return await self.detail(instance_id)
+
+    @staticmethod
+    def _as_ownership_lost(exc: BaseException) -> OwnershipLost:
+        if isinstance(exc, OwnershipLost):
+            return exc
+        return OwnershipLost(
+            "This worker no longer owns the execution.",
+            {"code": getattr(exc, "sqlstate", "") or ""},
         )
 
     async def _seal(self, instance_id: str) -> dict[str, Any]:
@@ -433,6 +599,12 @@ class InstanceService:
         template = await self._templates.get(template_id)
         if template is None:
             raise not_found(f"Template {template_id} not found.")
+        if template.get("archivedAt"):
+            # Archive keeps every existing run readable; it only stops new ones.
+            raise conflict(
+                "This workflow is archived and cannot be started.",
+                {"templateId": template["templateId"], "archived": True},
+            )
         if not template_executable(template, run_once=run_once):
             raise conflict(
                 "Only templates that are APPROVED and active can be executed.",
@@ -460,9 +632,50 @@ class InstanceService:
         executed_hash = compute_template_hash(steps)
 
         async with self._db.transaction() as tx:
+            if tx is not None:
+                # Permanent delete takes the same lineage advisory lock. Locking
+                # here, then re-reading the row, means a start either creates its
+                # run before deletion is allowed or sees that the template is
+                # gone/archived and refuses.
+                await self._templates.lock_versions(
+                    template["lineageId"], session=tx
+                )
+                current = await self._templates.get(
+                    template_id, session=tx, for_update=True
+                )
+                if current is None:
+                    raise not_found(f"Template {template_id} not found.")
+                if current.get("archivedAt"):
+                    raise conflict(
+                        "This workflow is archived and cannot be started.",
+                        {"templateId": current["templateId"], "archived": True},
+                    )
+                if not template_executable(current, run_once=run_once):
+                    raise conflict(
+                        "Only templates that are APPROVED and active can be executed.",
+                        {
+                            "reviewStatus": current["reviewStatus"],
+                            "isActive": current["isActive"],
+                        },
+                    )
+                template = current
+                steps = [step_to_json(item) for item in template["steps"]]
+                template_hash = template.get("templateHash") or compute_template_hash(steps)
+                executed_hash = compute_template_hash(steps)
+            if source == "WEB_APP" and tx is not None:
+                # Start Node design revision 4 §2/§4: one active manual run per
+                # operator per template. The advisory lock, the lookup and the
+                # insert share this transaction. It has no run_once exemption,
+                # because `runOnce` is client-supplied (§3). Fakes pass tx=None
+                # and are never the concurrency proof.
+                await refuse_active_manual_start(
+                    tx, template_id=template["templateId"], created_by=user.user_id
+                )
             try:
                 instance = await self._instances.create(
                     template_id=template["templateId"],
+                    historical_template_id=template["templateId"],
+                    template_lineage_id=template["lineageId"],
                     template_name=template["name"],
                     template_version=template["version"],
                     steps=steps,
@@ -483,6 +696,13 @@ class InstanceService:
                     "This execution id is already in use. The existing run was not changed.",
                     {"instanceId": instance_id},
                 ) from None
+            # Phase 1: the run and its generation-1 lease are created in one
+            # transaction, so a run can never exist without an owner.
+            token = (
+                await self._leases.acquire_new(instance["instanceId"], session=tx)
+                if self._fence
+                else None
+            )
             if source != "WEB_APP" and request_ref:
                 # Ingress already logged JOB_RECEIVED before the run existed
                 # (execution_id=None). This copy carries the run's id, so the
@@ -558,14 +778,14 @@ class InstanceService:
             "failureCode": None,
             "events": [],
         }
-        try:
-            result = await self._engine.start(state)
-        except Exception:
-            logger.exception("workflow engine failed to start instance=%s", instance["instanceId"])
-            await self._fail_instance(instance["instanceId"], user, "ENGINE_START_FAILED")
-            return await self.detail(instance["instanceId"])
-
-        return await self._reconcile(instance["instanceId"], result, user, set())
+        return await self._engine_then_reconcile(
+            instance_id=instance["instanceId"],
+            token=token,
+            call=lambda: self._engine.start(state),
+            user=user,
+            existing=set(),
+            failure_code="ENGINE_START_FAILED",
+        )
 
     # ------------------------------------------------------------------
     # Edit the working copy (Gate 1 only)
@@ -683,6 +903,20 @@ class InstanceService:
             gate = 1 if current == "gate_1" else 2
             revision = int(instance.get("workingCopyRevision") or 0)
 
+            # Phase 1: claim the run inside this transaction. A refusal rolls
+            # back with the transaction, so a rejected request never leaves a
+            # bumped generation behind.
+            token = (
+                await self._leases.takeover(instance_id, session=tx)
+                if self._fence and self._leases is not None
+                else None
+            )
+            if self._fence and token is None:
+                raise conflict(
+                    "Another worker is executing this workflow. Try again when it has finished.",
+                    {"instanceId": instance_id},
+                )
+
             if gate == 1 and approved:
                 # §S2: the working copy must still be the content Gate 1
                 # approves. The row is locked here, so nothing can change it
@@ -730,7 +964,26 @@ class InstanceService:
                         outcome="FAILURE",
                         session=tx,
                     )
+                    if token is not None and self._leases is not None:
+                        await self._leases.release_owned(
+                            instance_id, token, "FAILED", session=tx
+                        )
                     modified = True
+
+            if not modified:
+                # The executable copy of the decision. Written in the same
+                # transaction as the status change, never read back from Audit.
+                await self._instances.record_gate_decision(
+                    instance_id=instance_id,
+                    gate=gate,
+                    decision="APPROVED" if approved else "REJECTED",
+                    decided_by=user.user_id,
+                    decided_by_role=str(getattr(user.role, "value", user.role)),
+                    comments=comments,
+                    comment_hash=comment_hash,
+                    generation=token.generation if token is not None else 1,
+                    session=tx,
+                )
 
             if gate == 1 and not modified:
                 action = AuditAction.GATE1_APPROVED if approved else AuditAction.GATE1_REJECTED
@@ -819,6 +1072,10 @@ class InstanceService:
                     details={"final_status": final_status},
                     session=tx,
                 )
+                if token is not None and self._leases is not None:
+                    await self._leases.release_owned(
+                        instance_id, token, final_status, session=tx
+                    )
 
         if modified:
             await self._seal(instance_id)
@@ -831,21 +1088,22 @@ class InstanceService:
             await self._seal(instance_id)
             return await self.detail(instance_id)
 
-        existing = {(run["stepId"], run["status"]) for run in await self._instances.step_runs(instance_id)}
-
         if gate == 1 and revision > 0:
             # The engine's checkpoint still holds the steps it started with;
             # Gate 1 approved the edited working copy, so that is what runs.
             decision["steps"] = list(instance["steps"])
 
-        try:
-            result = await self._engine.resume(instance_id, decision)
-        except Exception:
-            logger.exception("workflow resume failed instance=%s", instance_id)
-            await self._fail_instance(instance_id, user, "ENGINE_RESUME_FAILED")
-            return await self.detail(instance_id)
-
-        return await self._reconcile(instance_id, result, user, existing)
+        # Local fencing: the resume runs under this worker's lease token, and a
+        # lost lease closes the attempt instead of writing another worker's run.
+        existing = await self._instances.step_run_keys(instance_id)
+        return await self._engine_then_reconcile(
+            instance_id=instance_id,
+            token=token,
+            call=lambda: self._engine.resume(instance_id, decision),
+            user=user,
+            existing=existing,
+            failure_code="ENGINE_RESUME_FAILED",
+        )
 
     # ------------------------------------------------------------------
     # Intake
@@ -875,10 +1133,16 @@ class InstanceService:
             raise conflict("This workflow is not waiting for a file.", {"instanceStatus": instance["status"]})
 
         gate = self.pending_gate(instance) or {}
-        accepted = gate.get("acceptedFileTypes") or ["pdf", "jpg", "jpeg", "png"]
+        accepted = gate.get("acceptedFileTypes") or ["pdf", "docx", "xlsx", "jpg", "jpeg", "png"]
         try:
-            reading = read_upload(
-                file_name=file_name, mime_type=mime_type, data=data, accepted=accepted
+            # Reading a file is CPU work (unzip, OCR, image decode). It runs off
+            # the event loop so one large scan cannot stall every other request.
+            reading = await asyncio.to_thread(
+                read_upload,
+                file_name=file_name,
+                mime_type=mime_type,
+                data=data,
+                accepted=accepted,
             )
         except FileReadError as exc:
             # Keep the reader's status: a bad upload is 4xx, while a missing
@@ -906,14 +1170,13 @@ class InstanceService:
 
         facts, extraction_status = await self._extract_facts(reading["text"])
 
+        # The whole reading record is kept: the operator sees how the text was
+        # read, how sure the engine was and whether it was cut short. These
+        # fields stay in the step result; the audit event is unchanged
+        # (hash, count and character total only).
         submission = {
+            **reading,
             "by": user.user_id,
-            "fileName": reading["fileName"],
-            "mimeType": reading["mimeType"],
-            "bytes": reading["bytes"],
-            "method": reading["method"],
-            "chars": reading["chars"],
-            "text": reading["text"],
             "aiSummary": ai_summary,
             "fileHash": digest,
             "facts": facts,
@@ -932,6 +1195,16 @@ class InstanceService:
                 raise conflict(
                     f"This workflow is {claimed['status']}; it is no longer waiting for this file.",
                     {"instanceStatus": claimed["status"]},
+                )
+            token = (
+                await self._leases.takeover(instance_id, session=tx)
+                if self._fence and self._leases is not None
+                else None
+            )
+            if self._fence and token is None:
+                raise conflict(
+                    "Another worker is executing this workflow. Try again when it has finished.",
+                    {"instanceId": instance_id},
                 )
             await self._log(
                 user=user,
@@ -977,14 +1250,15 @@ class InstanceService:
                 session=tx,
             )
 
-        existing = {(run["stepId"], run["status"]) for run in await self._instances.step_runs(instance_id)}
-        try:
-            result = await self._engine.resume(instance_id, submission)
-        except Exception:
-            logger.exception("workflow intake resume failed instance=%s", instance_id)
-            await self._fail_instance(instance_id, user, "ENGINE_RESUME_FAILED")
-            return await self.detail(instance_id)
-        return await self._reconcile(instance_id, result, user, existing)
+        existing = await self._instances.step_run_keys(instance_id)
+        return await self._engine_then_reconcile(
+            instance_id=instance_id,
+            token=token,
+            call=lambda: self._engine.resume(instance_id, submission),
+            user=user,
+            existing=existing,
+            failure_code="ENGINE_RESUME_FAILED",
+        )
 
     # ------------------------------------------------------------------
     # Cancel / document / failures
@@ -1025,6 +1299,11 @@ class InstanceService:
                 details={"final_status": "CANCELLED"},
                 session=tx,
             )
+            # Phase 1: revoke the current generation in the same transaction
+            # the status change commits in. Cancellation must work while a
+            # worker is executing, so this does not check the generation.
+            if self._fence and self._leases is not None:
+                await self._leases.revoke(instance_id, "CANCELLED", session=tx)
         await self._seal(instance_id)
         return await self.detail(instance_id)
 
@@ -1042,7 +1321,13 @@ class InstanceService:
             raise not_found("The generated document file no longer exists on disk.")
         return path, path.name, str(result.get("mimeType") or "application/octet-stream")
 
-    async def _fail_instance(self, instance_id: str, user: CurrentUser, reason: str) -> None:
+    async def _fail_instance(
+        self,
+        instance_id: str,
+        user: CurrentUser,
+        reason: str,
+        token: LeaseToken | None = None,
+    ) -> None:
         # Claim the engine failure under the same row lock cancel uses. The
         # status check, the terminal writes and their audit rows share one
         # transaction, so a failure that lands after a cancellation cannot log
@@ -1051,6 +1336,12 @@ class InstanceService:
         async with self._db.transaction() as tx:
             instance = await self._instances.get(instance_id, session=tx, for_update=True)
             if instance is None or instance.get("closedAt"):
+                return
+            # Phase 1: a stale worker may never close a run owned by another
+            # generation. Returning here writes nothing and does not seal.
+            try:
+                await self._verify_owner(instance_id, token, tx)
+            except OwnershipLost:
                 return
             await self._log(
                 user=user,
@@ -1069,8 +1360,11 @@ class InstanceService:
                 failure_code=reason,
                 closed=True,
                 if_open=True,
+                owned_by=(token.generation, token.owner) if token else None,
                 session=tx,
             )
+            if token is not None and self._leases is not None:
+                await self._leases.release_owned(instance_id, token, "FAILED", session=tx)
             await self._log(
                 user=user,
                 action=AuditAction.EXECUTION_CLOSED,
@@ -1085,12 +1379,19 @@ class InstanceService:
     # Reconcile graph result with PostgreSQL
     # ------------------------------------------------------------------
 
+    def _reconcile_transaction(self):
+        """The reconciliation transaction, or a null context without a database."""
+        if self._db is None:
+            return _no_transaction()
+        return self._db.transaction()
+
     async def _reconcile(
         self,
         instance_id: str,
         result: dict[str, Any] | None,
         user: CurrentUser,
         existing: set[tuple[str, str]],
+        token: LeaseToken | None = None,
     ) -> dict[str, Any]:
         result = result or {}
         interrupt = WorkflowEngine.interrupt_of(result)
@@ -1100,6 +1401,124 @@ class InstanceService:
             str(step.get("id")): step for step in (state.get("steps") or [])
         }
 
+        failure_logged = False
+        written = False
+        terminal = False
+
+        # Phase 1: ownership, step rows, audit rows and the run status are one
+        # transaction. A stale worker fails the ownership check before the
+        # first write, and nothing here reads through `detail()` while the
+        # transaction is open.
+        async with self._reconcile_transaction() as tx:
+            live = await self._instances.get(instance_id, session=tx, for_update=True)
+            await self._verify_owner(instance_id, token, tx)
+            # Renew after ownership is proven and before the first write: the
+            # FOR SHARE lock from verify() is still held, so the renewal and the
+            # writes share one window. It is bounded, and the release below
+            # happens in this same transaction, so the lease never outlives it.
+            if token is not None and self._leases is not None and self._fence:
+                await self._leases.renew(
+                    instance_id,
+                    token,
+                    seconds=self._reconcile_seconds,
+                    session=tx,
+                )
+            await self._reconcile_events(
+                tx, instance_id, user, events, steps_by_id, existing
+            )
+            failure_logged = any(
+                str(event.get("status")) == "FAILED" for event in events
+            )
+            if live is None or live.get("closedAt"):
+                # A cancel landed first. Step history is kept, the decision is
+                # not overwritten, and the lease is left as the cancel set it.
+                pass
+            else:
+                cursor = int(state.get("cursor") or 0)
+                if interrupt is not None:
+                    kind = interrupt.get("kind")
+                    current_step = (
+                        f"gate_{int(interrupt.get('gate') or 1)}"
+                        if kind == "approval"
+                        else str((interrupt.get("step") or {}).get("id") or "")
+                    )
+                    await self._instances.update(
+                        instance_id,
+                        status="PAUSED",
+                        current_step=current_step or None,
+                        cursor=cursor,
+                        final_status=None,
+                        closed=False,
+                        owned_by=(token.generation, token.owner) if token else None,
+                        session=tx,
+                    )
+                    if token is not None and self._leases is not None:
+                        await self._leases.release_owned(
+                            instance_id, token, "PAUSED", session=tx
+                        )
+                else:
+                    final_status = state.get("finalStatus") or "FAILED"
+                    outcome = state.get("outcome") or "FAILED"
+                    if final_status == "DELIVERED":
+                        status = "COMPLETED"
+                    elif final_status.startswith("REJECTED"):
+                        status = "REJECTED"
+                    else:
+                        status = "FAILED"
+                    written = await self._instances.update(
+                        instance_id,
+                        status=status,
+                        current_step=None,
+                        cursor=cursor,
+                        final_status=final_status,
+                        failure_code=state.get("failureCode"),
+                        closed=True,
+                        if_open=True,
+                        owned_by=(token.generation, token.owner) if token else None,
+                        session=tx,
+                    )
+                    terminal = written
+                    if written and token is not None and self._leases is not None:
+                        await self._leases.release_owned(
+                            instance_id, token, str(final_status), session=tx
+                        )
+                    if written and outcome == "FAILED" and not failure_logged:
+                        await self._log(
+                            user=user,
+                            action=AuditAction.EXECUTION_FAILED,
+                            instance_id=instance_id,
+                            details={
+                                "reason_code": str(
+                                    state.get("failureCode") or "EXECUTION_FAILED"
+                                )
+                            },
+                            outcome="FAILURE",
+                            session=tx,
+                        )
+                    if written:
+                        await self._log(
+                            user=user,
+                            action=AuditAction.EXECUTION_CLOSED,
+                            instance_id=instance_id,
+                            details={"final_status": final_status},
+                            outcome="SUCCESS" if status == "COMPLETED" else "FAILURE",
+                            session=tx,
+                        )
+        # Committed. Sealing is Audit's own transaction and needs no lease.
+        if terminal:
+            await self._seal(instance_id)
+        return await self.detail(instance_id)
+
+    async def _reconcile_events(
+        self,
+        tx: Any,
+        instance_id: str,
+        user: CurrentUser,
+        events: list[dict[str, Any]],
+        steps_by_id: dict[str, dict[str, Any]],
+        existing: set[tuple[str, str]],
+    ) -> None:
+        """Record step rows and their audit events inside the caller's tx."""
         failure_logged = False
         for event in events:
             key = (str(event.get("stepId")), str(event.get("status")))
@@ -1114,6 +1533,7 @@ class InstanceService:
                 status=str(event["status"]),
                 performed_by=event.get("performedBy"),
                 result=dict(event.get("result") or {}),
+                session=tx,
             )
             if key in existing:
                 continue
@@ -1128,6 +1548,7 @@ class InstanceService:
                     actor=self._llm.model_name,
                     role="AI",
                     source="SYSTEM",
+                    session=tx,
                 )
             # A document step that used AI must log both events: the AI text it
             # wrote, and the file that was produced from it.
@@ -1152,6 +1573,7 @@ class InstanceService:
                         "placeholder_count": payload.get("placeholderCount"),
                         "workflow_instance_id": instance_id,
                     },
+                    session=tx,
                 )
             elif event.get("stepType") in TERMINAL_TYPES and event.get("status") == "COMPLETED":
                 payload = dict(event.get("result") or {})
@@ -1175,6 +1597,7 @@ class InstanceService:
                             str(item) for item in (payload.get("attachmentIds") or [])
                         ],
                     },
+                    session=tx,
                 )
             elif event.get("status") == "FAILED" and not failure_logged:
                 # One failed step, one EXECUTION_FAILED row. The run-level
@@ -1214,73 +1637,8 @@ class InstanceService:
                     instance_id=instance_id,
                     details=details,
                     outcome="FAILURE",
+                    session=tx,
                 )
-
-        # A cancel (or any other terminal write) may have landed while this run
-        # was in flight. Keep the step history that was just recorded, but never
-        # resurrect the run or overwrite the decision.
-        live = await self._instances.get(instance_id)
-        if live is None or live.get("closedAt"):
-            return await self.detail(instance_id)
-
-        cursor = int(state.get("cursor") or 0)
-        if interrupt is not None:
-            kind = interrupt.get("kind")
-            current_step = (
-                f"gate_{int(interrupt.get('gate') or 1)}"
-                if kind == "approval"
-                else str((interrupt.get("step") or {}).get("id") or "")
-            )
-            await self._instances.update(
-                instance_id,
-                status="PAUSED",
-                current_step=current_step or None,
-                cursor=cursor,
-                final_status=None,
-                closed=False,
-            )
-            return await self.detail(instance_id)
-
-        final_status = state.get("finalStatus") or "FAILED"
-        outcome = state.get("outcome") or "FAILED"
-        if final_status == "DELIVERED":
-            status = "COMPLETED"
-        elif final_status.startswith("REJECTED"):
-            status = "REJECTED"
-        else:
-            status = "FAILED"
-        written = await self._instances.update(
-            instance_id,
-            status=status,
-            current_step=None,
-            cursor=cursor,
-            final_status=final_status,
-            failure_code=state.get("failureCode"),
-            closed=True,
-            if_open=True,
-        )
-        if not written:
-            # A cancel or a failure closed this run while the graph was still
-            # in flight. Keep the step history just recorded, but do not
-            # overwrite the decision or emit a second terminal event.
-            return await self.detail(instance_id)
-        if outcome == "FAILED" and not failure_logged:
-            await self._log(
-                user=user,
-                action=AuditAction.EXECUTION_FAILED,
-                instance_id=instance_id,
-                details={"reason_code": str(state.get("failureCode") or "EXECUTION_FAILED")},
-                outcome="FAILURE",
-            )
-        await self._log(
-            user=user,
-            action=AuditAction.EXECUTION_CLOSED,
-            instance_id=instance_id,
-            details={"final_status": final_status},
-            outcome="SUCCESS" if status == "COMPLETED" else "FAILURE",
-        )
-        await self._seal(instance_id)
-        return await self.detail(instance_id)
 
 
 __all__ = ["InstanceService"]

@@ -48,6 +48,7 @@ class ResizeObserverStub {
 function template(overrides: Partial<Template> = {}): Template {
   return {
     templateId: "t-1",
+    lineageId: "l-1",
     name: "Frozen case",
     version: 1,
     steps: [
@@ -125,7 +126,7 @@ describe("WorkflowEditor template lifecycle", () => {
     );
     expect(onTemplateIdChange).toHaveBeenCalledWith("t-2");
     // The editor now shows the pending version and offers a normal Save.
-    expect(await screen.findByText("PENDING")).toBeInTheDocument();
+    expect((await screen.findAllByText("PENDING")).length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
   });
 
@@ -655,7 +656,9 @@ describe("File Intake sample documents", () => {
 describe("WorkflowEditor working copy (Gate 1)", () => {
   type SavedStep = { id: string; config: { __outgoing?: Array<Record<string, string>> } };
 
-  const aiDraft = [
+  // Annotated so `renderRun` accepts any step type; without it the parameter
+  // type is inferred from these three steps and a document step is rejected.
+  const aiDraft: Template["steps"] = [
     { id: "step-1", name: "Review", type: "review" as const, description: "", config: {} },
     {
       id: "step-2",
@@ -673,7 +676,7 @@ describe("WorkflowEditor working copy (Gate 1)", () => {
     },
   ];
 
-  function renderRun(steps = aiDraft, onSaved = vi.fn()) {
+  function renderRun(steps: Template["steps"] = aiDraft, onSaved = vi.fn()) {
     render(
       <WorkflowEditor
         onBack={vi.fn()}

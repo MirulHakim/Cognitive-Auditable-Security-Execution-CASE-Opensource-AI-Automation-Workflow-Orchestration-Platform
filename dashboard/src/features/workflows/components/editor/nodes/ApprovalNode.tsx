@@ -160,6 +160,7 @@ export const ApprovalNode: React.FC<ApprovalNodeProps> = ({
   return (
     <div
       ref={nodeRef}
+      data-node-id={node.id}
       onMouseDown={handleMouseDown}
       onDoubleClick={handleDoubleClick}
       style={{

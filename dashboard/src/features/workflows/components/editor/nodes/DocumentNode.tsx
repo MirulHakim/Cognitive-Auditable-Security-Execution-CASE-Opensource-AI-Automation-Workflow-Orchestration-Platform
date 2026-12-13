@@ -16,11 +16,6 @@ interface DocumentNodeProps {
     color: string,
   ) => void;
   onConnectTarget?: (targetNodeId: string, targetPort: string) => void;
-  onTargetPortMouseDown?: (
-    e: React.MouseEvent,
-    targetNodeId: string,
-    targetPort: string,
-  ) => void;
   toCanvasCoords?: (
     clientX: number,
     clientY: number,
@@ -58,6 +53,8 @@ export const DocumentNode: React.FC<DocumentNodeProps> = ({
   onUpdateSize,
   onUpdatePosition,
   onConnectTarget,
+  onStartConnection,
+  toCanvasCoords,
   onOpenSettings,
   onBiDiPortMouseDown,
   onDragStart,
@@ -172,9 +169,21 @@ export const DocumentNode: React.FC<DocumentNodeProps> = ({
     onBiDiPortMouseDown?.(e, node.id, "tool", "var(--info)");
   };
 
+  // Sequential output port: a normal left-to-right wire to the next step. It is
+  // separate from the top tool port, so AI tool pairing keeps its own meaning.
+  const handleOutputPortDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const world = toCanvasCoords
+      ? toCanvasCoords(rect.left + rect.width / 2, rect.top + rect.height / 2)
+      : { x: node.position.x + 240, y: node.position.y + 60 };
+    onStartConnection(node.id, "output", world, "var(--success)");
+  };
+
   return (
     <div
       ref={nodeRef}
+      data-node-id={node.id}
       onMouseDown={handleMouseDown}
       onDoubleClick={handleDoubleClick}
       style={{
@@ -217,6 +226,17 @@ export const DocumentNode: React.FC<DocumentNodeProps> = ({
           <span className="text-[10px] text-faint truncate flex-1">{status}</span>
         </div>
       </div>
+
+      {/* Sequential output: optional wire to the next step */}
+      <div
+        data-port-id={`${node.id}-output`}
+        onMouseDown={handleOutputPortDown}
+        onMouseUp={(e) => {
+          e.stopPropagation();
+        }}
+        title="Output port — connect an optional next step"
+        className="connection-handle absolute -right-2 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full bg-success border-2 border-background hover:scale-125 transition-transform cursor-crosshair z-30 shadow-md shadow-success/50"
+      />
 
       {/* Tool port: single bi-directional port at the top-center */}
       <div

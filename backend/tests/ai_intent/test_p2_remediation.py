@@ -148,7 +148,9 @@ class _FakeTesseract:
     def __init__(self) -> None:
         self.sizes: list[tuple[int, int]] = []
 
-    def image_to_data(self, image: Any, lang: str = "eng", output_type: Any = None) -> dict:
+    def image_to_data(
+        self, image: Any, lang: str = "eng", output_type: Any = None, **kwargs: Any
+    ) -> dict:
         self.sizes.append(image.size)
         return {"text": ["ok"], "conf": [90], "block_num": [1], "par_num": [1], "line_num": [0]}
 

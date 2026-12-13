@@ -52,7 +52,7 @@ const META: Record<string, { badge: string; hint: string; color: string }> = {
   },
   intake: {
     badge: "UPLOAD",
-    hint: "Waits for a PDF or image upload",
+    hint: "Waits for a PDF, Word, Excel or image upload",
     color: "text-info bg-info/10 border-info/20",
   },
   notification: {
@@ -199,6 +199,7 @@ export const ManualStepNode: React.FC<ManualStepNodeProps> = ({
   return (
     <div
       ref={nodeRef}
+      data-node-id={node.id}
       onMouseDown={handleMouseDown}
       onDoubleClick={handleDoubleClick}
       style={{

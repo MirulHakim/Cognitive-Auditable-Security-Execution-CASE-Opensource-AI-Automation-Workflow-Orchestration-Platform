@@ -347,6 +347,27 @@ Phase C. It was not fixed.
   (`lru_cache`) and snapshotted in the lifespan.
 - Preview matching (`TemplateService.preview()`) stays unfiltered by design.
 
+### 0.5 Start Node (Phase 3A) — implementation complete, owner decisions pending (2026-12-13)
+
+**Status: COMPLETE WITH DOCUMENTED EXTERNAL DECISIONS. Not formally closed.** Branch
+`feature/ai-intent-2`, HEAD `5ae70f28`, nothing committed. The Phase 3A.5 review found no
+implementation blocker; the Phase 3A.6 test gap (delete the first real step) is now covered by
+one dashboard test.
+
+- Backend: `POST /api/instances` needs `workflow:start`; `start_guard.py` refuses a second
+  active manual run per operator and template, with a transaction-scoped advisory lock, the
+  lookup and the insert in one transaction. No audit event on refusal.
+- Dashboard: one structural Start card, Start → `steps[0]` rebuilt on load and never saved,
+  header Start action for an approved, active, saved template, 409 shows the active run.
+- Verification: `pytest tests/workflow tests/ai_intent` **541 passed**; `npm test` **14 files / 109 tests passed**; `npm run build` exit 0; Phase 3A.3 browser run passed.
+- §11 query (read-only, `case_workflow_db`): 331 instances, 14 active `WEB_APP` rows, **0 duplicate groups**, no partial unique index.
+- **Pending owner decisions:** Security (predicate, `closed_at IS NULL`, advisory lock), Audit
+  (no event on refusal, `web_form → WEB_FORM`), Workflow (stale `RUNNING`, header placement,
+  case input), database (partial unique index). See
+  [`PHASE3A_START_NODE_APPROVAL_RECORD.md`](PHASE3A_START_NODE_APPROVAL_RECORD.md).
+- Not done: no migration written or applied, `selection.py` unchanged, nothing staged or
+  committed.
+
 ## 1. Module Overview
 
 The Workflow Module turns an incoming request (Gmail/Telegram message or a dashboard start) into an

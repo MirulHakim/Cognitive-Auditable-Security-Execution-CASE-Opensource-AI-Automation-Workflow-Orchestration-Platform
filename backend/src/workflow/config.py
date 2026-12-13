@@ -39,6 +39,15 @@ class WorkflowSettings:
     workspace_id: UUID
     documents_root: Path
     max_upload_bytes: int
+    # Phase 1: production checkpoint fencing. Off by default; the fence and
+    # WORKFLOW_FENCE_ENABLED are enabled together (see migrations 016/017).
+    fence_enabled: bool
+    lease_ttl_seconds: int
+    heartbeat_seconds: int
+    # Bounded renewal inside one reconciliation transaction. Must not exceed
+    # the lease TTL: the renewal is a shorter, explicit window, never a second
+    # lease.
+    reconciliation_seconds: int
 
 
 @lru_cache(maxsize=1)
@@ -49,6 +58,30 @@ def get_workflow_settings() -> WorkflowSettings:
         )
     except ValueError as exc:
         raise RuntimeError("CASE_WORKSPACE_ID must be a UUID") from exc
+    lease_ttl_seconds = _int(
+        "WORKFLOW_LEASE_TTL_SECONDS", 60, minimum=10, maximum=3600
+    )
+    heartbeat_seconds = _int(
+        "WORKFLOW_HEARTBEAT_SECONDS", 20, minimum=1, maximum=1200
+    )
+    reconciliation_seconds = _int(
+        "WORKFLOW_RECONCILE_SECONDS", min(30, lease_ttl_seconds), minimum=5, maximum=120
+    )
+    # Fail closed at configuration time, not at write time. A heartbeat that
+    # cannot beat twice inside one TTL means a lease can lapse while the engine
+    # is still working, and the next checkpoint write is then rejected for a
+    # reason the operator did not cause. A reconcile window longer than the TTL
+    # would be a second lease, which the renewal must never be.
+    if heartbeat_seconds * 2 >= lease_ttl_seconds:
+        raise RuntimeError(
+            "WORKFLOW_HEARTBEAT_SECONDS must be less than half of "
+            "WORKFLOW_LEASE_TTL_SECONDS"
+        )
+    if reconciliation_seconds > lease_ttl_seconds:
+        raise RuntimeError(
+            "WORKFLOW_RECONCILE_SECONDS must not exceed "
+            "WORKFLOW_LEASE_TTL_SECONDS"
+        )
     return WorkflowSettings(
         max_steps=_int("MAX_STEPS", 50, minimum=1, maximum=200),
         supported_roles=_csv("SUPPORTED_ROLES", "officer,approver,coordinator"),
@@ -58,6 +91,10 @@ def get_workflow_settings() -> WorkflowSettings:
         workspace_id=workspace_id,
         documents_root=Path(__file__).resolve().parents[1] / "document_generators",
         max_upload_bytes=_int("MAX_UPLOAD_BYTES", 15 * 1024 * 1024, minimum=1024),
+        fence_enabled=_bool("WORKFLOW_FENCE_ENABLED", False),
+        lease_ttl_seconds=lease_ttl_seconds,
+        heartbeat_seconds=heartbeat_seconds,
+        reconciliation_seconds=reconciliation_seconds,
     )
 
 

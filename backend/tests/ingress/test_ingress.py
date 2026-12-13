@@ -1251,7 +1251,9 @@ class _ReconcileInstances:
     async def update(self, instance_id: str, **kwargs: Any) -> None:
         return None
 
-    async def get(self, instance_id: str) -> dict[str, Any]:
+    async def get(
+        self, instance_id: str, *, session: Any = None, for_update: bool = False
+    ) -> dict[str, Any]:
         return dict(self.instance)
 
     async def step_runs(self, instance_id: str) -> list[dict[str, Any]]:

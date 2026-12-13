@@ -283,6 +283,7 @@ export default function App() {
             setPath(pathForWorkflow(templateId), true);
           }}
           onOpenRun={openRun}
+          canStart={can("workflow:start")}
         />
       </div>
     );

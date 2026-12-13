@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   activateTemplate,
+  archiveTemplate,
   createTemplate,
   deactivateTemplate,
   errorMessage,
   listInstances,
   listMembers,
   listTemplates,
+  permanentDeleteTemplate,
   updateTemplate,
 } from "../../api/client";
 import type { Member, Template, WorkflowInstance } from "../../api/types";
@@ -14,11 +16,46 @@ import { timeAgo } from "../../lib/format";
 import type { WorkflowItem } from "./components/list/WorkflowTable";
 
 /**
+ * The JSON export of a stored template. The Start card is canvas-only and is
+ * never stored, so the export holds persisted steps and edges only.
+ */
+export function templateExportJson(template: Template): string {
+  return JSON.stringify(template, null, 2);
+}
+
+/**
+ * One entry per logical workflow.
+ *
+ * `lineageId` is the stable identity the database now stores. Rows with the
+ * same name but different lineages stay separate, and a renamed version stays
+ * with its workflow. The name is never used as identity.
+ *
+ * The row-id fallback only covers an older server response that predates the
+ * field; it can never merge two workflows.
+ */
+export function groupTemplatesByLineage(templates: Template[]): Template[][] {
+  const groups = new Map<string, Template[]>();
+  for (const template of templates) {
+    const key = template.lineageId || template.templateId;
+    const group = groups.get(key);
+    if (group) group.push(template);
+    else groups.set(key, [template]);
+  }
+  return [...groups.values()];
+}
+
+/** The row the list opens: the highest version of the logical workflow. */
+export function newestVersionOf(group: Template[]): Template {
+  return group.reduce((newest, item) => (item.version > newest.version ? item : newest));
+}
+
+/**
  * Real data + mutations for the workflow screens (Dashboard and Workflows).
  * The server enforces permissions; this hook only surfaces its error messages.
  */
 export function useWorkflowData() {
   const [templates, setTemplates] = useState<Template[]>([]);
+  const [archivedTemplates, setArchivedTemplates] = useState<Template[]>([]);
   const [instances, setInstances] = useState<WorkflowInstance[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
   const [loading, setLoading] = useState(true);
@@ -33,12 +70,14 @@ export function useWorkflowData() {
     setLoading(true);
     Promise.all([
       listTemplates(),
+      listTemplates({ archived: "true" }).catch(() => [] as Template[]),
       listInstances().catch(() => []),
       listMembers().catch(() => []),
     ])
-      .then(([nextTemplates, nextInstances, nextMembers]) => {
+      .then(([nextTemplates, nextArchived, nextInstances, nextMembers]) => {
         if (cancelled) return;
         setTemplates(nextTemplates);
+        setArchivedTemplates(nextArchived);
         setInstances(nextInstances);
         setMembers(nextMembers);
         setError(null);
@@ -54,38 +93,61 @@ export function useWorkflowData() {
     };
   }, [reloadKey]);
 
-  /** Latest run per template, used for the "Last run" column. */
+  /** Latest run per template row, used for the "Last run" column. */
   const lastRunByTemplate = useMemo(() => {
     const map = new Map<string, WorkflowInstance>();
     for (const instance of instances) {
-      const current = map.get(instance.templateId);
+      // A deleted template is absent from the list anyway; use the preserved
+      // historical id so a run is never keyed by the string "null".
+      const key = instance.historicalTemplateId ?? instance.templateId;
+      if (!key) continue;
+      const current = map.get(key);
       if (!current || new Date(instance.updatedAt) > new Date(current.updatedAt)) {
-        map.set(instance.templateId, instance);
+        map.set(key, instance);
       }
     }
     return map;
   }, [instances]);
 
-  const rows = useMemo<WorkflowItem[]>(
-    () =>
-      templates.map((template) => {
-        const lastRun = lastRunByTemplate.get(template.templateId);
+  const buildRows = useCallback(
+    (list: Template[], archived: boolean): WorkflowItem[] =>
+      groupTemplatesByLineage(list).map((group) => {
+        const newest = newestVersionOf(group);
+        const active = group.some((template) => template.isActive);
+        let lastRun: WorkflowInstance | undefined;
+        for (const template of group) {
+          const run = lastRunByTemplate.get(template.templateId);
+          if (run && (!lastRun || new Date(run.updatedAt) > new Date(lastRun.updatedAt))) {
+            lastRun = run;
+          }
+        }
+        const versionLabel =
+          group.length > 1 ? `v${newest.version} of ${group.length}` : `v${newest.version}`;
         return {
-          id: template.templateId,
-          name: template.name,
-          description: `${template.steps.length} step${
-            template.steps.length === 1 ? "" : "s"
-          } · ${template.origin === "AI_DRAFTED" ? "AI-drafted" : "Manual"} · ${
-            template.reviewStatus
+          id: newest.templateId,
+          name: newest.name,
+          description: `${versionLabel} · ${newest.steps.length} step${
+            newest.steps.length === 1 ? "" : "s"
+          } · ${newest.origin === "AI_DRAFTED" ? "AI-drafted" : "Manual"} · ${
+            newest.reviewStatus
           }`,
-          status: template.isActive ? "active" : "inactive",
+          status: active ? "active" : "inactive",
           lastRun: lastRun ? timeAgo(lastRun.updatedAt) : "Never",
-          createdAt: template.createdAt,
-          triggerType: template.origin === "AI_DRAFTED" ? "AI draft" : "Manual",
-          reviewStatus: template.reviewStatus,
+          createdAt: newest.createdAt,
+          triggerType: newest.origin === "AI_DRAFTED" ? "AI draft" : "Manual",
+          reviewStatus: newest.reviewStatus,
+          version: newest.version,
+          versionCount: group.length,
+          archived,
         };
       }),
-    [templates, lastRunByTemplate],
+    [lastRunByTemplate],
+  );
+
+  const rows = useMemo(() => buildRows(templates, false), [buildRows, templates]);
+  const archivedRows = useMemo(
+    () => buildRows(archivedTemplates, true),
+    [buildRows, archivedTemplates],
   );
 
   const run = useCallback(
@@ -159,6 +221,7 @@ export function useWorkflowData() {
     [run],
   );
 
+  /** Deactivate: stop new runs, keep the workflow visible in the normal list. */
   const remove = useCallback(
     (template: Template) =>
       run(
@@ -168,10 +231,30 @@ export function useWorkflowData() {
     [run],
   );
 
+  /** Archive: stop new runs and move the workflow out of the normal list. */
+  const archive = useCallback(
+    (template: Template) =>
+      run(
+        () => archiveTemplate(template.templateId),
+        `${template.name} archived — its versions, runs and history are kept.`,
+      ),
+    [run],
+  );
+
+  /** Permanent Delete: remove every version row; runs and Audit stay. */
+  const permanentDelete = useCallback(
+    (template: Template) =>
+      run(
+        () => permanentDeleteTemplate(template.templateId),
+        `${template.name} permanently deleted — historical runs and Audit records are kept.`,
+      ),
+    [run],
+  );
+
   const exportJson = useCallback((template: Template) => {
     const data =
       "data:application/json;charset=utf-8," +
-      encodeURIComponent(JSON.stringify(template, null, 2));
+      encodeURIComponent(templateExportJson(template));
     const anchor = document.createElement("a");
     anchor.href = data;
     anchor.download = `${template.name.toLowerCase().replace(/[^a-z0-9]+/g, "_")}.json`;
@@ -181,15 +264,19 @@ export function useWorkflowData() {
   }, []);
 
   const byId = useCallback(
-    (id: string) => templates.find((template) => template.templateId === id),
-    [templates],
+    (id: string) =>
+      templates.find((template) => template.templateId === id) ??
+      archivedTemplates.find((template) => template.templateId === id),
+    [templates, archivedTemplates],
   );
 
   return {
     templates,
+    archivedTemplates,
     instances,
     members,
     rows,
+    archivedRows,
     loading,
     error,
     notice,
@@ -200,6 +287,8 @@ export function useWorkflowData() {
     rename,
     duplicate,
     remove,
+    archive,
+    permanentDelete,
     exportJson,
     byId,
   };

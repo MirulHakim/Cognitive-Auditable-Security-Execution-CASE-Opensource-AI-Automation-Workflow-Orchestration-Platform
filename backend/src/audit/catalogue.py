@@ -51,6 +51,7 @@ class AuditAction(str, Enum):
     TEMPLATE_REQUESTED = "TEMPLATE_REQUESTED"
     TEMPLATE_CREATED = "TEMPLATE_CREATED"
     TEMPLATE_DEACTIVATED = "TEMPLATE_DEACTIVATED"
+    TEMPLATE_DELETED = "TEMPLATE_DELETED"  # permanent delete of one workflow lineage
     # Template review and edits (unification plan D1, D6) - samantha
     TEMPLATE_APPROVED = "TEMPLATE_APPROVED"
     TEMPLATE_REJECTED = "TEMPLATE_REJECTED"
@@ -132,6 +133,7 @@ EVENT_TYPES: Mapping[AuditAction, AuditEventTypeEnum] = {
     A.TEMPLATE_REQUESTED: T.USER_ACTION,
     A.TEMPLATE_CREATED: T.USER_ACTION,
     A.TEMPLATE_DEACTIVATED: T.USER_ACTION,
+    A.TEMPLATE_DELETED: T.USER_ACTION,
     A.TEMPLATE_APPROVED: T.USER_ACTION,
     A.TEMPLATE_REJECTED: T.USER_ACTION,
     A.TEMPLATE_UPDATED: T.USER_ACTION,
@@ -316,6 +318,14 @@ class TemplateCreatedDetails(_Details):
 class TemplateDeactivatedDetails(_Details):
     template_id: Id
     template_version: Version
+    reason_code: Code
+
+
+# Permanent delete of one full lineage. The actor is the event's actor; the
+# deleted content is never copied into the audit record.
+class TemplateDeletedDetails(_Details):
+    template_id: Id
+    lineage_id: Id
     reason_code: Code
 
 
@@ -516,6 +526,7 @@ REQUIRED_DETAILS: Mapping[AuditAction, type[BaseModel]] = {
     A.AI_TEMPLATE_DRAFTED: AiTemplateDraftedDetails,
     A.TEMPLATE_CREATED: TemplateCreatedDetails,
     A.TEMPLATE_DEACTIVATED: TemplateDeactivatedDetails,
+    A.TEMPLATE_DELETED: TemplateDeletedDetails,
     A.TEMPLATE_APPROVED: TemplateApprovedDetails,
     A.TEMPLATE_REJECTED: TemplateRejectedDetails,
     A.TEMPLATE_UPDATED: TemplateUpdatedDetails,

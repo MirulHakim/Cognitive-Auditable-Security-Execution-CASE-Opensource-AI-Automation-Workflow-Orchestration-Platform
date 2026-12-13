@@ -345,6 +345,75 @@ async def test_create_get_list_versions_activate_and_deactivate_a_template(
     assert deactivated.json()["template"]["isActive"] is False
 
 
+async def test_permanent_delete_is_authorized_and_returns_the_deletion_result(
+    client: httpx.AsyncClient,
+) -> None:
+    template_id = await _active_template(client, "Permanent delete route")
+
+    deleted = await client.delete(f"/api/templates/{template_id}/permanent")
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["deleted"] is True
+    assert deleted.json()["templateId"] == template_id
+    assert deleted.json()["versionsDeleted"] == 1
+
+    missing = await client.get(f"/api/templates/{template_id}")
+    assert missing.status_code == 404
+
+
+async def test_auditor_cannot_permanently_delete_a_template(
+    client: httpx.AsyncClient, api_app: FastAPI, user: CurrentUser
+) -> None:
+    template_id = await _active_template(client, "Protected delete route")
+    auditor = CurrentUser(
+        user_id="u-auditor",
+        role=Role.AUDITOR,
+        workspace_id=user.workspace_id,
+        email="auditor@example.com",
+        display_name="Auditor",
+    )
+    api_app.dependency_overrides[get_current_user] = lambda: auditor
+
+    forbidden = await client.delete(f"/api/templates/{template_id}/permanent")
+    assert forbidden.status_code == 403
+    assert forbidden.json()["error"]["code"] == "ACCESS_FORBIDDEN"
+    assert forbidden.json()["error"]["details"] == {"permission": "template:delete"}
+    assert (await client.get(f"/api/templates/{template_id}")).status_code == 200
+
+
+async def test_archive_a_template_hides_it_and_the_auditor_cannot_archive(
+    client: httpx.AsyncClient, api_app: FastAPI, user: CurrentUser
+) -> None:
+    created = await client.post("/api/templates", json=_template_body())
+    template_id = created.json()["template"]["templateId"]
+    assert (
+        await client.post(f"/api/templates/{template_id}/approve", json={})
+    ).status_code == 200
+
+    archived = await client.post(f"/api/templates/{template_id}/archive")
+    assert archived.status_code == 200
+    body = archived.json()["template"]
+    assert body["archivedAt"] is not None
+    assert body["isActive"] is False
+
+    listed = await client.get("/api/templates")
+    assert template_id not in [row["templateId"] for row in listed.json()["templates"]]
+    archived_list = await client.get("/api/templates", params={"archived": "true"})
+    assert template_id in [row["templateId"] for row in archived_list.json()["templates"]]
+
+    # An auditor may read the archive but not add to it. The identity override
+    # is swapped for this request only; the api_app fixture clears it.
+    auditor = CurrentUser(
+        user_id="u-auditor",
+        role=Role.AUDITOR,
+        workspace_id=user.workspace_id,
+        email="auditor@example.com",
+        display_name="Auditor",
+    )
+    api_app.dependency_overrides[get_current_user] = lambda: auditor
+    forbidden = await client.post(f"/api/templates/{template_id}/archive")
+    assert forbidden.status_code == 403
+
+
 async def test_create_template_rejects_an_invalid_body(
     client: httpx.AsyncClient,
 ) -> None:
@@ -733,3 +802,27 @@ async def test_test_generate_reports_an_unknown_template_and_invalid_body(
     assert invalid.status_code == 422
     assert invalid.json()["error"]["code"] == "VALIDATION_ERROR"
     assert invalid.json()["error"]["details"]["fields"] == ["templateId"]
+
+
+async def test_a_duplicate_manual_start_returns_the_conflict_envelope(
+    client: httpx.AsyncClient,
+) -> None:
+    """Design §8: the HTTP response names the active run and its count."""
+    template_id = await _active_template(client, "Duplicate start")
+    first = await _start(client, template_id)
+
+    again = await client.post(
+        "/api/instances",
+        json={"templateId": template_id, "input": {"subject": "Refund"}},
+    )
+
+    assert again.status_code == 409
+    body = again.json()
+    assert body["error"]["code"] == "CONFLICT"
+    assert body["error"]["message"]
+    assert body["error"]["details"] == {
+        "activeInstanceId": first["instance"]["instanceId"],
+        "activeCount": 1,
+        "instanceStatus": "PAUSED",
+        "templateId": template_id,
+    }

@@ -55,6 +55,11 @@ from src.security.routes import router as security_router
 from src.security.whitelist_routes import router as whitelist_router
 from src.security.tokens import TokenError, verify_session
 from src.workflow import attach_workflow, build_workflow_context
+from src.workflow.config import get_workflow_settings
+from src.workflow.fenced_saver import (
+    FencedPostgresSaver,
+    assert_fence_available,
+)
 from src.workflow.document_routes import router as document_router
 from src.workflow.errors import WorkflowError
 from src.workflow.routes import router as workflow_router
@@ -102,10 +107,26 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 conninfo = os.environ.get("DATABASE_URL")
                 if not conninfo:
                     raise RuntimeError("DATABASE_URL is required for workflow checkpoints")
-                checkpointer = await stack.enter_async_context(
-                    AsyncPostgresSaver.from_conn_string(conninfo)
-                )
-                logger.info("LangGraph checkpointer: PostgreSQL")
+                workflow_settings = get_workflow_settings()
+                if workflow_settings.fence_enabled:
+                    # Phase 1: a fenced saver is not optional when the flag is
+                    # on. The probe fails closed: a missing trigger or a changed
+                    # private API aborts startup instead of running unfenced.
+                    checkpointer = await stack.enter_async_context(
+                        FencedPostgresSaver.from_conn_string(conninfo)
+                    )
+                    probe = await assert_fence_available(
+                        checkpointer,
+                        ttl_seconds=workflow_settings.lease_ttl_seconds,
+                    )
+                    logger.info(
+                        "LangGraph checkpointer: PostgreSQL (lease-fenced) %s", probe
+                    )
+                else:
+                    checkpointer = await stack.enter_async_context(
+                        AsyncPostgresSaver.from_conn_string(conninfo)
+                    )
+                    logger.info("LangGraph checkpointer: PostgreSQL")
 
             workflow = (
                 build_workflow_context(
