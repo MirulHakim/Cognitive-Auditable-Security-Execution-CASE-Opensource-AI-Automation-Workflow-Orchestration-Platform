@@ -136,6 +136,53 @@ def drafted_decision_of(
     }
 
 
+def required_fields(steps: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The case fields a template's validation steps check, in order, once each."""
+    wanted: list[str] = []
+    for step in steps:
+        if step.get("type") != "validation":
+            continue
+        for name in (step.get("config") or {}).get("requiredFields") or []:
+            name = str(name).strip()
+            if name and name not in wanted:
+                wanted.append(name)
+    return wanted
+
+
+async def template_facts(
+    *,
+    templates: "TemplateService",
+    llm: "LlmClient",
+    template_id: str,
+    text: str,
+) -> dict[str, str]:
+    """Facts for the fields a matched template checks, read from this request.
+
+    A template the AI drafted for an earlier request names the fields that
+    request stated; a later request that matches it must have them read from
+    its own text, or its validation step can never pass. Only values the
+    request states are returned; a field it does not give stays absent and the
+    validation step reports it. Any failure here returns no facts: the run
+    still starts, exactly as it would have without this lookup.
+    """
+    try:
+        template = await templates.get(template_id)
+    except WorkflowError:
+        return {}
+    wanted = required_fields(template.get("steps") or [])
+    if not wanted or len((text or "").strip()) < MIN_REQUEST_CHARS:
+        return {}
+    try:
+        extraction = await extract_request(text, llm, wanted_fields=wanted)
+    except ExtractionError as exc:
+        logger.info("request.template_facts.skipped reason=%s", exc.code)
+        return {}
+    except LlmUnavailable as exc:
+        logger.info("request.template_facts.skipped reason=%s", exc.reason_code)
+        return {}
+    return extraction.fields()
+
+
 async def auto_draft(
     *,
     templates: "TemplateService",
@@ -205,7 +252,7 @@ async def start_request(
     input_override: dict[str, str] | None = None,
     request_ref: str | None = None,
     std_message_output_hash: str | None = None,
-    auto_draft_llm: "LlmClient | None" = None,
+    request_llm: "LlmClient | None" = None,
 ) -> dict[str, Any]:
     """Classify the request, then start the matching (or drafted) template.
 
@@ -218,9 +265,11 @@ async def start_request(
     provenance objective resolves to the originating request. A web-app call
     passes neither; nothing is hashed here to fill them in.
 
-    `auto_draft_llm` turns on drafting for a NO_MATCH (inbound requests): the
-    draft runs once and waits at Gate 1 like a hand-made draft. Without it, or
-    when no draft can be made, a NO_MATCH starts nothing.
+    `request_llm` lets the flow read the request itself (inbound requests):
+    a NO_MATCH is drafted, and the draft runs once and waits at Gate 1 like a
+    hand-made draft; a MATCH gets the fields its template validates read from
+    this request. Without it, a NO_MATCH starts nothing and a MATCH starts with
+    the plain case input.
     """
     # Validate the id before any audit write: an AI decision recorded under an
     # id that cannot be an execution id would be an orphan in the chain.
@@ -244,10 +293,10 @@ async def start_request(
     ai_decision: dict[str, Any] | None = None
     drafted = False
     if not decision.get("matched"):
-        if draft_template_id is None and auto_draft_llm is not None:
+        if draft_template_id is None and request_llm is not None:
             made = await auto_draft(
                 templates=templates,
-                llm=auto_draft_llm,
+                llm=request_llm,
                 text=request_text(message),
                 user=user,
                 execution_id=run_id,
@@ -279,6 +328,16 @@ async def start_request(
         template_id = str(decision["templateId"])
         run_once = False
         ai_decision = ai_decision_of(decision)
+        if request_llm is not None and input_override is None:
+            facts = await template_facts(
+                templates=templates,
+                llm=request_llm,
+                template_id=template_id,
+                text=request_text(message),
+            )
+            # The message's own subject, body and source always win over a
+            # fact the model named the same way.
+            run_input = {**facts, **run_input}
 
     detail = await instances.start(
         template_id=template_id,

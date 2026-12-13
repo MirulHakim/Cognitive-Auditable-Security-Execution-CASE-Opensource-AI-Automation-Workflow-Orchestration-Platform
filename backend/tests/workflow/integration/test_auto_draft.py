@@ -56,6 +56,13 @@ DRAFT = {
         },
         {
             "id": "step-2",
+            "name": "Check the permit details",
+            "type": "validation",
+            "description": "The request must say where the hive is.",
+            "config": {"requiredFields": ["location"]},
+        },
+        {
+            "id": "step-3",
             "name": "Summarise the request",
             "type": "llm_agent",
             "description": "The AI summarises the request.",
@@ -128,7 +135,7 @@ async def test_an_unmatched_request_is_drafted_and_waits_at_gate_1(custom_stack,
         message=_message(),
         user=user,
         execution_id=run_id,
-        auto_draft_llm=stack.llm,
+        request_llm=stack.llm,
     )
 
     assert result["status"] == "STARTED"
@@ -168,6 +175,71 @@ async def test_an_unmatched_request_is_drafted_and_waits_at_gate_1(custom_stack,
     recorded = json.dumps([row["details"] for row in rows], default=str)
     assert DRAFT_WHY not in recorded
     assert NO_MATCH_WHY not in recorded
+
+
+SECOND_REQUEST = "Saya mohon permit sarang lebah kedua di Jalan Ampang untuk bumbung belakang."
+
+
+@pytest.mark.anyio
+async def test_a_later_request_that_matches_the_draft_passes_its_validation(
+    custom_stack, user, db
+):
+    """The Test 5 loop: draft, approve the template, then a second request
+    matches it. Its validation step must see the field from the new request."""
+    stack = custom_stack(_UnmatchedLlm())
+    first_run = str(uuid4())
+    drafted = await start_request(
+        templates=stack.template_service,
+        instances=stack.instance_service,
+        message=_message(),
+        user=user,
+        execution_id=first_run,
+        request_llm=stack.llm,
+    )
+    template_id = drafted["templateId"]
+    await stack.template_service.approve(template_id, user, "Approved for the test.")
+
+    class _MatchingLlm(_UnmatchedLlm):
+        def __init__(self) -> None:
+            super().__init__()
+            self.wanted_prompt = ""
+
+        async def generate_json(self, prompt: str, *, system: str | None = None, **kwargs):
+            if "route incoming cases" in (system or ""):
+                return {"templateId": template_id, "confidence": 0.93, "reason": "A permit."}
+            if "extract case facts" in (system or ""):
+                self.wanted_prompt = prompt
+                return {**EXTRACTION, "facts": [{"field": "location", "value": "Jalan Ampang"}]}
+            return await super().generate_json(prompt, system=system, **kwargs)
+
+    matching = _MatchingLlm()
+    stack = custom_stack(matching)
+    run_id = str(uuid4())
+    message = _message().model_copy(update={"body_text": SECOND_REQUEST})
+
+    result = await start_request(
+        templates=stack.template_service,
+        instances=stack.instance_service,
+        message=message,
+        user=user,
+        execution_id=run_id,
+        request_llm=stack.llm,
+    )
+
+    assert result["status"] == "STARTED"
+    assert result["drafted"] is False
+    assert result["templateId"] == template_id
+    # The extraction was told which field the template checks.
+    assert "location" in matching.wanted_prompt
+    detail = await stack.instance_service.detail(run_id)
+    assert detail["instance"]["input"]["location"] == "Jalan Ampang"
+
+    # Gate 1 approved: the validation step now passes instead of failing.
+    await stack.instance_service.respond(run_id, approved=True, comments=None, user=user)
+    detail = await stack.instance_service.detail(run_id)
+    statuses = {run["stepId"]: run["status"] for run in detail["stepRuns"]}
+    assert statuses["step-2"] == "COMPLETED"
+    assert detail["instance"]["status"] != "FAILED"
 
 
 @pytest.mark.anyio
