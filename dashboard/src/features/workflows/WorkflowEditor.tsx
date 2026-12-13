@@ -35,6 +35,7 @@ import StartNode, {
   START_NODE_TYPE,
 } from "./components/editor/nodes/StartNode";
 import NodeCatalogModal from "./components/editor/NodeCatalog";
+import { routesFromWires } from "./components/editor/branchRoutes";
 import NodeSettingsModal from "./components/editor/NodeSettingsModal";
 import { useCompactViewport } from "../../hooks/useCompactViewport";
 import WorkflowDetailsPanel from "./components/editor/WorkflowDetailsPanel";
@@ -677,7 +678,16 @@ export function stepsFromGraph(
 ): WorkflowStep[] {
   const start = nodes.find(isStartNode);
   // Start and its entry edge stay on the canvas; neither is ever serialized.
-  const real = nodes.filter((node) => !isStartNode(node));
+  // A branching Condition takes its Yes/No/join routes from the wires, so the
+  // user never picks them twice. With no Yes/No wire the stored routes stay.
+  const real = nodes
+    .filter((node) => !isStartNode(node))
+    .map((node) => {
+      const config = (node.config ?? {}) as Record<string, unknown>;
+      if (config.mode !== "branch") return node;
+      const wired = routesFromWires(node.id, edges);
+      return wired ? { ...node, config: { ...config, routes: wired } } : node;
+    });
   const realEdges = edges.filter(
     (edge) =>
       edge.fromNodeId !== start?.id && edge.toNodeId !== start?.id,
@@ -2464,6 +2474,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
             onUpdateConfig={handleUpdateNodeConfig}
             capabilities={capabilities}
             nodes={nodes}
+            edges={edges}
             variant="panel"
           />
         ) : (

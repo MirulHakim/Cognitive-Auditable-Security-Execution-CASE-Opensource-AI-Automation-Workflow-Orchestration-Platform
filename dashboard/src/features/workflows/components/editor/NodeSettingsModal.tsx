@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { FiX, FiSave, FiZap, FiTrash2, FiFileText, FiStar, FiCheck, FiShield, FiUploadCloud } from "react-icons/fi";
+import { FiX, FiSave, FiZap, FiTrash2, FiFileText, FiStar, FiCheck, FiShield, FiUploadCloud, FiInfo } from "react-icons/fi";
 import {
   LOGIC_MODE_OPTIONS,
   NODE_REGISTRY,
@@ -23,6 +23,22 @@ import type {
   WorkflowAttachment,
 } from "../../../../api/types";
 import type { CanvasNodeData } from "./nodes/TriggerNode";
+import { ConditionBuilder } from "./ConditionBuilder";
+import { parseCondition } from "./conditionExpression";
+import { branchProblem, routesFromWires, type BranchRoutes } from "./branchRoutes";
+import type { CanvasEdge } from "../../WorkflowEditor";
+
+/** A small ⓘ mark: the short text stays on screen, the detail shows on hover. */
+const HelpIcon: React.FC<{ text: string }> = ({ text }) => (
+  <span
+    role="img"
+    aria-label={text}
+    title={text}
+    className="ml-1 inline-flex align-middle text-faint hover:text-secondary cursor-help"
+  >
+    <FiInfo className="w-3 h-3" />
+  </span>
+);
 
 interface SettingsConfig {
   title?: string;
@@ -65,6 +81,8 @@ interface SettingsConfig {
   whitelistEntryId?: string;
   /** IF/ELSE only: "selection" or "branch". Anything else is informational. */
   mode?: string;
+  /** IF/ELSE only: the check, in the backend's safe condition language. */
+  expression?: string;
   /** IF/ELSE only: execution routes. A selection condition may not carry them. */
   routes?: Record<string, string>;
 }
@@ -77,6 +95,8 @@ interface NodeSettingsModalProps {
   capabilities?: NodeCapabilities;
   /** Every node on the canvas, so a branch can name its two paths and join. */
   nodes?: CanvasNodeData[];
+  /** Every wire on the canvas, so a branch can read its Yes/No paths. */
+  edges?: CanvasEdge[];
   /**
    * "panel" renders the same form inline in the docked right sidebar instead
    * of the overlay. Every edit already goes straight to the canvas node, so
@@ -131,6 +151,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
   onUpdateConfig,
   capabilities = CAPABILITIES_OFF,
   nodes = [],
+  edges,
   variant = "modal",
 }) => {
   const isPanel = variant === "panel";
@@ -664,6 +685,12 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
           : isUnknown
             ? UNKNOWN_MODE_VALUE
             : "";
+      const selectedOption = LOGIC_MODE_OPTIONS.find(
+        (option) => option.value === selectedMode,
+      );
+      const checkHelp = isSelection
+        ? "Before a workflow starts, only where the request came from, its subject or its message can be checked. Text must match exactly, including capital letters."
+        : "Pick what to look at and the rule. Text must match exactly, including capital letters. Use Other for a detail read from an uploaded document, such as amount.";
 
       return (
         <div>
@@ -672,11 +699,11 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
               htmlFor="logic-node-mode"
               className="block text-[11px] uppercase tracking-wider text-muted font-semibold mb-1.5"
             >
-              What this condition decides
+              What should it do?
             </label>
             <select
               id="logic-node-mode"
-              aria-label="What this condition decides"
+              aria-label="What should it do?"
               value={selectedMode}
               onChange={(event) => {
                 const next = event.target.value;
@@ -686,6 +713,11 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
                   // routes map is removed in the same edit.
                   updateFieldValue("mode", "selection");
                   updateFieldValue("routes", undefined);
+                  // Selection may read only source, subject and body.
+                  const field = parseCondition(String(config.expression ?? ""))?.field;
+                  if (!field || !["source", "subject", "body"].includes(field)) {
+                    updateFieldValue("expression", "subject != ''");
+                  }
                 } else if (next === "branch") {
                   updateFieldValue("mode", "branch");
                   updateFieldValue("routes", {});
@@ -706,35 +738,32 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
                 </option>
               ))}
             </select>
-            <p className="mt-1.5 text-[11px] text-muted">
-              A selection condition is checked before a workflow starts. Execution
-              branching chooses a path inside a running workflow.
-            </p>
+            {selectedOption?.hint && (
+              <p className="mt-1.5 text-[11px] text-muted">
+                {selectedOption.hint}
+                {selectedOption.help && <HelpIcon text={selectedOption.help} />}
+              </p>
+            )}
           </div>
 
-          {renderTextField(
-            "expression",
-            isSelection ? "Message condition" : "Condition",
-            "",
-            isSelection ? "source == 'GMAIL'" : "subject != ''",
-          )}
-
-          {isSelection && (
-            <p className="mb-3 text-[11px] text-muted">
-              Use only <code className="font-mono">source</code>,{" "}
-              <code className="font-mono">subject</code> or{" "}
-              <code className="font-mono">body</code>, with one operator: ==, !=, &gt;,
-              &lt;, &gt;= or &lt;=.
+          <div className="mb-3">
+            <p className="block text-[11px] uppercase tracking-wider text-muted font-semibold mb-1.5">
+              What to check
+              <HelpIcon text={checkHelp} />
             </p>
-          )}
+            <ConditionBuilder
+              expression={String(config.expression ?? "")}
+              selection={isSelection}
+              onChange={(next) => updateFieldValue("expression", next)}
+            />
+          </div>
 
           {isSelection && !capabilities.selectionConditions && (
             <p
               role="status"
               className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-[11px] text-warning"
             >
-              Selection conditions are saved but not enforced. Enforcement is turned
-              off on this server.
+              Saved, but not applied yet: this check is turned off on this server.
             </p>
           )}
 
@@ -750,54 +779,49 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
 
           {isBranch && (
             <div className="space-y-3">
-              <p className="text-[11px] text-muted">
-                The TRUE path runs when the condition is true; otherwise the FALSE
-                path runs. Both paths continue at the join step. Lay the TRUE path
-                steps before the FALSE path on the canvas, then the join.
+              <p className="block text-[11px] uppercase tracking-wider text-muted font-semibold">
+                Paths
+                <HelpIcon text="Draw a wire from Yes and from No on the canvas. Both paths must then lead to one shared step, where the run carries on." />
               </p>
-              {(
-                [
-                  ["true", "If TRUE, go to"],
-                  ["false", "If FALSE, go to"],
-                  ["join", "Both paths continue at"],
-                ] as const
-              ).map(([key, label]) => {
-                const routes = (config.routes ?? {}) as Record<string, string>;
+              {(() => {
+                // Read from the wires when the canvas gives them; an older
+                // workflow loaded without wires shows its stored routes.
+                const routes: BranchRoutes | null =
+                  (edges ? routesFromWires(node.id, edges) : null) ??
+                  ((config.routes ?? null) as BranchRoutes | null);
+                const stepName = (id?: string) => {
+                  const step = nodes.find((candidate) => candidate.id === id);
+                  if (!step) return "Not connected";
+                  const stepConfig = (step.config ?? {}) as Record<string, unknown>;
+                  return String(
+                    stepConfig.name ||
+                      stepConfig.title ||
+                      NODE_REGISTRY.find((item) => item.type === step.type)?.title ||
+                      step.id,
+                  );
+                };
+                const problem = branchProblem(routes);
                 return (
-                  <div key={key}>
-                    <label
-                      htmlFor={`branch-${key}`}
-                      className="block text-[11px] uppercase tracking-wider text-muted font-semibold mb-1.5"
+                  <>
+                    <dl
+                      data-testid="branch-summary"
+                      className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 rounded-lg border border-subtle bg-surface-sunken/60 p-3 text-xs"
                     >
-                      {label}
-                    </label>
-                    <select
-                      id={`branch-${key}`}
-                      aria-label={label}
-                      value={routes[key] ?? ""}
-                      onChange={(event) =>
-                        updateFieldValue("routes", {
-                          ...routes,
-                          [key]: event.target.value,
-                        })
-                      }
-                      className="w-full min-h-11 bg-background border border-strong rounded-lg px-3 py-2 text-xs text-primary focus:outline-none focus:border-accent-primary transition-colors"
-                    >
-                      <option value="">Choose a step…</option>
-                      {nodes
-                        .filter((candidate) => candidate.id !== node.id)
-                        .map((candidate) => (
-                          <option key={candidate.id} value={candidate.id}>
-                            {String(
-                              (candidate.config as Record<string, unknown>)?.name ??
-                                candidate.id,
-                            )}
-                          </option>
-                        ))}
-                    </select>
-                  </div>
+                      <dt className="text-muted">Yes →</dt>
+                      <dd className="text-primary">{stepName(routes?.true)}</dd>
+                      <dt className="text-muted">No →</dt>
+                      <dd className="text-primary">{stepName(routes?.false)}</dd>
+                      <dt className="text-muted">Then →</dt>
+                      <dd className="text-primary">{stepName(routes?.join)}</dd>
+                    </dl>
+                    {problem && (
+                      <p role="status" className="text-[11px] text-warning">
+                        {problem}
+                      </p>
+                    )}
+                  </>
                 );
-              })}
+              })()}
             </div>
           )}
         </div>
