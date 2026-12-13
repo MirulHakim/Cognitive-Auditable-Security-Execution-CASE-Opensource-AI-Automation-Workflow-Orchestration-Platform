@@ -140,9 +140,10 @@ Every event of a request carries the same `execution_id` (the LangGraph `thread_
 | 2. Operator asks AI for a new one | `TEMPLATE_REQUESTED` | `prompt_hash` (hash of the prompt, **never the text**) | B |
 | | `AI_TEMPLATE_DRAFTED` | `template_id`, `template_version`, `template_hash`, `prompt_hash` | B |
 | | `TEMPLATE_CREATED` (operator saves it) | `template_id`, `template_version`, `template_hash`, `origin` (`MANUAL` \| `AI_DRAFTED`); optional `based_on_version` | A |
+| 2. AI drafts one itself after NO_MATCH (inbound request, nobody asked) | `AI_TEMPLATE_DRAFTED` then `TEMPLATE_CREATED`, **no** `TEMPLATE_REQUESTED` | as above | B / A |
 | 2. Operator rejects after NO_MATCH | `REQUEST_UNSUPPORTED` | free (e.g. `reason_code`) | B |
 | 3. Working copy created | `TEMPLATE_INSTANTIATED` | `template_id`, `template_version`, `working_copy_id`, `revision`, `content_hash` | B |
-| 3. Working copy edited (if editing exists) | `EXECUTION_TEMPLATE_MODIFIED` | `working_copy_id`, `revision`, `previous_hash`, `content_hash`, `changed_fields` (field **names** only) | B |
+| 3. Working copy edited at Gate 1 ("Edit steps"; this run only, the template is not changed) | `EXECUTION_TEMPLATE_MODIFIED` | `working_copy_id`, `revision`, `previous_hash`, `content_hash`, `changed_fields` (field **names** only) | B |
 | 3. Edit after Gate 1 blocked | `EXECUTION_TEMPLATE_MODIFY_REJECTED` | free | C |
 | 4. Gate 1 | `GATE1_SUBMITTED` | free | B |
 | | `GATE1_APPROVED` | `revision`, `approved_template_hash`, `comment_hash` (optional) | B |
@@ -258,7 +259,7 @@ Audit collects every event of that request (up to `EXECUTION_CLOSED`) and writes
 | Part | What it says |
 |---|---|
 | `objective` | Where the request came from (`source`, `request_ref`), the AI's `intent_label`, hash of the standardized message |
-| `decision` | What the AI suggested, which template was used, and `template_choice`: `AI_SUGGESTED`, `OPERATOR_SWITCHED` (operator picked another) or `OPERATOR_REQUESTED_NEW` (operator asked the AI for a new one) |
+| `decision` | What the AI suggested, which template was used, and `template_choice`: `AI_SUGGESTED`, `OPERATOR_SWITCHED` (operator picked another) or `OPERATOR_REQUESTED_NEW` (operator asked the AI for a new one) or `AI_DRAFTED_NEW` (no template matched and the AI drafted one itself; no operator asked) |
 | `approvals` | Every Gate 1 / Gate 2 decision: who, role, when, which hash was approved |
 | `execution` | Template approved at Gate 1 vs template executed, and whether they match |
 | `result` | `final_status`, document hash, recipient hash |
@@ -305,6 +306,7 @@ Logged as `LINEAGE_VERIFIED` / `LINEAGE_VERIFICATION_FAILED`. Raises `Provenance
 | B | AI no match → operator rejects | `VALID`, `UNSUPPORTED`, no execution |
 | C | AI picks X → operator picks Y | `VALID`, `OPERATOR_SWITCHED`, shows X and Y |
 | D | Operator asks AI for a new template → saved → both gates | `VALID`, `OPERATOR_REQUESTED_NEW` |
+| D (auto) | No template matched; the AI drafts one itself → saved → both gates | `VALID`, `AI_DRAFTED_NEW` |
 | E | Edit after Gate 1 refused | `VALID`, approved = executed |
 | F | Audit write fails at approval | Phase 6 (needs the LangGraph graph) |
 | G | Document generated with no Gate 1 | `INVALID`, `ORDER_VIOLATION` |

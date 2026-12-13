@@ -94,9 +94,16 @@ def select_lineage_events(events: Sequence[AuditEvent]) -> tuple[AuditEvent, ...
 def derive_template_choice(events: Sequence[AuditEvent]) -> TemplateChoiceEnum:
     """§5.4: no operator template event -> AI_SUGGESTED; TEMPLATE_MANUALLY_SELECTED ->
     OPERATOR_SWITCHED; TEMPLATE_REQUESTED -> OPERATOR_REQUESTED_NEW. If the operator
-    did both, the later one (their final decision) counts."""
+    did both, the later one (their final decision) counts.
+
+    AI_TEMPLATE_DRAFTED with no operator template event -> AI_DRAFTED_NEW: no
+    template matched and the AI drafted one itself (auto-draft of an inbound
+    request). Nobody asked for it, so no TEMPLATE_REQUESTED exists, and the
+    record must not claim an operator requested it."""
     last = _last(events, A.TEMPLATE_MANUALLY_SELECTED, A.TEMPLATE_REQUESTED)
     if last is None:
+        if _last(events, A.AI_TEMPLATE_DRAFTED) is not None:
+            return TemplateChoiceEnum.AI_DRAFTED_NEW
         return TemplateChoiceEnum.AI_SUGGESTED
     if last.action == A.TEMPLATE_MANUALLY_SELECTED.value:
         return TemplateChoiceEnum.OPERATOR_SWITCHED

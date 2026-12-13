@@ -15,8 +15,8 @@ import {
   FiTerminal,
   FiGitBranch,
   FiShare2,
-  FiFolder,
   FiDatabase,
+  FiEdit2,
   FiShield,
 } from "react-icons/fi";
 import {
@@ -28,12 +28,14 @@ import {
   uploadIntake,
 } from "../../api/client";
 import type {
+  AiDecision,
   InstanceDetail,
   StepRunStatus,
   StepType,
   WorkflowProvenance,
 } from "../../api/types";
 import { formatDateTime } from "../../lib/format";
+import { WorkflowEditor } from "../workflows/WorkflowEditor";
 import { StatusBadge } from "./RunsView";
 
 interface RunDetailProps {
@@ -72,7 +74,7 @@ const PROVENANCE_STYLE: Record<WorkflowProvenance["status"], string> = {
   UNKNOWN: "border-strong bg-surface-hover text-muted",
 };
 
-const STEP_ICON: Record<StepType, React.ComponentType<{ className?: string }>> = {
+const STEP_ICON: Partial<Record<StepType, React.ComponentType<{ className?: string }>>> = {
   review: FiCheckCircle,
   validation: FiRefreshCw,
   approval: FiClock,
@@ -87,13 +89,121 @@ const STEP_ICON: Record<StepType, React.ComponentType<{ className?: string }>> =
   agent_react: FiTerminal,
   logic_condition: FiGitBranch,
   http_request: FiShare2,
-  document_reader: FiFolder,
   db_query: FiDatabase,
   gmail: FiMail,
   telegram: FiSend,
 };
 
 const TERMINAL = ["COMPLETED", "REJECTED", "CANCELLED", "FAILED"];
+
+/** "0.87" -> 87. Anything unreadable counts as 0. */
+function confidencePercent(confidence: string): number {
+  const value = Number(confidence);
+  if (!Number.isFinite(value)) return 0;
+  return Math.round(Math.min(1, Math.max(0, value)) * 100);
+}
+
+/**
+ * Gate 1: why the AI picked this template and how sure it was, so the approver
+ * can judge the choice before any step runs.
+ */
+const AiDecisionCard: React.FC<{ decision: AiDecision; templateName: string }> = ({
+  decision,
+  templateName,
+}) => {
+  const percent = confidencePercent(decision.confidence);
+  const byKeywords = decision.method === "TOKENS";
+  if (decision.drafted) {
+    return (
+      <div
+        data-testid="ai-decision"
+        className="mt-3 rounded-lg border border-accent-primary/30 bg-surface p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[10px] uppercase tracking-wider text-faint flex items-center gap-1.5">
+            <FiCpu className="w-3.5 h-3.5" />
+            New template drafted by the AI
+          </span>
+          {/* No percentage here: on a no-match the model's confidence is how
+              sure it is that nothing fits, not how close the best template was. */}
+          <span className="rounded-full border border-subtle px-2 py-0.5 text-[11px] text-muted">
+            Draft · needs approval
+          </span>
+        </div>
+        <p className="mt-2 text-sm font-medium text-primary">
+          {decision.draftName || templateName}
+        </p>
+        {decision.intentLabel && (
+          <p className="mt-0.5 text-[11px] text-muted">Request type: {decision.intentLabel}</p>
+        )}
+        {decision.noMatchExplanation && (
+          <p className="mt-2 text-xs text-secondary">
+            <span className="font-semibold">Why no existing template: </span>
+            {decision.noMatchExplanation}
+          </p>
+        )}
+        {decision.explanation && (
+          <p className="mt-1 text-xs text-secondary">
+            <span className="font-semibold">Why this draft: </span>
+            {decision.explanation}
+          </p>
+        )}
+        {((decision.missingDetails?.length ?? 0) > 0 || decision.clarificationQuestion) && (
+          <div
+            data-testid="ai-missing-details"
+            className="mt-2 rounded-md border border-warning/30 bg-warning/10 p-2 text-xs text-warning"
+          >
+            {(decision.missingDetails?.length ?? 0) > 0 && (
+              <p>
+                <span className="font-semibold">The AI thinks these details are missing: </span>
+                {decision.missingDetails?.join(", ")}
+              </p>
+            )}
+            {decision.clarificationQuestion && (
+              <p className="mt-0.5">
+                <span className="font-semibold">Question for the sender: </span>
+                {decision.clarificationQuestion}
+              </p>
+            )}
+            <p className="mt-1 text-[10px] opacity-80">
+              Check whether you need these before approving.
+            </p>
+          </div>
+        )}
+        <p className="mt-2 text-[10px] text-faint">
+          This draft runs once, for this request only. Approve it on the Workflows
+          page before later requests can use it.
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div
+      data-testid="ai-decision"
+      className="mt-3 rounded-lg border border-accent-primary/30 bg-surface p-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[10px] uppercase tracking-wider text-faint flex items-center gap-1.5">
+          <FiCpu className="w-3.5 h-3.5" />
+          {byKeywords ? "Chosen by keyword match" : "Chosen by the AI"}
+        </span>
+        <span className="rounded-full border border-accent-primary/40 px-2 py-0.5 text-[11px] font-semibold text-accent-primary">
+          {percent}% match
+        </span>
+      </div>
+      <p className="mt-2 text-sm font-medium text-primary">{templateName}</p>
+      {decision.intentLabel && (
+        <p className="mt-0.5 text-[11px] text-muted">Request type: {decision.intentLabel}</p>
+      )}
+      {decision.explanation && (
+        <p className="mt-2 text-xs text-secondary">
+          <span className="font-semibold">Why: </span>
+          {decision.explanation}
+        </p>
+      )}
+    </div>
+  );
+};
 
 export const RunDetail: React.FC<RunDetailProps> = ({
   instanceId,
@@ -109,6 +219,8 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [busy, setBusy] = useState(false);
   const [intakeFile, setIntakeFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
+  // Gate 1 only: the canvas editor, editing this run's steps (not its template).
+  const [editingSteps, setEditingSteps] = useState(false);
 
   const refresh = useCallback(() => {
     setError(null);
@@ -218,6 +330,38 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const runsByStep = new Map(stepRuns.map((run) => [run.stepId, run]));
   const isTerminal = TERMINAL.includes(instance.status);
   const inputEntries = Object.entries(instance.input);
+  const atGate1 =
+    instance.status === "PAUSED" &&
+    pendingApproval?.kind === "approval" &&
+    pendingApproval.step.id === "gate_1";
+  const revision = instance.workingCopyRevision ?? 0;
+
+  if (editingSteps && atGate1) {
+    // The same canvas editor as the Workflows page, editing this run only.
+    return (
+      <div className="fixed inset-0 z-40 bg-background">
+        <WorkflowEditor
+          workingCopy={{
+            instanceId: instance.instanceId,
+            name: instance.templateName,
+            steps: instance.steps,
+            revision,
+          }}
+          onBack={() => setEditingSteps(false)}
+          onWorkingCopySaved={(updated) => {
+            setDetail(updated);
+            setEditingSteps(false);
+            const saved = updated.instance.workingCopyRevision ?? 0;
+            onNotice?.(
+              saved > revision
+                ? `Steps saved for this run (revision ${saved}). Review them, then approve Gate 1.`
+                : "No step changed, so nothing was saved.",
+            );
+          }}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 space-y-5 max-w-6xl mx-auto w-full">
@@ -395,6 +539,37 @@ export const RunDetail: React.FC<RunDetailProps> = ({
             )}
           </div>
 
+          {pendingApproval.aiDecision && (
+            <AiDecisionCard
+              decision={pendingApproval.aiDecision}
+              templateName={instance.templateName}
+            />
+          )}
+
+          {atGate1 && (revision > 0 || canRespond) && (
+            <div
+              data-testid="working-copy"
+              className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/30 bg-surface p-3"
+            >
+              <p className="text-xs text-secondary">
+                {revision > 0
+                  ? `The steps of this run were edited at Gate 1 (revision ${revision}). The template is not changed.`
+                  : "You can change this run's steps before approving. The template is not changed."}
+              </p>
+              {canRespond && (
+                <button
+                  type="button"
+                  onClick={() => setEditingSteps(true)}
+                  disabled={busy}
+                  className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-strong bg-surface-hover/60 px-3 py-1.5 text-xs font-medium text-secondary hover:bg-surface-hover disabled:opacity-60"
+                >
+                  <FiEdit2 className="h-3.5 w-3.5" />
+                  Edit steps
+                </button>
+              )}
+            </div>
+          )}
+
           {pendingApproval.deliveries && pendingApproval.deliveries.length > 0 && (
             <div className="mt-3 space-y-2">
               {pendingApproval.deliveries.map((delivery, index) => (
@@ -513,7 +688,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
             const readText = typeof run?.result.text === "string" ? run.result.text : "";
             const readFileName =
               typeof run?.result.fileName === "string" ? run.result.fileName : "the uploaded file";
-            const Icon = STEP_ICON[step.type];
+            const Icon = STEP_ICON[step.type] ?? FiFileText;
 
             return (
               <li

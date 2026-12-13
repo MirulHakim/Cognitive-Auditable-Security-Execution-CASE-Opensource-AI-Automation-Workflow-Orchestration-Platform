@@ -15,11 +15,15 @@ let inflight: Promise<NodeDefinition[]> | null = null;
 
 function withDefaults(nodes: NodeDefinition[]): NodeDefinition[] {
   // The server sends the same shape; normalise in case a field is omitted.
-  return nodes.map((node) => ({
-    ...node,
-    defaults: node.defaults ?? {},
-    fields: (node.fields ?? []).map((field) => ({ ...field })),
-  }));
+  // Read a Folder is removed from product scope, so drop it if an older
+  // server still lists it.
+  return nodes
+    .filter((node) => String(node.type) !== "document_reader")
+    .map((node) => ({
+      ...node,
+      defaults: node.defaults ?? {},
+      fields: (node.fields ?? []).map((field) => ({ ...field })),
+    }));
 }
 
 export async function loadNodeCatalog(): Promise<NodeDefinition[]> {

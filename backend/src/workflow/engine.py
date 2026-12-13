@@ -111,7 +111,14 @@ def build_execution_graph(
                 "finalStatus": "REJECTED_GATE1",
                 "events": [_gate_event(1, False, decision)],
             }
-        return {"events": [_gate_event(1, True, decision)]}
+        update: dict[str, Any] = {"events": [_gate_event(1, True, decision)]}
+        edited = decision.get("steps")
+        if isinstance(edited, list) and edited:
+            # The operator edited this run's steps at Gate 1 and Gate 1
+            # approved that working copy: run it, not the copy this run
+            # started with.
+            update["steps"] = edited
+        return update
 
     async def run_step(state: ExecutionState) -> dict[str, Any]:
         steps = state.get("steps") or []

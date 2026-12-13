@@ -24,6 +24,7 @@ from .schemas import (
     RespondRequest,
     StartInstanceRequest,
     UpdateTemplateRequest,
+    UpdateWorkingCopyRequest,
 )
 
 router = APIRouter(prefix="/api", tags=["workflow"])
@@ -404,6 +405,20 @@ async def respond_instance(
 ):
     detail = await context.instance_service.respond(
         instance_id, approved=body.approved, comments=body.comments, user=user
+    )
+    return _payload(detail)
+
+
+@router.put("/instances/{instance_id}/steps")
+async def edit_instance_steps(
+    instance_id: str,
+    body: UpdateWorkingCopyRequest,
+    user: CurrentUser = Depends(require_permission(RESPOND_RUNS)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    """Edit this run's steps while it waits at Gate 1. The template is not changed."""
+    detail = await context.instance_service.edit_working_copy(
+        instance_id, steps=body.steps, user=user
     )
     return _payload(detail)
 

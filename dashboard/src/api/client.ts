@@ -14,6 +14,7 @@ import type {
   GeneratedDocument,
   HardRevokeResult,
   HeartbeatResult,
+  IngressRequest,
   IngressStatus,
   IngressTestResult,
   InstanceDetail,
@@ -39,6 +40,7 @@ import type {
   WithdrawInvitationResult,
   WorkflowAttachment,
   WorkflowInstance,
+  WorkflowStep,
 } from "./types";
 
 /**
@@ -332,6 +334,15 @@ export function disconnectVaultSecret(
  */
 export function getIngressStatus(): Promise<IngressStatus> {
   return request<IngressStatus>("/api/ingress/status");
+}
+
+/**
+ * The caller's latest inbound messages, including ones still being classified
+ * or drafted and ones that ended without a run. No message content.
+ */
+export async function listIngressRequests(): Promise<IngressRequest[]> {
+  const payload = await request<{ requests: IngressRequest[] }>("/api/ingress/requests");
+  return payload.requests;
 }
 
 /* ---------------- layered ingress whitelist ---------------- */
@@ -672,6 +683,20 @@ export function respondInstance(
   return request<InstanceDetail>(`/api/instances/${id}/respond`, {
     method: "POST",
     body: JSON.stringify(body),
+  });
+}
+
+/**
+ * Edit one run's steps while it waits at Gate 1. Only this run changes; its
+ * template does not. Each saved change is one working-copy revision.
+ */
+export function updateInstanceSteps(
+  id: string,
+  steps: WorkflowStep[],
+): Promise<InstanceDetail> {
+  return request<InstanceDetail>(`/api/instances/${encodeURIComponent(id)}/steps`, {
+    method: "PUT",
+    body: JSON.stringify({ steps }),
   });
 }
 

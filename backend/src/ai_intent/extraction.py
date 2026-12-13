@@ -180,7 +180,22 @@ class RequestExtraction(BaseModel):
         }
 
 
-def build_extraction_prompt(text: str) -> str:
+FIELD_NAME = re.compile(r"^[a-z][a-z0-9_]{0,59}$")
+
+
+def _wanted_rule(wanted_fields: list[str]) -> str:
+    """A rule naming the fields a chosen template checks, so the facts use them."""
+    if not wanted_fields:
+        return ""
+    names = ", ".join(wanted_fields)
+    return (
+        f"- The workflow for this request checks these fields: {names}. When the "
+        "request states one of them, use exactly that field name for its fact.\n"
+    )
+
+
+def build_extraction_prompt(text: str, wanted_fields: list[str] | None = None) -> str:
+    wanted = _wanted_rule(list(wanted_fields or []))
     return f"""Read this request and extract only what it states.
 
 Return JSON:
@@ -210,7 +225,7 @@ Rules:
   those essentials. Otherwise set clarificationQuestion to null. Never ask for a
   detail the request already states, and do not fill a missing value yourself.
 - Values are plain strings; never output numbers with decimal points.
-
+{wanted}
 Request:
 {wrap_document(text.strip()[:8000])}"""
 
@@ -314,13 +329,21 @@ def _normalise(raw: dict[str, Any], text: str) -> RequestExtraction:
     )
 
 
-async def extract_request(text: str, llm: LlmClient) -> RequestExtraction:
+async def extract_request(
+    text: str, llm: LlmClient, *, wanted_fields: list[str] | None = None
+) -> RequestExtraction:
     """Extract structured fields, or ask a question instead of guessing.
 
     A prompt that is too short is a clarification before any model call, so a
     vague request never spends a generation or creates anything. `LlmUnavailable`
     is left to the caller (an upstream error), never silently invented facts.
+
+    `wanted_fields` are the field names a chosen template's validation checks:
+    the model is asked to use exactly those names. Every value must still be
+    stated in the request; a wanted field the request does not give stays
+    absent, so the validation step reports it as missing.
     """
+    wanted = [name for name in (wanted_fields or []) if FIELD_NAME.match(str(name))]
     body = (text or "").strip()
     if len(body) < MIN_REQUEST_CHARS:
         return RequestExtraction(
@@ -330,7 +353,7 @@ async def extract_request(text: str, llm: LlmClient) -> RequestExtraction:
         )
 
     raw = await llm.generate_json(
-        build_extraction_prompt(body),
+        build_extraction_prompt(body, wanted),
         system=EXTRACTION_SYSTEM,
         temperature=EXTRACTION_TEMPERATURE,
     )

@@ -16,7 +16,7 @@ INSTANCE_SELECT = """
 SELECT instance_id, template_id, template_name, template_version, steps, status,
        source, current_step, cursor_index, input, approved_template_hash,
        executed_template_hash, final_status, failure_code, created_by, created_at,
-       updated_at, closed_at
+       updated_at, closed_at, ai_decision, working_copy_revision
   FROM workflow_instances
 """
 
@@ -53,6 +53,10 @@ def instance_to_json(row: dict[str, Any]) -> dict[str, Any]:
         "createdAt": iso_utc(row["created_at"]),
         "updatedAt": iso_utc(row["updated_at"]),
         "closedAt": iso_utc(row.get("closed_at")),
+        # Why the AI chose this template (016); None for a hand-started run.
+        "aiDecision": _json(row.get("ai_decision")),
+        # Edits made to this run's steps at Gate 1 (017); 0 = as instantiated.
+        "workingCopyRevision": int(row.get("working_copy_revision") or 0),
     }
 
 
@@ -105,14 +109,17 @@ class InstanceRepo:
         executed_template_hash: str,
         source: str = "WEB_APP",
         instance_id: str | None = None,
+        ai_decision: dict[str, Any] | None = None,
         session: AsyncConnection | None = None,
     ) -> dict[str, Any]:
         columns = (
             "template_id, template_name, template_version, steps, status, source, "
             "current_step, cursor_index, input, approved_template_hash, "
-            "executed_template_hash, created_by"
+            "executed_template_hash, created_by, ai_decision"
         )
-        values = "%s, %s, %s, %s::jsonb, 'RUNNING', %s, NULL, 0, %s::jsonb, %s, %s, %s"
+        values = (
+            "%s, %s, %s, %s::jsonb, 'RUNNING', %s, NULL, 0, %s::jsonb, %s, %s, %s, %s::jsonb"
+        )
         params: list[Any] = [
             template_id,
             template_name,
@@ -123,6 +130,7 @@ class InstanceRepo:
             approved_template_hash,
             executed_template_hash,
             created_by,
+            json.dumps(ai_decision) if ai_decision is not None else None,
         ]
         if instance_id:
             # Ingress supplies the request id, so audit, instance and thread agree.
@@ -164,6 +172,29 @@ class InstanceRepo:
         async with self._db.connection() as conn:
             rows = await self._all(conn, f"{INSTANCE_SELECT} {clause} ORDER BY created_at DESC", params)
         return [instance_to_json(row) for row in rows]
+
+    async def update_working_copy(
+        self,
+        instance_id: str,
+        *,
+        steps: list[dict[str, Any]],
+        content_hash: str,
+        revision: int,
+        session: AsyncConnection | None = None,
+    ) -> None:
+        """Store an edited working copy (Gate 1 only; the caller checks that).
+
+        The approved and executed hashes both become the edited copy's hash:
+        Gate 1 approves this content, and this content is what runs.
+        """
+        async with self._session(session) as conn:
+            await conn.execute(
+                "UPDATE workflow_instances SET steps = %s::jsonb, "
+                "       approved_template_hash = %s, executed_template_hash = %s, "
+                "       working_copy_revision = %s, updated_at = now() "
+                " WHERE instance_id = %s",
+                (json.dumps(steps), content_hash, content_hash, revision, instance_id),
+            )
 
     async def update(
         self,

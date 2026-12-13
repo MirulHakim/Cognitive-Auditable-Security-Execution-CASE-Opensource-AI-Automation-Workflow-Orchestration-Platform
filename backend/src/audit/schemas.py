@@ -310,6 +310,7 @@ class TemplateChoiceEnum(str, Enum):
     AI_SUGGESTED = "AI_SUGGESTED"                        # no operator template event
     OPERATOR_SWITCHED = "OPERATOR_SWITCHED"              # TEMPLATE_MANUALLY_SELECTED: operator choose different existing template
     OPERATOR_REQUESTED_NEW = "OPERATOR_REQUESTED_NEW"    # TEMPLATE_REQUESTED: operator asks for new template from prompt
+    AI_DRAFTED_NEW = "AI_DRAFTED_NEW"                    # AI_TEMPLATE_DRAFTED with no operator template event: no template matched, the AI drafted one itself
 
 
 class _Part(BaseModel):

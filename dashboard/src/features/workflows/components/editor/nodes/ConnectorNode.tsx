@@ -85,15 +85,6 @@ const SERVICE_META: Record<ConnectorService, ServiceMeta> = {
     portBorder: "border-info",
     portVar: "var(--info)",
   },
-  docs: {
-    chip: "text-success bg-success/10 border-success/20",
-    label: "FILES",
-    border: "border-success/40",
-    hoverBorder: "hover:border-success",
-    ring: "ring-2 ring-success/40 shadow-success/20",
-    portBorder: "border-success",
-    portVar: "var(--success)",
-  },
 };
 
 /* Plain-English subtitle per service — shown on the compact canvas card.
@@ -102,12 +93,11 @@ const SERVICE_SUBTITLE: Record<ConnectorService, string> = {
   gmail: "Send Email",
   telegram: "Send Message",
   "rest-api": "Send data to an external API",
-  docs: "Reads files from a folder",
 };
 
-// UI-REGION: Connector Node — canvas card for Gmail/Telegram/HTTP/Document
-// Reader services with the branded SERVICE_META styling and top-center tool
-// port. Presentational: workflow state is owned by WorkflowEditor.
+// UI-REGION: Connector Node — canvas card for Gmail/Telegram/HTTP services
+// with the branded SERVICE_META styling and top-center tool port.
+// Presentational: workflow state is owned by WorkflowEditor.
 export const ConnectorNode: React.FC<ConnectorNodeProps> = ({
   node,
   scale,
@@ -139,9 +129,9 @@ export const ConnectorNode: React.FC<ConnectorNodeProps> = ({
   const service: ConnectorService = config.service ?? "rest-api";
   const meta = SERVICE_META[service] ?? SERVICE_META["rest-api"];
   const operation = config.operation ?? "";
-  // Tools (REST, Document Reader) report up to an AI agent via a
-  // top-center bi-directional port instead of left-to-right side ports.
-  const isTool = service === "rest-api" || service === "docs";
+  // REST tools report up to an AI agent via a top-center bi-directional
+  // port instead of left-to-right side ports.
+  const isTool = service === "rest-api";
   // Gmail / Telegram end the execution chain: input only, no output.
   const isTerminal = service === "gmail" || service === "telegram";
   const IconComponent = definition.icon;
@@ -267,17 +257,8 @@ export const ConnectorNode: React.FC<ConnectorNodeProps> = ({
         )}
       </div>
 
-      {/* Supported-format badge — Document Reader only (subtle, below header) */}
-      {service === "docs" && (
-        <div className="px-4 pb-3 -mt-1">
-          <span className="text-[9px] font-mono px-1.5 py-0.5 rounded border border-subtle bg-surface-sunken/60 text-muted">
-            PDF, DOCX, XLSX
-          </span>
-        </div>
-      )}
-
-      {/* Tool port (REST / Document Reader): single bi-directional port at the
-          top-center — pairs with an AI agent's bottom tool hub. */}
+      {/* Tool port (REST): single bi-directional port at the top-center —
+          pairs with an AI agent's bottom tool hub. */}
       {isTool && (
         <div
           data-port-id={`${node.id}-tool`}

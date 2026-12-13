@@ -84,7 +84,9 @@ def build_prompt(prompt: str, catalogue: list[dict[str, str]]) -> str:
 Return either
 {{"needsClarification": true, "question": "..."}}
 when the request is too vague to design from, or
-{{"name": "...", "steps": [{{"id": "step-1", "name": "...", "type": "<allowed type>", "description": "...", "config": {{"instruction": "..."}}}}]}}.
+{{"name": "...", "reason": "<one or two sentences>", "steps": [{{"id": "step-1", "name": "...", "type": "<allowed type>", "description": "...", "config": {{"instruction": "..."}}}}]}}.
+"reason" tells the person approving the run why these steps handle the request.
+Write it in English and never copy names, emails, phone numbers or amounts into it.
 
 The request may be in English or Malay (Bahasa Melayu).
 
@@ -136,7 +138,11 @@ async def draft_template(
         return None, str(raw.get("question") or CLARIFY_QUESTION)
     if "steps" not in raw or "name" not in raw:
         raise LlmUnavailable("OLLAMA_INVALID_JSON")
-    return {"name": raw["name"], "steps": raw["steps"]}, None
+    draft: dict[str, Any] = {"name": raw["name"], "steps": raw["steps"]}
+    if isinstance(raw.get("reason"), str):
+        # Shown at Gate 1 only; the template itself is built from name + steps.
+        draft["reason"] = raw["reason"]
+    return draft, None
 
 
 async def repair_draft(

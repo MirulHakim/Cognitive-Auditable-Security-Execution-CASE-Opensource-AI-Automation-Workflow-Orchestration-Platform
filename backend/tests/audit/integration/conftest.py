@@ -13,8 +13,11 @@ Three connections, like a real deployment:
                      simulate an attacker with full database access
 
 If Postgres cannot be reached, every test here is skipped with the reason.
-Settings (defaults match docker-compose.yml):
-  CASE_TEST_ADMIN_URL       postgresql://postgres:postgres@127.0.0.1:5432/postgres
+Settings: CASE_TEST_ADMIN_URL first; without it, 127.0.0.1:5433 (docker-compose.yml)
+and then a native server on 127.0.0.1:5432 are tried, like the workflow and
+ingress fixtures. (Before, only 5432 was tried, so against the Docker database
+these tests were silently skipped.)
+  CASE_TEST_ADMIN_URL       postgresql://postgres:postgres@127.0.0.1:5433/postgres
 (127.0.0.1, not "localhost": on Windows "localhost" tries IPv6 first, and the
 async connection pool then waits forever, because Docker publishes IPv4 only.)
   CASE_TEST_OWNER_PASSWORD  case_owner_dev
@@ -35,7 +38,11 @@ from src.audit.service import AuditService
 from src.storage.database import Database
 from src.storage.migrate import apply_migrations
 
-ADMIN_URL = os.environ.get("CASE_TEST_ADMIN_URL", "postgresql://postgres:postgres@127.0.0.1:5432/postgres")
+CANDIDATE_ADMIN_URLS = (
+    os.environ.get("CASE_TEST_ADMIN_URL"),
+    "postgresql://postgres:postgres@127.0.0.1:5433/postgres",
+    "postgresql://postgres:postgres@127.0.0.1:5432/postgres",
+)
 OWNER_PASSWORD = os.environ.get("CASE_TEST_OWNER_PASSWORD", "case_owner_dev")
 APP_PASSWORD = os.environ.get("CASE_TEST_APP_PASSWORD", "case_app_dev")
 TEST_DB = "case_test"
@@ -50,11 +57,22 @@ class PgUrls:
 
 @pytest.fixture(scope="session")
 def pg_urls() -> PgUrls:
-    where = "{host}:{port}".format(**{"host": "localhost", "port": "5432", **conninfo_to_dict(ADMIN_URL)})
-    try:
-        admin = psycopg.connect(ADMIN_URL, autocommit=True, connect_timeout=3)
-    except psycopg.OperationalError:
-        pytest.skip(f"PostgreSQL not reachable at {where}; start it with `docker compose up -d`")
+    tried: list[str] = []
+    for candidate in CANDIDATE_ADMIN_URLS:
+        if not candidate:
+            continue
+        parts = conninfo_to_dict(candidate)
+        tried.append(f"{parts.get('host', 'localhost')}:{parts.get('port', '5432')}")
+        try:
+            admin = psycopg.connect(candidate, autocommit=True, connect_timeout=3)
+        except psycopg.OperationalError:
+            continue
+        admin_url = candidate
+        break
+    else:
+        pytest.skip(
+            f"PostgreSQL not reachable at {', '.join(tried)}; start it with `docker compose up -d`"
+        )
     with admin:
         roles = {row[0] for row in admin.execute(
             "SELECT rolname FROM pg_roles WHERE rolname IN ('case_owner', 'case_app')")}
@@ -64,9 +82,9 @@ def pg_urls() -> PgUrls:
         admin.execute(f"CREATE DATABASE {TEST_DB} OWNER case_owner")
 
     urls = PgUrls(
-        admin=make_conninfo(ADMIN_URL, dbname=TEST_DB),
-        owner=make_conninfo(ADMIN_URL, dbname=TEST_DB, user="case_owner", password=OWNER_PASSWORD),
-        app=make_conninfo(ADMIN_URL, dbname=TEST_DB, user="case_app", password=APP_PASSWORD),
+        admin=make_conninfo(admin_url, dbname=TEST_DB),
+        owner=make_conninfo(admin_url, dbname=TEST_DB, user="case_owner", password=OWNER_PASSWORD),
+        app=make_conninfo(admin_url, dbname=TEST_DB, user="case_app", password=APP_PASSWORD),
     )
     apply_migrations(urls.owner)
     with psycopg.connect(urls.owner, autocommit=True) as owner:

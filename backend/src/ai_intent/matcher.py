@@ -50,6 +50,24 @@ INTENT_SYSTEM = (
 INTENT_LABEL_LIMIT = 80
 NO_ACTIVE_TEMPLATES = "NO_ACTIVE_TEMPLATES"
 
+# The explanation is shown to the operator at Gate 1. It is free text from the
+# model, so it is stored on the run only and never written to the audit log.
+EXPLANATION_LIMIT = 300
+TOKEN_MATCH_EXPLANATION = (
+    "Chosen by keyword overlap between the request and the template; "
+    "the AI model was not used."
+)
+TOKEN_NO_MATCH_EXPLANATION = (
+    "No template shared enough keywords with the request; the AI model was not used."
+)
+NO_TEMPLATES_EXPLANATION = "There are no approved, active templates to choose from yet."
+MODEL_MATCH_EXPLANATION = "The AI chose this template but gave no reason."
+MODEL_NO_MATCH_EXPLANATION = "The AI found no template that fits this request."
+BELOW_THRESHOLD_EXPLANATION = "The AI's best guess was too uncertain to use."
+UNGROUNDED_EXPLANATION = (
+    "The AI named a template that shares no words with the request, so it was not used."
+)
+
 _WORD = re.compile(r"[a-z0-9]{3,}")
 _STOP = {
     "the", "and", "for", "with", "that", "this", "from", "into", "when", "what",
@@ -130,6 +148,8 @@ class MatchResult:
     reason_code: str | None = None
     intent_label: str | None = None
     method: str = TOKEN_METHOD
+    # One or two sentences for the operator: why this template, or why none.
+    explanation: str | None = None
 
     @property
     def matched(self) -> bool:
@@ -172,6 +192,14 @@ def _intent_label(value: Any) -> str | None:
         return None
     label = " ".join(str(value).split())[:INTENT_LABEL_LIMIT].strip()
     return label or None
+
+
+def _explanation(value: Any) -> str | None:
+    """The model's reason, whitespace-collapsed and capped; None when absent."""
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.split())[:EXPLANATION_LIMIT].strip()
+    return text or None
 
 
 def _template_text(template: dict[str, Any]) -> str:
@@ -231,6 +259,7 @@ def match_tokens(request_text: str, templates: Iterable[dict[str, Any]]) -> Matc
             candidates_checked=len(candidates),
             reason_code="NO_CONFIDENT_MATCH",
             method=TOKEN_METHOD,
+            explanation=TOKEN_NO_MATCH_EXPLANATION,
         )
 
     score, template = best
@@ -242,6 +271,7 @@ def match_tokens(request_text: str, templates: Iterable[dict[str, Any]]) -> Matc
         confidence=f"{score:.2f}",
         candidates_checked=len(candidates),
         method=TOKEN_METHOD,
+        explanation=TOKEN_MATCH_EXPLANATION,
     )
 
 
@@ -263,8 +293,11 @@ def build_match_prompt(request_text: str, templates: list[dict[str, Any]]) -> st
 English or Malay (Bahasa Melayu); understand either.
 
 Return JSON:
-{{"templateId": "<id from the list>" | null, "confidence": 0.87, "intentLabel": "<short label>"}}
+{{"templateId": "<id from the list>" | null, "confidence": 0.87, "intentLabel": "<short label>", "reason": "<one or two sentences>"}}
 Use templateId null when none of them is a good fit.
+"reason" tells the person approving the run why this template fits the request, or
+why none does. Write it in English. Never copy names, emails, phone numbers, amounts
+or other personal data into it.
 
 Templates:
 {json.dumps(catalogue, indent=1, ensure_ascii=False)}
@@ -329,6 +362,7 @@ async def match_template(
             reason_code=NO_ACTIVE_TEMPLATES,
             intent_label=label,
             method=LLM_METHOD if label else TOKEN_METHOD,
+            explanation=NO_TEMPLATES_EXPLANATION,
         )
 
     baseline = match_tokens(request_text, candidates)
@@ -349,6 +383,7 @@ async def match_template(
         return baseline
 
     intent_label = _intent_label(raw.get("intentLabel") or raw.get("intent_label"))
+    explanation = _explanation(raw.get("reason"))
     chosen_id = raw.get("templateId", raw.get("template_id"))
 
     if chosen_id in (None, "", "null"):
@@ -362,6 +397,7 @@ async def match_template(
             reason_code=_reason_code(raw.get("reasonCode") or raw.get("reason_code")),
             intent_label=intent_label,
             method=LLM_METHOD,
+            explanation=explanation or MODEL_NO_MATCH_EXPLANATION,
         )
 
     chosen = next((item for item in candidates if _template_id(item) == str(chosen_id)), None)
@@ -384,6 +420,9 @@ async def match_template(
             reason_code="BELOW_THRESHOLD",
             intent_label=intent_label,
             method=LLM_METHOD,
+            # The model's reason argued for a template it was unsure of, so the
+            # operator is told the guess was too weak instead.
+            explanation=BELOW_THRESHOLD_EXPLANATION,
         )
 
     # F7: a confident choice is only evidence of intent when the template and
@@ -404,6 +443,7 @@ async def match_template(
             reason_code="NO_TOKEN_GROUNDING",
             intent_label=intent_label,
             method=LLM_METHOD,
+            explanation=UNGROUNDED_EXPLANATION,
         )
 
     return MatchResult(
@@ -415,6 +455,7 @@ async def match_template(
         candidates_checked=len(candidates),
         intent_label=intent_label,
         method=LLM_METHOD,
+        explanation=explanation or MODEL_MATCH_EXPLANATION,
     )
 
 
