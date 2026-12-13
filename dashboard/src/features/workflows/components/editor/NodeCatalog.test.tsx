@@ -46,8 +46,6 @@ describe("NodeCatalog palette", () => {
       "LLM Reasoner",
       "File intake",
       "Gmail",
-      "Human Review",
-      "Check Information",
     ]) {
       expect(screen.getByText(title)).toBeInTheDocument();
     }
@@ -71,11 +69,12 @@ describe("NodeCatalog palette", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("shows the new human-step labels and keeps LLM Reasoner", () => {
+  it("no longer offers Human Review or Check Information", () => {
     renderCatalog();
 
-    expect(screen.getByText("Check Information")).toBeInTheDocument();
-    expect(screen.getByText("Human Review")).toBeInTheDocument();
+    // The engine's two approval gates already stop every run for a person.
+    expect(screen.queryByText("Check Information")).not.toBeInTheDocument();
+    expect(screen.queryByText("Human Review")).not.toBeInTheDocument();
     expect(screen.getByText("LLM Reasoner")).toBeInTheDocument();
     expect(screen.queryByText("Validation")).not.toBeInTheDocument();
   });

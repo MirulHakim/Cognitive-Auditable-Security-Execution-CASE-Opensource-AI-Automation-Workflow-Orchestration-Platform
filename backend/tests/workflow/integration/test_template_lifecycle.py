@@ -214,18 +214,19 @@ async def test_a_manual_template_is_edited_while_pending_then_approved_and_activ
 async def test_manual_creation_refuses_a_business_rule_violation_and_persists_nothing(
     stack, db, user
 ) -> None:
+    # Send before the document: Gmail must close the flow.
     steps = [
-        WorkflowStep(
-            id="doc-1",
-            name="Write first",
-            type="document",
-            config={"title": "Letter"},
-        ),
         WorkflowStep(
             id="send-1",
             name="Send",
             type="gmail",
             config={"emailRecipient": "a@example.com"},
+        ),
+        WorkflowStep(
+            id="doc-1",
+            name="Write after",
+            type="document",
+            config={"title": "Letter"},
         ),
     ]
 
@@ -234,7 +235,7 @@ async def test_manual_creation_refuses_a_business_rule_violation_and_persists_no
 
     assert refused.value.status_code == 422
     issues = {issue["rule"] for issue in refused.value.details["businessRules"]}
-    assert "review-first" in issues
+    assert "terminal-last" in issues
     assert await _templates_named(db, "Broken flow") == []
 
     # A whitespace-only name is a business-rule refusal (422), never the DB

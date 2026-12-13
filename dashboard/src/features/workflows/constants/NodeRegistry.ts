@@ -371,6 +371,9 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     type: "review",
     category: "logic",
     title: "Human Review",
+    // The engine's two approval gates already stop every run for a person, so
+    // this step is no longer offered. Kept for workflows that already use it.
+    hidden: true,
     description: "Someone looks at the case. The run keeps going.",
     icon: FiCheckSquare,
     color: "text-warning bg-warning/10 border-warning/20",
@@ -384,6 +387,8 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     type: "validation",
     category: "logic",
     title: "Check Information",
+    // No longer offered (see Human Review). Kept for existing workflows.
+    hidden: true,
     description: "Checks the case details before the run continues.",
     icon: FiCheckSquare,
     color: "text-demo bg-demo/10 border-demo/20",

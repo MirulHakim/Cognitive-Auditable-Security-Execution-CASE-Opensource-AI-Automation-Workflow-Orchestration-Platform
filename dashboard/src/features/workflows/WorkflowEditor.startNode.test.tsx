@@ -211,7 +211,7 @@ describe("Start canvas card", () => {
     expect(api.updateTemplate).not.toHaveBeenCalled();
   });
 
-  it("refuses to save when Start connects to a step that cannot open a plan", async () => {
+  it("saves when Start connects straight to an AI step (no review needed)", async () => {
     const aiStep: WorkflowStep = {
       id: "ai-1",
       name: "Summarise",
@@ -220,19 +220,71 @@ describe("Start canvas card", () => {
       config: { instruction: "Summarise." },
       position: { x: 80, y: 80 },
     };
-    api.getTemplate.mockResolvedValue(pending({ steps: [aiStep, reviewStep] }));
+    api.getTemplate.mockResolvedValue(pending({ steps: [aiStep] }));
+    api.updateTemplate.mockResolvedValue(pending({ steps: [aiStep] }));
     const user = userEvent.setup();
     renderEditor();
 
     await screen.findByText("LLM Reasoner");
     await user.click(screen.getByRole("button", { name: "Save" }));
 
+    await waitFor(() => expect(api.updateTemplate).toHaveBeenCalled());
+    const payload = api.updateTemplate.mock.calls[0][1] as { steps: WorkflowStep[] };
+    expect(payload.steps[0].id).toBe("ai-1");
+  });
+
+  it("asks for Start → starter when the canvas has a starter", () => {
+    const starter: WorkflowStep = {
+      id: "mail-in",
+      name: "Email Received",
+      type: "trigger_email",
+      description: "",
+      config: {},
+      position: { x: 0, y: 0 },
+    };
+    // Loaded with the review first, so Start points at the review, not the starter.
+    const graph = graphFromTemplate(pending({ steps: [reviewStep, starter] }));
+    expect(startConnectionIssue(graph.nodes, graph.edges)).toBe(
+      "Connect Start to the starter (Email Received or Telegram Bot).",
+    );
+
+    const fixed = graph.edges.map((edge) =>
+      edge.fromNodeId === START_NODE_ID ? { ...edge, toNodeId: "mail-in" } : edge,
+    );
+    expect(startConnectionIssue(graph.nodes, fixed)).toBeNull();
+  });
+
+  it("lets Start, and only Start, connect into a starter's input port", async () => {
+    const starter: WorkflowStep = {
+      id: "mail-in",
+      name: "Email Received",
+      type: "trigger_email",
+      description: "",
+      config: {},
+      position: { x: 400, y: 80 },
+    };
+    api.getTemplate.mockResolvedValue(pending({ steps: [reviewStep, starter] }));
+    renderEditor();
+    await screen.findByText("Review the case");
+
+    const input = document.querySelector('[data-port-id="mail-in-input"]');
+    expect(input).not.toBeNull();
+
+    // A step's wire is refused...
+    fireEvent.mouseDown(document.querySelector('[data-port-id="review-1-output"]') as Element);
+    fireEvent.mouseUp(input as Element);
     expect(
-      await screen.findByText(
-        "Start must connect to a review step, a starter, or a selection condition.",
-      ),
+      await screen.findByText("Only Start can connect into a starter. A starter is always the first step."),
     ).toBeInTheDocument();
-    expect(api.updateTemplate).not.toHaveBeenCalled();
+
+    // ...while Start's wire is accepted and replaces the old entry.
+    fireEvent.mouseDown(document.querySelector('[data-port-id="__start__-output"]') as Element);
+    fireEvent.mouseUp(input as Element);
+    await waitFor(() =>
+      expect(
+        screen.queryByText("Only Start can connect into a starter. A starter is always the first step."),
+      ).toBeNull(),
+    );
   });
 
   it("keeps Start connected when a real step is added", async () => {
@@ -281,7 +333,7 @@ describe("Start canvas card", () => {
     // A new node is never wired to Start on its own, even when it could open a
     // plan. The entry error stays until the user connects it by hand.
     await user.click(screen.getByRole("button", { name: "Add node" }));
-    await user.click(await screen.findByText("Human Review"));
+    await user.click(await screen.findByText("LLM Reasoner"));
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(api.updateTemplate).not.toHaveBeenCalled();
     expect(
@@ -289,10 +341,10 @@ describe("Start canvas card", () => {
     ).toBeInTheDocument();
 
     // Correct it the way the canvas allows: drag Start's output to the new
-    // review step's input port. Now the workflow saves.
+    // step's input port. Any step may open the workflow; now it saves.
     const output = document.querySelector('[data-port-id="__start__-output"]');
     expect(output).not.toBeNull();
-    const input = (screen.getByText("Human Review").closest("div[title]") as HTMLElement)
+    const input = (screen.getByText("LLM Reasoner").closest("div[title]") as HTMLElement)
       .querySelector('[data-port-id$="-input"]');
     expect(input).not.toBeNull();
     fireEvent.mouseDown(output as Element);
@@ -303,7 +355,7 @@ describe("Start canvas card", () => {
     const payload = api.updateTemplate.mock.calls[0][1] as {
       steps: WorkflowStep[];
     };
-    expect(payload.steps[0].type).toBe("review");
+    expect(payload.steps[0].type).toBe("llm_agent");
     expect(payload.steps[0].id).not.toBe(START_NODE_ID);
     expect(JSON.stringify(payload)).not.toContain(START_NODE_ID);
   });
