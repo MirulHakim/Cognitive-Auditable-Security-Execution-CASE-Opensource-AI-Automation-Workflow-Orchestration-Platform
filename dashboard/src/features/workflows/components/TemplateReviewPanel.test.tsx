@@ -56,6 +56,7 @@ function renderPanel(
   canApprove = true,
   onChanged = vi.fn(),
   onEditTemplate = vi.fn(),
+  onClose = vi.fn(),
 ) {
   return render(
     <TemplateReviewPanel
@@ -63,7 +64,7 @@ function renderPanel(
       canApprove={canApprove}
       canEdit
       onEditTemplate={onEditTemplate}
-      onClose={vi.fn()}
+      onClose={onClose}
       onChanged={onChanged}
     />,
   );
@@ -199,6 +200,65 @@ describe("TemplateReviewPanel", () => {
     await user.click(screen.getByRole("button", { name: "Open in editor" }));
 
     expect(onEditTemplate).toHaveBeenCalledWith("t-1");
+  });
+
+  it("closes when the backdrop is clicked, but not on a click inside", async () => {
+    const onClose = vi.fn();
+    api.getTemplate.mockResolvedValue(pending);
+    const user = userEvent.setup();
+
+    renderPanel(true, vi.fn(), vi.fn(), onClose);
+    await screen.findByText("Refund draft");
+
+    await user.click(screen.getByText("Steps (1)"));
+    expect(onClose).not.toHaveBeenCalled();
+
+    await user.click(screen.getByTestId("review-overlay"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows each step as a simple row and opens the details on demand", async () => {
+    const detailed: Template = {
+      ...pending,
+      steps: [
+        {
+          id: "doc-1",
+          name: "Write the report",
+          type: "document",
+          description: "Builds the complaint letter.",
+          config: {
+            templateId: "CUSTOM_FORMAT",
+            outputFormat: "DOCX",
+            filenamePattern: "Document_{{name}}",
+            instructions: "Use the facts from the request.",
+            __outgoing: [{ toNodeId: "send-1" }],
+          },
+        },
+      ],
+    };
+    api.getTemplate.mockResolvedValue(detailed);
+    const user = userEvent.setup();
+
+    renderPanel();
+    await screen.findByText("Write the report");
+
+    // The simple view greets the reviewer first: plain words, no JSON.
+    expect(screen.getByText("Makes a document")).toBeInTheDocument();
+    expect(screen.getByText("Builds the complaint letter.")).toBeInTheDocument();
+    expect(screen.queryByText(/__outgoing/)).not.toBeInTheDocument();
+    expect(screen.queryByText("File name")).not.toBeInTheDocument();
+    expect(screen.queryByText("Technical details (JSON)")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Write the report/ }));
+
+    expect(screen.getByText("File name")).toBeInTheDocument();
+    // The old default pattern is explained, not shown as a dead token.
+    expect(screen.getByText("Named from the request")).toBeInTheDocument();
+    expect(screen.getByText("Built from the case data")).toBeInTheDocument();
+    // Raw JSON stays one more click away, in its own closed dropdown.
+    const technical = screen.getByText("Technical details (JSON)").closest("details");
+    expect(technical).not.toBeNull();
+    expect(technical?.open).toBe(false);
   });
 
   it("keeps an auditor read-only", async () => {

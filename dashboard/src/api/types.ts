@@ -381,6 +381,15 @@ export interface GeneratedDocument {
   createdAt: string;
 }
 
+/** Readable text of a generated document, shown in the library preview. */
+export interface GeneratedDocumentPreview {
+  documentId: string;
+  name: string | null;
+  format: DocumentFormat;
+  text: string;
+  truncated: boolean;
+}
+
 export interface DocumentsResponse {
   workspaceTemplates: DocumentTemplate[];
   personalTemplates: DocumentTemplate[];

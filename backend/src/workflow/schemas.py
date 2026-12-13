@@ -482,7 +482,7 @@ NODE_CATALOGUE: list[NodeDefinition] = [
             "templateId": "CUSTOM_FORMAT",
             "outputFormat": "DOCX",
             "outputScope": "PERSONAL",
-            "filenamePattern": "Document_{{name}}",
+            "filenamePattern": "",
             "instructions": "",
             "title": "AI Generated Report",
         },
@@ -511,9 +511,13 @@ NODE_CATALOGUE: list[NodeDefinition] = [
             _f(
                 "filenamePattern",
                 "File name",
-                default="Document_{{name}}",
+                default="",
                 placeholder="Invoice_{{customer_name}}",
-                help="Placeholders are filled from the same data as the template.",
+                help=(
+                    "Leave this blank to name each file from its request. A "
+                    "pattern overrides that; placeholders fill from the same "
+                    "data as the template."
+                ),
             ),
             _f(
                 "instructions",

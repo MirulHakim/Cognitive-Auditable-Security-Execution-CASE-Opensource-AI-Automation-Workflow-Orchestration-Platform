@@ -772,7 +772,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                         )}
                         {delivery.workflowDeliverables && delivery.workflowDeliverables.length > 0 && (
                           <p className="mt-1.5 text-[11px] font-medium text-success">
-                            Generated document: {delivery.workflowDeliverables.join(", ")}
+                            Will be attached: {delivery.workflowDeliverables.join(", ")}
                           </p>
                         )}
                       </>

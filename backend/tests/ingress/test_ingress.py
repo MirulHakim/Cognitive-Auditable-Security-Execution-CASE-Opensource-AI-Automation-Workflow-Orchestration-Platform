@@ -1134,6 +1134,8 @@ class _StartTemplates:
     async def get(self, template_id: str, **_: Any) -> dict[str, Any]:
         return {
             "templateId": template_id,
+            # A run stores the lineage of the template it started from.
+            "lineageId": template_id,
             "name": "Invoice workflow",
             "version": 1,
             "reviewStatus": "APPROVED",

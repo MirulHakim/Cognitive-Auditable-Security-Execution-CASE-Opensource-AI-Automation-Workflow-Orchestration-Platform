@@ -1,7 +1,11 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { DocumentTemplate, DocumentsResponse } from "../../api/types";
+import type {
+  DocumentTemplate,
+  DocumentsResponse,
+  GeneratedDocument,
+} from "../../api/types";
 import DocumentsView from "./DocumentsView";
 
 const api = vi.hoisted(() => ({
@@ -10,6 +14,8 @@ const api = vi.hoisted(() => ({
   deleteDocumentTemplate: vi.fn(),
   downloadDocument: vi.fn(),
   testGenerateDocument: vi.fn(),
+  previewGeneratedDocument: vi.fn(),
+  deleteGeneratedDocument: vi.fn(),
 }));
 
 vi.mock("../../api/client", () => ({
@@ -39,6 +45,21 @@ const template: DocumentTemplate = {
   createdAt: "2026-12-04T10:00:00Z",
 };
 
+const generated: GeneratedDocument = {
+  id: "g-1",
+  kind: "generated",
+  name: "Invoice_Acme.docx",
+  scope: "PERSONAL",
+  format: "DOCX",
+  mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  sizeBytes: 2048,
+  templateId: "doc-1",
+  templateName: "Invoice template",
+  workflowInstanceId: null,
+  createdBy: "u-operator",
+  createdAt: "2026-12-04T10:00:00Z",
+};
+
 const library: DocumentsResponse = {
   workspaceTemplates: [],
   personalTemplates: [template],
@@ -52,6 +73,39 @@ beforeEach(() => {
 });
 
 describe("DocumentsView", () => {
+  it("previews a generated document and deletes it after a confirm", async () => {
+    api.listDocuments.mockResolvedValue({
+      ...library,
+      personalGenerated: [generated],
+      personalTemplates: [],
+    });
+    api.previewGeneratedDocument.mockResolvedValue({
+      documentId: "g-1",
+      name: "Invoice_Acme.docx",
+      format: "DOCX",
+      text: "Customer: ACME",
+      truncated: false,
+    });
+    api.deleteGeneratedDocument.mockResolvedValue(undefined);
+    const user = userEvent.setup();
+
+    render(<DocumentsView />);
+    await screen.findByText("Invoice_Acme.docx");
+
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    expect(await screen.findByText("Customer: ACME")).toBeInTheDocument();
+    expect(api.previewGeneratedDocument).toHaveBeenCalledWith("g-1");
+
+    await user.click(screen.getByRole("button", { name: "Close preview" }));
+    expect(screen.queryByText("Customer: ACME")).not.toBeInTheDocument();
+
+    await user.click(screen.getByLabelText("Delete Invoice_Acme.docx"));
+    await user.click(screen.getByRole("button", { name: "Delete document" }));
+
+    await waitFor(() => expect(api.deleteGeneratedDocument).toHaveBeenCalledWith("g-1"));
+    await waitFor(() => expect(api.listDocuments).toHaveBeenCalledTimes(2));
+  });
+
   it("lists personal templates and opens the download route", async () => {
     const user = userEvent.setup();
     render(<DocumentsView />);

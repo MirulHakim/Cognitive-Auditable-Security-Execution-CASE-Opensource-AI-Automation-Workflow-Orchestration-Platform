@@ -4,6 +4,7 @@ import {
   FiCheckCircle,
   FiCode,
   FiDownload,
+  FiEye,
   FiFileText,
   FiFolder,
   FiPlay,
@@ -19,9 +20,11 @@ import { useSectionTour } from "../../components/tour/useTour";
 import { DOCUMENTS_TOUR, TOUR_SECTIONS } from "../../components/tour/tourSteps";
 import {
   deleteDocumentTemplate,
+  deleteGeneratedDocument,
   downloadDocument,
   errorMessage,
   listDocuments,
+  previewGeneratedDocument,
   testGenerateDocument,
   uploadDocumentTemplate,
 } from "../../api/client";
@@ -31,6 +34,7 @@ import type {
   DocumentTemplate,
   DocumentsResponse,
   GeneratedDocument,
+  GeneratedDocumentPreview,
 } from "../../api/types";
 
 type Tab = "personal" | "workspace";
@@ -88,6 +92,12 @@ const DocumentsView: React.FC = () => {
   const [templateToDelete, setTemplateToDelete] = useState<DocumentTemplate | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [downloading, setDownloading] = useState<string | null>(null);
+  const [documentToPreview, setDocumentToPreview] = useState<GeneratedDocument | null>(null);
+  const [preview, setPreview] = useState<GeneratedDocumentPreview | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [documentToDelete, setDocumentToDelete] = useState<GeneratedDocument | null>(null);
+  const [deletingDocument, setDeletingDocument] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -149,6 +159,43 @@ const DocumentsView: React.FC = () => {
       setActionError(errorMessage(error));
     } finally {
       setDownloading(null);
+    }
+  };
+
+  const openPreview = async (document: GeneratedDocument) => {
+    setDocumentToPreview(document);
+    setPreview(null);
+    setPreviewError(null);
+    setPreviewLoading(true);
+    try {
+      setPreview(await previewGeneratedDocument(document.id));
+    } catch (error) {
+      setPreviewError(errorMessage(error));
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const closePreview = () => {
+    setDocumentToPreview(null);
+    setPreview(null);
+    setPreviewError(null);
+  };
+
+  const confirmDeleteDocument = async () => {
+    if (!documentToDelete || deletingDocument) return;
+    setDeletingDocument(true);
+    setActionError(null);
+    try {
+      await deleteGeneratedDocument(documentToDelete.id);
+      setNotice(`Removed ${documentToDelete.name}.`);
+      setDocumentToDelete(null);
+      refresh();
+    } catch (error) {
+      setActionError(errorMessage(error));
+      setDocumentToDelete(null);
+    } finally {
+      setDeletingDocument(false);
     }
   };
 
@@ -492,9 +539,11 @@ const DocumentsView: React.FC = () => {
                       >
                         {document.format}
                       </span>
+                      <span className="rounded border border-subtle bg-surface-hover px-1.5 py-0.5 text-[9px] font-medium text-muted">
+                        {document.templateName || "Custom document"}
+                      </span>
                     </div>
                     <p className="mt-0.5 truncate text-[10px] text-faint">
-                      {document.templateName || "Custom document"} ·{" "}
                       {formatBytes(document.sizeBytes)} ·{" "}
                       {formatDate(document.createdAt)}
                     </p>
@@ -505,15 +554,33 @@ const DocumentsView: React.FC = () => {
                     )}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void download("generated", document)}
-                  disabled={downloading === document.id}
-                  className="inline-flex min-h-11 w-full shrink-0 items-center justify-center gap-1.5 rounded-lg border border-accent-primary/30 px-3 text-xs font-semibold text-accent-primary hover:bg-accent-primary/10 disabled:opacity-50 sm:w-auto"
-                >
-                  <FiDownload className="h-3.5 w-3.5" />
-                  {downloading === document.id ? "Preparing…" : "Download"}
-                </button>
+                <div className="flex shrink-0 flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void openPreview(document)}
+                    className="inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-lg border border-subtle px-3 text-xs font-semibold text-secondary hover:bg-surface-hover sm:flex-none"
+                  >
+                    <FiEye className="h-3.5 w-3.5" />
+                    Preview
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void download("generated", document)}
+                    disabled={downloading === document.id}
+                    className="inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-lg border border-accent-primary/30 px-3 text-xs font-semibold text-accent-primary hover:bg-accent-primary/10 disabled:opacity-50 sm:flex-none"
+                  >
+                    <FiDownload className="h-3.5 w-3.5" />
+                    {downloading === document.id ? "Preparing…" : "Download"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDocumentToDelete(document)}
+                    aria-label={`Delete ${document.name}`}
+                    className="inline-flex min-h-11 items-center justify-center rounded-lg border border-danger/20 px-3 text-danger hover:bg-danger/10"
+                  >
+                    <FiTrash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </li>
             ))}
           </ul>
@@ -565,6 +632,131 @@ const DocumentsView: React.FC = () => {
           if (!deleting) setTemplateToDelete(null);
         }}
       />
+
+      {documentToPreview && (
+        <PreviewDocumentModal
+          item={documentToPreview}
+          preview={preview}
+          loading={previewLoading}
+          error={previewError}
+          downloading={downloading === documentToPreview.id}
+          onDownload={() => void download("generated", documentToPreview)}
+          onClose={closePreview}
+        />
+      )}
+
+      <ConfirmModal
+        isOpen={documentToDelete !== null}
+        title="Delete document"
+        message={
+          documentToDelete
+            ? `${documentToDelete.name} will be deleted with its stored file. This cannot be undone.`
+            : ""
+        }
+        confirmLabel={deletingDocument ? "Deleting…" : "Delete document"}
+        cancelLabel="Keep document"
+        variant="danger"
+        onConfirm={() => void confirmDeleteDocument()}
+        onCancel={() => {
+          if (!deletingDocument) setDocumentToDelete(null);
+        }}
+      />
+    </div>
+  );
+};
+
+/* ------------------------------------------------------------------ */
+/* Preview                                                             */
+/* ------------------------------------------------------------------ */
+
+const PreviewDocumentModal: React.FC<{
+  item: GeneratedDocument;
+  preview: GeneratedDocumentPreview | null;
+  loading: boolean;
+  error: string | null;
+  downloading: boolean;
+  onDownload: () => void;
+  onClose: () => void;
+}> = ({ item, preview, loading, error, downloading, onDownload, onClose }) => {
+  useEffect(() => {
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", handleKey);
+    return () => document.removeEventListener("keydown", handleKey);
+  }, [onClose]);
+
+  return (
+    <div
+      data-testid="document-preview-overlay"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-end justify-center bg-background/80 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+    >
+      <div
+        role="dialog"
+        aria-label={`Preview ${item.name}`}
+        onClick={(event) => event.stopPropagation()}
+        className="flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-subtle bg-surface shadow-2xl sm:max-w-2xl sm:rounded-2xl"
+      >
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-subtle p-4">
+          <div className="min-w-0">
+            <h2 className="truncate text-sm font-semibold text-primary">{item.name}</h2>
+            <p className="mt-0.5 text-[11px] text-muted">
+              {item.format} · {formatBytes(item.sizeBytes)} ·{" "}
+              {item.templateName || "Custom document"}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-11 min-w-11 rounded-lg text-muted hover:bg-surface-hover hover:text-primary"
+            aria-label="Close preview"
+          >
+            <FiX className="mx-auto h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          {loading && <p className="text-xs text-muted">Reading the document…</p>}
+          {error && (
+            <p className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+              {error}
+            </p>
+          )}
+          {preview && (
+            <>
+              <pre className="whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-secondary">
+                {preview.text}
+              </pre>
+              {preview.truncated && (
+                <p className="mt-3 text-[10px] text-faint">
+                  The preview shows the first part only. Download the file to read
+                  all of it.
+                </p>
+              )}
+            </>
+          )}
+        </div>
+
+        <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-subtle p-4">
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex min-h-11 items-center justify-center rounded-lg border border-strong px-3 text-xs text-secondary hover:bg-surface-hover"
+          >
+            Close
+          </button>
+          <button
+            type="button"
+            onClick={onDownload}
+            disabled={downloading}
+            className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-accent-primary/30 px-3 text-xs font-semibold text-accent-primary hover:bg-accent-primary/10 disabled:opacity-50"
+          >
+            <FiDownload className="h-3.5 w-3.5" />
+            {downloading ? "Preparing…" : "Download"}
+          </button>
+        </div>
+      </div>
     </div>
   );
 };

@@ -268,8 +268,9 @@ export const NODE_REGISTRY: NodeDefinition[] = [
       templateId: "CUSTOM_FORMAT",
       templateName: "",
       outputFormat: "DOCX",
-      outputScope: "PERSONAL",
-      filenamePattern: "Document_{{name}}",
+            outputScope: "PERSONAL",
+      // Blank means Auto: CASE names each file from the request itself.
+      filenamePattern: "",
       instructions: "",
       title: "AI Generated Report",
     } satisfies Partial<DocumentGeneratorConfig>,

@@ -180,6 +180,12 @@ async def test_a_custom_docx_run_generates_a_report_and_records_the_ai(
         assert CASE["issue"] not in everything
         assert DOCX_PAYLOAD["content"] not in everything
 
+        # The audit row names the mode, never the file: a file name can hold a
+        # request subject, so it must not reach the trail.
+        generated = next(row[1] for row in rows if row[0] == A.DOCUMENT_GENERATED.value)
+        assert generated["naming_mode"] == "PATTERN"
+        assert result["fileName"] not in json.dumps(generated)
+
         stored, name, media_type = await stack.instance_service.document(instance_id, "doc-1")
         assert stored.resolve() == path.resolve()
         assert name == path.name
@@ -289,5 +295,61 @@ async def test_a_stopped_model_generates_the_document_without_a_false_ai_status(
         actions = [row[0] for row in await _audit_rows(db, instance_id)]
         assert actions.count(A.DOCUMENT_GENERATED.value) == 1
         assert A.AI_CONTENT_GENERATED.value not in actions
+    finally:
+        _cleanup(path)
+
+
+def _auto_steps(fmt: str) -> list[WorkflowStep]:
+    """A Document node with no pattern, so the file name comes from the request."""
+    return [
+        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(
+            id="doc-1",
+            name="Write the report",
+            type="document",
+            config={
+                "templateId": "CUSTOM_FORMAT",
+                "outputFormat": fmt,
+                "outputScope": "PERSONAL",
+                "instructions": "Summarise the complaint in plain language.",
+            },
+        ),
+    ]
+
+
+@pytest.mark.anyio
+async def test_auto_naming_uses_the_request_and_keeps_the_name_out_of_audit(
+    document_stack, db, user
+) -> None:
+    payload = {**DOCX_PAYLOAD, "_suggested_filename": "Complaint Summary Bukit Jalil"}
+    stack = document_stack(_JsonLlm(payload))
+    created = await stack.template_service.create("Phase 7 auto name", _auto_steps("DOCX"), user)
+    template = await stack.template_service.approve(
+        created["templateId"], user, "Approved for the test."
+    )
+    started = await stack.instance_service.start(
+        template_id=template["templateId"], case_input=dict(CASE), user=user
+    )
+    instance_id = started["instance"]["instanceId"]
+    paused = await stack.instance_service.respond(
+        instance_id, approved=True, comments="Run it.", user=user
+    )
+    path: Path | None = None
+    try:
+        run = next(item for item in paused["stepRuns"] if item["stepId"] == "doc-1")
+        result = run["result"]
+        assert run["status"] == "COMPLETED"
+        assert result["fileName"] == "Complaint_Summary_Bukit_Jalil.docx"
+        assert result["namingMode"] == "AUTO"
+        path = Path(result["file"])
+        assert path.is_file()
+
+        rows = await _audit_rows(db, instance_id)
+        generated = next(row[1] for row in rows if row[0] == A.DOCUMENT_GENERATED.value)
+        assert generated["naming_mode"] == "AUTO"
+        everything = json.dumps([row[1] for row in rows], default=str)
+        assert "Complaint_Summary" not in everything
+        assert "Bukit Jalil" not in everything
+        assert CASE["complainant"] not in everything
     finally:
         _cleanup(path)

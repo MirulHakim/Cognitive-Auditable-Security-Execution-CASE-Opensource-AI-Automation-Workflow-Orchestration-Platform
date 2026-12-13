@@ -215,6 +215,46 @@ async def test_generate(
     return _payload({"document": document}, status=201)
 
 
+@router.get("/generated/{document_id}/preview")
+async def preview_generated_document(
+    document_id: str,
+    user: CurrentUser = Depends(require_permission(READ_DOCUMENTS)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    try:
+        preview = await context.document_service.preview_generated(document_id, user)
+    except DocumentError as exc:
+        raise WorkflowError(exc.status_code, exc.code, exc.message) from None
+    return _payload({"preview": preview})
+
+
+@router.delete("/generated/{document_id}")
+async def delete_generated_document(
+    document_id: str,
+    user: CurrentUser = Depends(require_permission(EDIT_DOCUMENTS)),
+    audit: AuditLogger = Depends(get_audit),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    try:
+        document = await context.document_service.delete_generated(document_id, user)
+    except DocumentError as exc:
+        raise WorkflowError(exc.status_code, exc.code, exc.message) from None
+    await _audit(
+        audit,
+        user,
+        "DOCUMENT_DELETED",
+        target=f"generated_document:{document_id}",
+        details={
+            "document_id": document_id,
+            "template_id": document.get("templateId"),
+            "scope": document.get("scope"),
+            "format": document.get("format"),
+            "size_bytes": document.get("sizeBytes", 0),
+        },
+    )
+    return _payload({"deleted": True, "documentId": document_id})
+
+
 @router.get("/{kind}/{document_id}/download")
 async def download_document(
     kind: str,

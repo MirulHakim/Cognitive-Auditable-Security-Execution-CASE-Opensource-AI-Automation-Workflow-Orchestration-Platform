@@ -1721,6 +1721,9 @@ class InstanceService:
                         "size_bytes": payload.get("size_bytes")
                         or payload.get("bytes"),
                         "placeholder_count": payload.get("placeholderCount"),
+                        # AUTO or PATTERN only: the file name itself may hold
+                        # request subjects, so it never reaches the audit log.
+                        "naming_mode": payload.get("namingMode"),
                         "workflow_instance_id": instance_id,
                     },
                     session=tx,
