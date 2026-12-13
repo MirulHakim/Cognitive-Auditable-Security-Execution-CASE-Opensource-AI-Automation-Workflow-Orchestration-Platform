@@ -436,6 +436,11 @@ export interface AiDecision {
   /** "LLM" when the model chose; "TOKENS" for the keyword fallback. */
   method: string | null;
   /**
+   * Why matching refused: NO_CONFIDENT_MATCH, BELOW_THRESHOLD,
+   * NO_TOKEN_GROUNDING or AMBIGUOUS_MATCH. Null for an accepted match.
+   */
+  reasonCode?: string | null;
+  /**
    * True when no approved template fitted and the AI drafted this one. Then
    * `confidence` is how sure the AI was that nothing fits (not shown as a match
    * score), `explanation` says why the draft fits, and `noMatchExplanation`
