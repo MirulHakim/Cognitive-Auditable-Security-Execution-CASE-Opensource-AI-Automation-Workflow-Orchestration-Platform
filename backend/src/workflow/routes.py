@@ -35,6 +35,7 @@ READ_TEMPLATES = "template:read"
 WRITE_TEMPLATES = "template:create"
 GENERATE_TEMPLATES = "template:generate"
 EDIT_TEMPLATES = "template:edit"
+DELETE_TEMPLATES = "template:delete"
 APPROVE_TEMPLATES = "template:approve"
 READ_RUNS = "workflow:read"
 START_RUNS = "workflow:start"
@@ -185,10 +186,20 @@ async def list_templates(
     origin: str | None = None,
     status: str | None = None,
     is_active: str | None = None,
+    archived: str | None = None,
     _user: CurrentUser = Depends(require_permission(READ_TEMPLATES)),
     context: WorkflowContext = Depends(get_workflow_context),
 ):
-    filters = {key: value for key, value in {"origin": origin, "status": status, "is_active": is_active}.items() if value}
+    filters = {
+        key: value
+        for key, value in {
+            "origin": origin,
+            "status": status,
+            "is_active": is_active,
+            "archived": archived,
+        }.items()
+        if value
+    }
     return _payload({"templates": await context.template_service.list(filters)})
 
 
@@ -296,6 +307,17 @@ async def activate_template(
     return _payload({"template": template})
 
 
+@router.post("/templates/{template_id}/archive")
+async def archive_template(
+    template_id: str,
+    user: CurrentUser = Depends(require_permission("template:deactivate")),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    """Archive one workflow. Its versions, runs and audit trail stay."""
+    template = await context.template_service.archive(template_id, user)
+    return _payload({"template": template})
+
+
 @router.delete("/templates/{template_id}")
 async def deactivate_template(
     template_id: str,
@@ -304,6 +326,17 @@ async def deactivate_template(
 ):
     template = await context.template_service.deactivate(template_id, user)
     return _payload({"template": template})
+
+
+@router.delete("/templates/{template_id}/permanent")
+async def permanently_delete_template(
+    template_id: str,
+    user: CurrentUser = Depends(require_permission(DELETE_TEMPLATES)),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    """Physically remove one workflow lineage. Runs and Audit stay."""
+    result = await context.template_service.permanent_delete(template_id, user)
+    return _payload(result)
 
 
 # ---------------------------------------------------------------------------

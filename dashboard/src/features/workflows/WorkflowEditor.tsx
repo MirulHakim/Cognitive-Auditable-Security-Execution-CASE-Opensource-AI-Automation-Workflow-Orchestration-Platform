@@ -19,6 +19,7 @@ import {
   FiAlertCircle,
   FiCheckCircle,
   FiHelpCircle,
+  FiSidebar,
 } from "react-icons/fi";
 import { NODE_REGISTRY, type NodeDefinition } from "./constants/NodeRegistry";
 import TriggerNode, {
@@ -29,8 +30,13 @@ import LogicNode from "./components/editor/nodes/LogicNode";
 import ConnectorNode from "./components/editor/nodes/ConnectorNode";
 import DocumentNode from "./components/editor/nodes/DocumentNode";
 import ManualStepNode from "./components/editor/nodes/ManualStepNode";
+import StartNode, {
+  START_NODE_ID,
+  START_NODE_TYPE,
+} from "./components/editor/nodes/StartNode";
 import NodeCatalogModal from "./components/editor/NodeCatalog";
 import NodeSettingsModal from "./components/editor/NodeSettingsModal";
+import WorkflowDetailsPanel from "./components/editor/WorkflowDetailsPanel";
 import { useSectionTour } from "../../components/tour/useTour";
 import { TOUR_SECTIONS, WORKFLOW_BUILDER_TOUR } from "../../components/tour/tourSteps";
 import {
@@ -39,6 +45,7 @@ import {
   createTemplateVersion,
   errorMessage,
   getTemplate,
+  startInstance,
   updateInstanceSteps,
   updateTemplate,
 } from "../../api/client";
@@ -70,8 +77,10 @@ interface WorkflowEditorProps {
   onBack: () => void;
   /** Called once a brand-new workflow is saved, so the URL can carry its id. */
   onTemplateIdChange?: (templateId: string) => void;
-  /** Kept for App compatibility; the graph editor opens runs from the list. */
+  /** Opens the run the Start action creates (or the active run it names). */
   onOpenRun?: (instanceId: string) => void;
+  /** `workflow:start`. Visibility only; the server checks the permission. */
+  canStart?: boolean;
   /**
    * Edit one run's steps at Gate 1 instead of a template (working-copy mode).
    * Save sends the steps to that run only; the template is never written.
@@ -179,6 +188,66 @@ const MANUAL_UI_TYPES = new Set([
   "notification",
   "db_query",
 ]);
+
+/** True for the synthetic canvas entry point, never a stored step. */
+export function isStartNode(node: CanvasNodeData): boolean {
+  return node.id === START_NODE_ID || node.type === START_NODE_TYPE;
+}
+
+/** Real workflow steps only: Start is a canvas element, not a step. */
+export function realNodes(nodes: CanvasNodeData[]): CanvasNodeData[] {
+  return nodes.filter((node) => !isStartNode(node));
+}
+
+/**
+ * The backend opens a plan with a starter, a review, or a selection condition
+ * (rules.py `review-first`). Start must connect to one of those kinds, and the
+ * editor must never reorder the canvas to make a different node fit.
+ */
+export function canOpenPlan(node: CanvasNodeData): boolean {
+  if (node.type.startsWith("trigger-")) return true;
+  if (node.type === "review") return true;
+  return (
+    node.type === "logic-condition" &&
+    String((node.config ?? {}).mode ?? "").trim() === "selection"
+  );
+}
+
+/** A fresh Start card for a new or empty canvas. */
+export function newStartNode(): CanvasNodeData {
+  return {
+    id: START_NODE_ID,
+    type: START_NODE_TYPE,
+    position: { x: 80, y: 80 },
+    config: {},
+  };
+}
+
+/**
+ * The local Start → first step check (design §7.1). A null result means the
+ * connection is valid, or the canvas has no real step yet (the save count rule
+ * reports that case).
+ */
+export function startConnectionIssue(
+  nodes: CanvasNodeData[],
+  edges: CanvasEdge[],
+): string | null {
+  const start = nodes.find(isStartNode);
+  const real = realNodes(nodes);
+  if (!start) {
+    return real.length > 0
+      ? "The Start card is missing. Reload the workflow before saving."
+      : null;
+  }
+  if (real.length === 0) return null;
+  const targetId = edges.find((edge) => edge.fromNodeId === start.id)?.toNodeId;
+  const target = real.find((node) => node.id === targetId);
+  if (!target) return "Connect the Start card to the first step.";
+  if (!canOpenPlan(target)) {
+    return "Start must connect to a review step, a starter, or a selection condition.";
+  }
+  return null;
+}
 
 const STATUS_STYLE: Record<Template["reviewStatus"], string> = {
   APPROVED: "bg-success/10 text-success border-success/20",
@@ -359,11 +428,11 @@ function orderedNodes(
   return ordered;
 }
 
-function graphFromTemplate(template: Pick<Template, "steps">): {
+export function graphFromTemplate(template: Pick<Template, "steps">): {
   nodes: CanvasNodeData[];
   edges: CanvasEdge[];
 } {
-  const nodes: CanvasNodeData[] = template.steps.map((step, index) => {
+  const stepNodes: CanvasNodeData[] = template.steps.map((step, index) => {
     const uiType = UI_TYPE_BY_API[step.type] ?? step.type;
     const definition = NODE_REGISTRY.find((item) => item.type === uiType);
     const stored = (step.config ?? {}) as Record<string, unknown>;
@@ -387,6 +456,19 @@ function graphFromTemplate(template: Pick<Template, "steps">): {
       config,
     };
   });
+
+  // Design §5: Start is canvas-only. It sits before the first stored step, and
+  // its edge is rebuilt on every load as Start → template.steps[0].
+  const firstStep = stepNodes[0];
+  const nodes: CanvasNodeData[] = [
+    {
+      ...newStartNode(),
+      position: firstStep
+        ? { x: firstStep.position.x - 320, y: firstStep.position.y }
+        : { x: 80, y: 80 },
+    },
+    ...stepNodes,
+  ];
 
   const nodeIds = new Set(nodes.map((node) => node.id));
   const typeById = new Map(nodes.map((node) => [node.id, node.type]));
@@ -426,27 +508,46 @@ function graphFromTemplate(template: Pick<Template, "steps">): {
     }
   });
 
-  // A template with no wire metadata at all (an AI draft, or one saved before
-  // wires were stored) still has a real execution order: the stored list. Draw
-  // that order, and only when reading the drawn wires back gives exactly the
-  // same order, so drawing them can never change what runs. Anything else
-  // (branches, a layout the wires cannot express) loads unwired, as before.
+  // Upstream: a template with no wire metadata at all (an AI draft, or one
+  // saved before wires were stored) still has a real execution order: the
+  // stored list. Draw that order only when reading the drawn wires back gives
+  // exactly the same order, so drawing them can never change what runs.
+  // Anything else (branches, a layout the wires cannot express) loads unwired.
   const hasWireMetadata = template.steps.some((step) =>
     Array.isArray(((step.config ?? {}) as Record<string, unknown>).__outgoing),
   );
-  if (edges.length === 0 && !hasWireMetadata && nodes.length > 1) {
-    const chain = sequenceWires(nodes);
-    const drawnOrder = branchOrderedNodes(nodes, chain).map((node) => node.id);
-    const storedOrder = nodes.map((node) => node.id);
+  let resolvedEdges: CanvasEdge[] = edges;
+  if (edges.length === 0 && !hasWireMetadata && stepNodes.length > 1) {
+    const chain = sequenceWires(stepNodes);
+    const drawnOrder = branchOrderedNodes(stepNodes, chain).map((node) => node.id);
+    const storedOrder = stepNodes.map((node) => node.id);
     if (
       chain.length > 0 &&
-      !nodes.some((node) => node.type === "logic-condition") &&
+      !stepNodes.some((node) => node.type === "logic-condition") &&
       drawnOrder.join("\u0000") === storedOrder.join("\u0000")
     ) {
-      return { nodes, edges: chain };
+      resolvedEdges = chain;
     }
   }
-  return { nodes, edges };
+
+  // Local: always rebuild the entry edge. It is never read from or written to
+  // the stored step data, and it never replaces a stored wire.
+  if (firstStep) {
+    resolvedEdges = [
+      {
+        id: `edge-start-${firstStep.id}`,
+        fromNodeId: START_NODE_ID,
+        fromPort: "output",
+        toNodeId: firstStep.id,
+        toPort: "input",
+        color: "var(--success)",
+        timestamp: 0,
+      },
+      ...resolvedEdges,
+    ];
+  }
+
+  return { nodes, edges: resolvedEdges };
 }
 
 /**
@@ -568,15 +669,35 @@ function branchOrderedNodes(
   return result;
 }
 
-function stepsFromGraph(
+export function stepsFromGraph(
   nodes: CanvasNodeData[],
   edges: CanvasEdge[],
 ): WorkflowStep[] {
-  return branchOrderedNodes(nodes, edges).map((node) => {
+  const start = nodes.find(isStartNode);
+  // Start and its entry edge stay on the canvas; neither is ever serialized.
+  const real = nodes.filter((node) => !isStartNode(node));
+  const realEdges = edges.filter(
+    (edge) =>
+      edge.fromNodeId !== start?.id && edge.toNodeId !== start?.id,
+  );
+  const ordered = branchOrderedNodes(real, realEdges);
+
+  // Design §6 rule 5: the node Start connects to is the first executed step.
+  // Move it to index 0, so the saved order matches the canvas intent, even
+  // when another independent root has a smaller x value.
+  const firstId = start
+    ? edges.find((edge) => edge.fromNodeId === start.id)?.toNodeId
+    : undefined;
+  if (firstId) {
+    const at = ordered.findIndex((node) => node.id === firstId);
+    if (at > 0) ordered.unshift(...ordered.splice(at, 1));
+  }
+
+  return ordered.map((node) => {
     const type = API_TYPE_BY_UI[node.type] ?? (node.type as StepType);
     const definition = NODE_REGISTRY.find((item) => item.type === node.type);
     const config: Record<string, unknown> = { ...(node.config ?? {}) };
-    config.__outgoing = edges
+    config.__outgoing = realEdges
       .filter((edge) => edge.fromNodeId === node.id)
       .map((edge) => ({
         fromNodeId: edge.fromNodeId,
@@ -614,6 +735,8 @@ function stepsFromGraph(
       const fileTypes = config.acceptedFileTypes.filter(
         (value): value is FileType =>
           value === "pdf" ||
+          value === "docx" ||
+          value === "xlsx" ||
           value === "jpg" ||
           value === "jpeg" ||
           value === "png",
@@ -628,6 +751,8 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   workflowId,
   onBack,
   onTemplateIdChange,
+  onOpenRun,
+  canStart = false,
   workingCopy,
   onWorkingCopySaved,
 }) => {
@@ -643,13 +768,23 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
 
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
   // Working-copy mode starts from the run's own steps; template mode loads
-  // them from the template API below.
+  // them from the template API below, and starts with the Start node alone.
   const [initialGraph] = useState(() =>
-    workingCopy ? graphFromTemplate(workingCopy) : { nodes: [], edges: [] },
+    workingCopy
+      ? graphFromTemplate(workingCopy)
+      : { nodes: [newStartNode()], edges: [] as CanvasEdge[] },
   );
   const [nodes, setNodes] = useState<CanvasNodeData[]>(initialGraph.nodes);
   const [edges, setEdges] = useState<CanvasEdge[]>(initialGraph.edges);
   const [settingsNodeId, setSettingsNodeId] = useState<string | null>(null);
+  // The docked right sidebar: nothing selected shows workflow details, a
+  // selected node shows its config. Selection is view state only, so it never
+  // marks the workflow dirty.
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [isPanelOpen, setIsPanelOpen] = useState(false);
+  // Node drags and canvas pans must not be read as a click on empty space.
+  const suppressCanvasClick = useRef(false);
+  const pointerDownAt = useRef<{ x: number; y: number } | null>(null);
   const [capabilities, setCapabilities] =
     useState<NodeCapabilities>(NO_NODE_CAPABILITIES);
 
@@ -673,6 +808,12 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   const [issues, setIssues] = useState<string[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
+  // Start Node: one manual run at a time. `starting` keeps a double click to
+  // one request; the server guard stays the authority on duplicates.
+  const [starting, setStarting] = useState(false);
+  const startRequestInFlight = useRef(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [activeRunId, setActiveRunId] = useState<string | null>(null);
 
   // Editable workflow title (top-left of the subheader). Click the title to
   // rename inline — Enter/blur commits, Escape reverts.
@@ -726,6 +867,10 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     setNotice(null);
   };
 
+  // Archive is a state, not a delete: the editor shows it read-only. Declared
+  // before the save callbacks so their dependency lists can name it.
+  const isArchived = Boolean(template?.archivedAt);
+
   /**
    * Working-copy mode: send the edited steps to this run only. The run's
    * template is never written; the server records the edit as a new revision
@@ -755,13 +900,22 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   }, [workingCopy, nodes, edges, onWorkingCopySaved]);
 
   const save = useCallback(async (): Promise<Template | null> => {
+    if (isArchived) {
+      setNotice("This workflow is archived. It cannot be saved or edited.");
+      return null;
+    }
     const name = workflowName.trim();
     if (!name) {
       setIssues(["Give the workflow a name before saving."]);
       return null;
     }
-    if (nodes.length === 0) {
-      setIssues(["Add at least one node before saving."]);
+    if (realNodes(nodes).length === 0) {
+      setIssues(["Add at least one real step before saving."]);
+      return null;
+    }
+    const entryIssue = startConnectionIssue(nodes, edges);
+    if (entryIssue) {
+      setIssues([entryIssue]);
       return null;
     }
     setBusy(true);
@@ -794,7 +948,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     } finally {
       setBusy(false);
     }
-  }, [workflowName, nodes, edges, templateId, onTemplateIdChange]);
+  }, [workflowName, nodes, edges, templateId, isArchived, onTemplateIdChange]);
 
   /**
    * D6: an approved template is frozen. The only way to change its content is
@@ -804,13 +958,22 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
    */
   const createVersionFromCanvas = useCallback(async (): Promise<Template | null> => {
     if (!templateId) return null;
+    if (isArchived) {
+      setNotice("This workflow is archived. It cannot be versioned.");
+      return null;
+    }
     const name = workflowName.trim();
     if (!name) {
       setIssues(["Give the workflow a name before saving."]);
       return null;
     }
-    if (nodes.length === 0) {
-      setIssues(["Add at least one node before saving."]);
+    if (realNodes(nodes).length === 0) {
+      setIssues(["Add at least one real step before saving."]);
+      return null;
+    }
+    const entryIssue = startConnectionIssue(nodes, edges);
+    if (entryIssue) {
+      setIssues([entryIssue]);
       return null;
     }
     setBusy(true);
@@ -838,17 +1001,70 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     } finally {
       setBusy(false);
     }
-  }, [templateId, workflowName, nodes, edges, onTemplateIdChange]);
+  }, [templateId, workflowName, nodes, edges, isArchived, onTemplateIdChange]);
 
   const status = template?.reviewStatus;
   const isApproved = status === "APPROVED";
   const saveLabel = busy
     ? "Working…"
-    : editingRun
-      ? "Save changes to this run"
-      : isApproved
-        ? "Create new version"
-        : "Save";
+    : isArchived
+      ? "Archived"
+      : editingRun
+        ? "Save changes to this run"
+        : isApproved
+          ? "Create new version"
+          : "Save";
+
+  /**
+   * Start Node: visible only for an approved, active, saved template and a user
+   * with `workflow:start`. The button is a convenience; the backend guard and
+   * `require_permission` are the real controls.
+   */
+  const startBlockedReason = isArchived
+    ? "This workflow is archived. It cannot be started."
+    : !template
+    ? "Load an approved workflow first."
+    : template.reviewStatus !== "APPROVED"
+      ? "Only an approved workflow can start."
+      : !template.isActive
+        ? "This workflow is inactive. Activate it before starting."
+        : dirty
+          ? "Save or discard your changes before starting."
+          : null;
+  const showStartAction =
+    canStart && template !== null && template.reviewStatus === "APPROVED" && template.isActive;
+
+  const startWorkflow = useCallback(async () => {
+    // The ref stops a second request from the same click burst, before React
+    // has re-rendered the disabled button.
+    if (
+      !template ||
+      starting ||
+      startRequestInFlight.current ||
+      startBlockedReason !== null
+    )
+      return;
+    startRequestInFlight.current = true;
+    setStarting(true);
+    setStartError(null);
+    setActiveRunId(null);
+    setNotice(null);
+    try {
+      const detail = await startInstance({ templateId: template.templateId });
+      setNotice(`Started ${detail.instance.templateName}.`);
+      onOpenRun?.(detail.instance.instanceId);
+    } catch (caught) {
+      // A 409 names this operator's active run, so the user can open it.
+      const details = (caught as { details?: { activeInstanceId?: unknown } })?.details;
+      const activeId =
+        typeof details?.activeInstanceId === "string" ? details.activeInstanceId : null;
+      setStartError(errorMessage(caught));
+      setActiveRunId(activeId);
+    } finally {
+      startRequestInFlight.current = false;
+      setStarting(false);
+    }
+  }, [template, starting, startBlockedReason, onOpenRun]);
 
   // Monotonic creation stamps for wires: Date.now() can collide within a
   // single millisecond, so force strictly increasing values to keep
@@ -917,19 +1133,29 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   };
 
   const handleNodeDragStart = (nodeId: string) => setDraggingNodeId(nodeId);
-  const handleNodeDragMove = (clientX: number, clientY: number) =>
+  const handleNodeDragMove = (clientX: number, clientY: number) => {
+    // Only a real move suppresses the click; a plain click still selects.
+    suppressCanvasClick.current = true;
     setIsOverTrash(checkHoveringTrash(clientX, clientY));
+  };
 
   const handleNodeDragEnd = (
     nodeId: string,
     clientX: number,
     clientY: number,
   ) => {
+    if (nodeId === START_NODE_ID) {
+      // Start is mandatory: a drop on the trash changes nothing.
+      setDraggingNodeId(null);
+      setIsOverTrash(false);
+      return;
+    }
     if (checkHoveringTrash(clientX, clientY)) {
       setNodes((prev) => prev.filter((n) => n.id !== nodeId));
       setEdges((prev) =>
         prev.filter((e) => e.fromNodeId !== nodeId && e.toNodeId !== nodeId),
       );
+      setSelectedNodeId((prev) => (prev === nodeId ? null : prev));
       markDirty();
     }
     setDraggingNodeId(null);
@@ -986,6 +1212,10 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     const latest = attached.reduce((newest, edge) =>
       edge.timestamp >= newest.timestamp ? edge : newest,
     );
+
+    // The entry wire is structural. Rewire it from the Start card instead of
+    // detaching it here, so a loaded workflow cannot quietly lose its entry.
+    if (latest.fromNodeId === START_NODE_ID) return;
 
     // Unplug only that wire from the established set...
     setEdges((prev) => prev.filter((edge) => edge.id !== latest.id));
@@ -1050,10 +1280,42 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     targetPort: string,
   ) => {
     if (!activeWire || activeWire.sourceNodeId === targetNodeId) return;
+    // Nothing may be placed before Start: it has no input port, and a wire into
+    // it is refused here even if a stale DOM node is dragged onto it.
+    if (targetNodeId === START_NODE_ID) return;
 
     const fromNodeId = activeWire.sourceNodeId;
     const fromPort = activeWire.portType;
     const color = activeWire.color;
+
+    if (fromNodeId === START_NODE_ID) {
+      const target = nodes.find((node) => node.id === targetNodeId);
+      if (!target || !canOpenPlan(target)) {
+        setIssues([
+          "Start must connect to a review step, a starter, or a selection condition.",
+        ]);
+        setActiveWire(null);
+        return;
+      }
+      // Exactly one entry edge: a new connection replaces the old one.
+      const timestamp = nextEdgeTimestamp();
+      setEdges((prev) => [
+        ...prev.filter((edge) => edge.fromNodeId !== START_NODE_ID),
+        {
+          id: `edge-${timestamp}`,
+          fromNodeId,
+          toNodeId: targetNodeId,
+          fromPort,
+          toPort: targetPort,
+          color: "var(--success)",
+          timestamp,
+        },
+      ]);
+      setIssues([]);
+      markDirty();
+      setActiveWire(null);
+      return;
+    }
 
     // Tool ports are bi-directional, so the drag direction says nothing about
     // execution order. Normalise every tool wire to its semantic direction
@@ -1312,12 +1574,56 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
       e.target === canvasRef.current ||
       (e.target as HTMLElement).id === "grid-surface"
     ) {
+      pointerDownAt.current = { x: e.clientX, y: e.clientY };
       setIsPanning(true);
       setStartPan({ x: e.clientX - position.x, y: e.clientY - position.y });
     }
   };
 
+  /**
+   * Show one node in the sidebar. On a phone the panel is a slide-over, so a
+   * selection must open it; on desktop it is already docked.
+   */
+  const showNodeInPanel = (id: string) => {
+    setSelectedNodeId(id);
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(max-width: 1023px)").matches
+    ) {
+      setIsPanelOpen(true);
+    }
+  };
+
+  /**
+   * Single click selects a card; a click on empty space clears the selection.
+   * A drag (node or canvas pan) is never treated as a click, and clicks on the
+   * Start card or on the canvas utility controls change nothing.
+   */
+  const handleCanvasClick = (e: React.MouseEvent) => {
+    const down = pointerDownAt.current;
+    pointerDownAt.current = null;
+    if (suppressCanvasClick.current) {
+      suppressCanvasClick.current = false;
+      return;
+    }
+    if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
+    const target = e.target as HTMLElement;
+    // Start is structural: it has no settings panel and must not clear the
+    // node the user was editing.
+    if (target.closest?.('[data-testid="start-node"]')) return;
+    const card = target.closest?.("[data-node-id]");
+    const id = card?.getAttribute("data-node-id") ?? null;
+    if (!id) {
+      setSelectedNodeId(null);
+      return;
+    }
+    if (id === START_NODE_ID) return;
+    showNodeInPanel(id);
+  };
+
   const createNode = (type: string, pos: { x: number; y: number }) => {
+    // Start is never created from the catalogue or a drop: one already exists.
+    if (type === START_NODE_TYPE) return;
     const registryEntry = NODE_REGISTRY.find((item) => item.type === type);
     let nextId = "";
     do {
@@ -1375,12 +1681,28 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     markDirty();
   };
 
-  const handleOpenSettings = (nodeId: string) => setSettingsNodeId(nodeId);
+  const handleOpenSettings = (nodeId: string) => {
+    // Start is a structural element, not a configurable step.
+    if (nodeId === START_NODE_ID) return;
+    // Keep the panel and the double-click dialog on the same node.
+    showNodeInPanel(nodeId);
+    setSettingsNodeId(nodeId);
+  };
   const handleCloseSettings = () => setSettingsNodeId(null);
 
   const settingsNode = settingsNodeId
     ? nodes.find((n) => n.id === settingsNodeId) ?? null
     : null;
+  const selectedNode = selectedNodeId
+    ? nodes.find((n) => n.id === selectedNodeId) ?? null
+    : null;
+
+  // A deleted node can no longer be shown in the panel.
+  useEffect(() => {
+    if (selectedNodeId && !nodes.some((n) => n.id === selectedNodeId)) {
+      setSelectedNodeId(null);
+    }
+  }, [nodes, selectedNodeId]);
 
   const handleUpdateNodeConfig = (
     id: string,
@@ -1459,6 +1781,12 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
         y: n.position.y + 72 + branchIndex * 40,
       };
     }
+    if (isStartNode(n)) {
+      return {
+        x: n.position.x + measuredWidth,
+        y: n.position.y + measuredHeight / 2,
+      };
+    }
     if (MANUAL_UI_TYPES.has(n.type)) {
       return {
         x: portId === "output" ? n.position.x + measuredWidth : n.position.x,
@@ -1466,7 +1794,14 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
       };
     }
     if (n.type === "document-generator") {
-      // Tool node: single bi-directional port at top-center.
+      // The top-center port is the AI tool pairing port. The right-edge port
+      // is the optional sequential output to the next step.
+      if (portId === "output") {
+        return {
+          x: n.position.x + measuredWidth,
+          y: n.position.y + measuredHeight / 2,
+        };
+      }
       return { x: n.position.x + measuredWidth / 2, y: n.position.y };
     }
     if (n.type.startsWith("connector-")) {
@@ -1570,6 +1905,10 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    if (isArchived) {
+                      setNotice("This workflow is archived. It cannot be renamed.");
+                      return;
+                    }
                     if (isApproved) {
                       setNotice(
                         "Approved workflows are frozen. Use Create new version to change this content or its name.",
@@ -1580,9 +1919,11 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
                     setIsRenaming(true);
                   }}
                   title={
-                    isApproved
-                      ? "Approved — create a new version to rename it"
-                      : "Click to rename this workflow"
+                    isArchived
+                      ? "Archived — the workflow cannot be changed"
+                      : isApproved
+                        ? "Approved — create a new version to rename it"
+                        : "Click to rename this workflow"
                   }
                   className="group flex items-center gap-1.5 min-w-0 rounded border border-transparent px-1.5 py-0.5 -ml-1.5 hover:border-subtle hover:bg-surface-hover/60 transition-colors"
                 >
@@ -1599,12 +1940,14 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
               ) : (
                 <span
                   className={`hidden sm:block px-1.5 py-0.5 rounded text-[10px] font-mono border ${
-                    status
-                      ? STATUS_STYLE[status]
-                      : "bg-accent-primary/10 text-accent-primary border-accent-primary/20"
+                    isArchived
+                      ? "bg-surface-hover text-muted border-strong"
+                      : status
+                        ? STATUS_STYLE[status]
+                        : "bg-accent-primary/10 text-accent-primary border-accent-primary/20"
                   }`}
                 >
-                  {status ?? "DRAFT"}
+                  {isArchived ? "ARCHIVED" : status ?? "DRAFT"}
                 </span>
               )}
               {template && (
@@ -1620,7 +1963,9 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
                   : "Editing this run only; the template is not changed."
                 : loading
                 ? "Loading from the template API…"
-                : isApproved
+                : isArchived
+                  ? "Archived — read-only; its runs and history are kept"
+                  : isApproved
                   ? "Approved and frozen — create a new version to change it"
                   : dirty
                     ? "Unsaved changes"
@@ -1634,6 +1979,29 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setIsPanelOpen((open) => !open)}
+            aria-label="Toggle workflow panel"
+            aria-expanded={isPanelOpen}
+            className="lg:hidden inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-strong bg-surface-hover/60 text-secondary hover:bg-surface-hover"
+            title="Workflow panel"
+          >
+            <FiSidebar className="w-4 h-4" />
+          </button>
+          {showStartAction && (
+            <button
+              type="button"
+              onClick={() => void startWorkflow()}
+              disabled={startBlockedReason !== null || busy || loading || starting}
+              aria-label="Start workflow"
+              title={startBlockedReason ?? "Start one manual run of this workflow"}
+              className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg border border-strong bg-surface-hover/60 hover:bg-surface-hover disabled:opacity-60 disabled:cursor-not-allowed text-xs font-medium text-secondary transition-colors"
+            >
+              <FiZap className="w-3.5 h-3.5 text-accent-primary" />
+              <span className="hidden sm:inline">{starting ? "Starting…" : "Start"}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={replayGuide}
@@ -1662,7 +2030,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
                   ? createVersionFromCanvas()
                   : save())
             }
-            disabled={busy || loading}
+            disabled={busy || loading || isArchived}
             aria-label={saveLabel}
             className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover disabled:opacity-60 disabled:cursor-not-allowed text-accent-contrast font-semibold text-xs transition-colors shadow-sm shadow-accent-primary/40"
           >
@@ -1675,6 +2043,24 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           </button>
         </div>
       </div>
+
+      {startError && (
+        <div className="px-4 py-2 border-b border-subtle bg-danger/10 z-20 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 text-danger">
+            <FiAlertCircle className="w-4 h-4 shrink-0" />
+            <p className="text-[11px]">{startError}</p>
+            {activeRunId && onOpenRun && (
+              <button
+                type="button"
+                onClick={() => onOpenRun(activeRunId)}
+                className="text-[11px] font-semibold underline underline-offset-2"
+              >
+                Open the active run
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {(issues.length > 0 || notice) && (
         <div className="px-4 py-2 border-b border-subtle bg-surface z-20 shrink-0">
@@ -1701,11 +2087,13 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
       {/* // UI-REGION: Canvas — custom node drawing surface (pan/zoom
           transform layer, SVG wire layer, placed nodes, trash zone, zoom
           controls). */}
+      <div className="flex min-h-0 flex-1 relative">
       {/* Canvas */}
       <div
         ref={canvasRef}
         id="grid-surface"
         onMouseDown={handleMouseDown}
+        onClick={handleCanvasClick}
         onMouseMove={handleMouseMoveWithWire}
         onMouseUp={handleMouseUpWithWire}
         onMouseLeave={handleMouseUpWithWire}
@@ -1786,9 +2174,12 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
             )}
           </svg>
 
-          {/* Empty State */}
-          {nodes.length === 0 && (
-            <div className="absolute top-0 left-0 -translate-x-1/2 -translate-y-1/2 pointer-events-auto">
+          {/* Empty State — Start is always present, so "empty" means no real step. */}
+          {realNodes(nodes).length === 0 && (
+            <div
+              className="absolute top-0 left-0 -translate-x-1/2 -translate-y-1/2 pointer-events-auto"
+              style={{ left: 520, top: 180 }}
+            >
               <div className="border border-dashed border-subtle rounded-2xl p-6 sm:p-8 bg-surface/80 backdrop-blur-sm text-center w-[min(20rem,calc(100vw-2rem))] shadow-2xl">
                 <div className="h-10 w-10 rounded-xl bg-accent-primary/10 border border-accent-primary/20 text-accent-primary flex items-center justify-center mx-auto mb-3">
                   <FiZap className="w-5 h-5" />
@@ -1815,6 +2206,22 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           {/* Placed Nodes Layer */}
           <div className="relative z-20 pointer-events-auto">
             {nodes.map((node) => {
+              if (node.type === START_NODE_TYPE) {
+                return (
+                  <StartNode
+                    key={node.id}
+                    node={node}
+                    scale={scale}
+                    onUpdateSize={handleUpdateNodeSize}
+                    onUpdatePosition={handleUpdateNodePosition}
+                    onStartConnection={handleStartConnection}
+                    toCanvasCoords={screenToCanvasCoords}
+                    onDragStart={handleNodeDragStart}
+                    onDragMove={handleNodeDragMove}
+                    onDragEnd={handleNodeDragEnd}
+                  />
+                );
+              }
               if (node.type.startsWith("trigger-")) {
                 return (
                 <TriggerNode
@@ -1903,7 +2310,6 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
                     onUpdateConfig={handleUpdateNodeConfig}
                     onStartConnection={handleStartConnection}
                     onConnectTarget={handleConnectTarget}
-                    onTargetPortMouseDown={handleTargetPortMouseDown}
                     onBiDiPortMouseDown={handleBiDiPortMouseDown}
                     toCanvasCoords={screenToCanvasCoords}
                     onOpenSettings={handleOpenSettings}
@@ -1944,6 +2350,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
         {/* Floating Drop-To-Delete Trash Zone */}
         <div
           ref={trashRef}
+          onClick={(e) => e.stopPropagation()}
           className={`absolute bottom-6 left-1/2 -translate-x-1/2 z-50 transition-all duration-300 pointer-events-none ${
             draggingNodeId
               ? "opacity-100 translate-y-0 scale-100"
@@ -1971,7 +2378,10 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
         </div>
 
         {/* Viewport Zoom Controls */}
-        <div className="absolute bottom-3 right-2 sm:bottom-5 sm:right-5 flex max-w-[calc(100vw-1rem)] items-center gap-0.5 sm:gap-1 bg-surface/90 backdrop-blur border border-subtle rounded-lg p-1 shadow-lg z-20">
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="absolute bottom-3 right-2 sm:bottom-5 sm:right-5 flex max-w-[calc(100vw-1rem)] items-center gap-0.5 sm:gap-1 bg-surface/90 backdrop-blur border border-subtle rounded-lg p-1 shadow-lg z-20"
+        >
           <button
             type="button"
             onClick={() => setScale((s) => Math.min(s + 0.1, 2.0))}
@@ -2013,6 +2423,39 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
             )}
           </button>
         </div>
+      </div>
+
+      {/* // UI-REGION: Contextual sidebar — workflow details by default, the
+          selected node's config when one is chosen. Docked on wide screens,
+          a slide-over on small screens. */}
+      <aside
+        data-testid="workflow-sidebar"
+        className={`${
+          isPanelOpen ? "flex" : "hidden"
+        } absolute inset-y-0 right-0 z-40 w-[min(20rem,100vw)] flex-col border-l border-subtle bg-surface shadow-2xl lg:static lg:z-auto lg:flex lg:w-80 lg:shadow-none`}
+      >
+        {selectedNode ? (
+          <NodeSettingsModal
+            node={selectedNode}
+            onClose={() => {
+              setSelectedNodeId(null);
+              setIsPanelOpen(false);
+            }}
+            onUpdateConfig={handleUpdateNodeConfig}
+            capabilities={capabilities}
+            nodes={nodes}
+            variant="panel"
+          />
+        ) : (
+          <WorkflowDetailsPanel
+            name={workflowName}
+            template={template}
+            stepCount={realNodes(nodes).length}
+            dirty={dirty}
+            onHidePanel={() => setIsPanelOpen(false)}
+          />
+        )}
+      </aside>
       </div>
 
       {/* // UI-REGION: Sidebar — Node Library (draggable node palette modal) */}

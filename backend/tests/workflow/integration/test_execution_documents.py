@@ -288,6 +288,20 @@ async def test_intake_refuses_an_unsupported_file_and_keeps_the_run_paused(
     with pytest.raises(WorkflowError) as failure:
         await stack.instance_service.submit_intake(
             instance_id,
+            file_name="payload.exe",
+            mime_type="application/octet-stream",
+            data=b"MZ",
+            user=user,
+        )
+
+    assert failure.value.status_code == 422
+    assert failure.value.details["code"] == "UNSUPPORTED_FILE_TYPE"
+
+    # Word is a supported type now, but this step still lists only PDF, so the
+    # step's own filter refuses it before the reader runs.
+    with pytest.raises(WorkflowError) as filtered:
+        await stack.instance_service.submit_intake(
+            instance_id,
             file_name="letter.docx",
             mime_type=(
                 "application/vnd.openxmlformats-officedocument."
@@ -297,8 +311,8 @@ async def test_intake_refuses_an_unsupported_file_and_keeps_the_run_paused(
             user=user,
         )
 
-    assert failure.value.status_code == 422
-    assert failure.value.details["code"] == "UNSUPPORTED_FILE_TYPE"
+    assert filtered.value.status_code == 422
+    assert filtered.value.details["code"] == "FILE_TYPE_NOT_ALLOWED"
 
     detail = await stack.instance_service.detail(instance_id)
     assert detail["instance"]["status"] == "PAUSED"

@@ -53,6 +53,8 @@ interface SettingsConfig {
   telegramMessage?: string;
   recipientMode?: "manual" | "ai";
   attachments?: WorkflowAttachment[];
+  /** File Intake only: the formats the run accepts at this step. */
+  acceptedFileTypes?: string[];
   /** File Intake only: optional design-time sample. Never used as run input. */
   sample?: WorkflowAttachment;
   attachGenerated?: boolean;
@@ -75,6 +77,12 @@ interface NodeSettingsModalProps {
   capabilities?: NodeCapabilities;
   /** Every node on the canvas, so a branch can name its two paths and join. */
   nodes?: CanvasNodeData[];
+  /**
+   * "panel" renders the same form inline in the docked right sidebar instead
+   * of the overlay. Every edit already goes straight to the canvas node, so
+   * the panel needs no Save footer; the modal keeps its existing footer.
+   */
+  variant?: "modal" | "panel";
 }
 
 const CAPABILITIES_OFF: NodeCapabilities = {
@@ -105,8 +113,12 @@ const MAX_ATTACHMENTS = 5;
 
 // A File Intake sample uses the same protected store as send attachments, but
 // only the types the intake reader can actually read.
-const SAMPLE_FILE_TYPES = new Set(["pdf", "jpg", "jpeg", "png"]);
+const SAMPLE_FILE_TYPES = new Set(["pdf", "docx", "xlsx", "jpg", "jpeg", "png"]);
 const SAMPLE_MAX_BYTES = 10 * 1024 * 1024;
+
+// Every format the runtime reader can read. A File Intake step offers only
+// these; the server refuses anything else before the run resumes.
+const INTAKE_FILE_TYPES = ["pdf", "docx", "xlsx", "jpg", "jpeg", "png"] as const;
 
 const formatBytes = (bytes: number): string =>
   bytes >= 1024 * 1024
@@ -119,7 +131,9 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
   onUpdateConfig,
   capabilities = CAPABILITIES_OFF,
   nodes = [],
+  variant = "modal",
 }) => {
+  const isPanel = variant === "panel";
   const [activeTab, setActiveTab] = useState<"general" | "advanced">("general");
   const config = (node.config ?? {}) as SettingsConfig;
 
@@ -197,12 +211,15 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
   }, [isMessageTrigger, senderScope, whitelistChannel]);
 
   useEffect(() => {
+    // Escape closes the overlay. The docked panel is always visible, so it
+    // must not lose the selection on a stray key press.
+    if (isPanel) return;
     const escapeClose = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     document.addEventListener("keydown", escapeClose);
     return () => document.removeEventListener("keydown", escapeClose);
-  }, [onClose]);
+  }, [onClose, isPanel]);
 
   const handleSave = () => {
     onClose();
@@ -265,7 +282,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
     if (!file) return;
     const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
     if (!SAMPLE_FILE_TYPES.has(extension)) {
-      setSampleError("Upload a PDF, JPG or PNG file.");
+      setSampleError("Upload a PDF, Word, Excel, JPG or PNG file.");
       if (sampleInputRef.current) sampleInputRef.current.value = "";
       return;
     }
@@ -986,8 +1003,91 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
 
     if (node.type === "intake") {
       const sample = config.sample;
+      const acceptedFileTypes = Array.isArray(config.acceptedFileTypes)
+        ? config.acceptedFileTypes.filter(
+            (item): item is string => typeof item === "string",
+          )
+        : [];
+      const intakeInstruction =
+        typeof config.instruction === "string" ? config.instruction : "";
       return (
         <div className="space-y-4">
+          {/* What the run does at this step. The same values travel with the
+              saved workflow and are shown again in Runs when the run pauses. */}
+          <div className="rounded-lg border border-subtle bg-surface p-3.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+              Run configuration
+            </p>
+            <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+              A document is required. The run stays paused at this step until
+              someone uploads a file that can be read.
+            </p>
+
+            <div className="mt-3">
+              <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-muted">
+                Accepted file formats
+              </span>
+              <div className="flex flex-wrap gap-x-4 gap-y-2">
+                {INTAKE_FILE_TYPES.map((type) => {
+                  const selected = acceptedFileTypes.includes(type);
+                  return (
+                    <label
+                      key={type}
+                      className="flex items-center gap-1.5 text-[11px] text-secondary"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selected}
+                        onChange={() => {
+                          const next = selected
+                            ? acceptedFileTypes.filter((item) => item !== type)
+                            : [...acceptedFileTypes, type];
+                          updateFieldValue("acceptedFileTypes", next);
+                        }}
+                        className="h-3.5 w-3.5 accent-accent-primary"
+                      />
+                      {type.toUpperCase()}
+                    </label>
+                  );
+                })}
+              </div>
+              {acceptedFileTypes.length === 0 ? (
+                <p role="alert" className="mt-1.5 text-[10px] text-danger">
+                  Choose at least one allowed file type.
+                </p>
+              ) : (
+                <p className="mt-1.5 text-[10px] text-faint">
+                  PDFs use their text layer. JPG/PNG use OCR (English and
+                  Malay). Word and Excel are read directly.
+                </p>
+              )}
+            </div>
+
+            <div className="mt-3">
+              <label
+                htmlFor={`${node.id}-intake-instruction`}
+                className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-muted"
+              >
+                What to look for
+              </label>
+              <textarea
+                id={`${node.id}-intake-instruction`}
+                value={intakeInstruction}
+                onChange={(event) =>
+                  updateFieldValue("instruction", event.target.value)
+                }
+                rows={3}
+                maxLength={4000}
+                placeholder="Read the signed form and pick out the key facts."
+                className="w-full rounded-lg border border-strong bg-background px-3 py-2 text-xs text-primary placeholder:text-faint focus:outline-none focus:border-accent-primary"
+              />
+              <p className="mt-1.5 text-[10px] text-faint">
+                The AI reads the uploaded document with this instruction. Runs
+                shows the same text before the upload.
+              </p>
+            </div>
+          </div>
+
           <div className="rounded-lg border border-info/25 bg-info/[0.06] p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-info">
@@ -1007,7 +1107,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
               ref={sampleInputRef}
               type="file"
               className="hidden"
-              accept=".pdf,.jpg,.jpeg,.png"
+              accept=".pdf,.docx,.xlsx,.jpg,.jpeg,.png"
               aria-label="Sample document"
               onChange={(event) => void handleSampleUpload(event.target.files)}
             />
@@ -1025,7 +1125,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
                   : "Upload sample"}
             </button>
             <p className="mt-1.5 text-[10px] text-faint">
-              PDF, JPG or PNG · up to 10 MB. Uploading is optional.
+              PDF, Word, Excel, JPG or PNG · up to 10 MB. Uploading is optional.
             </p>
             {sampleError && (
               <p role="alert" className="mt-1.5 text-[11px] text-danger">
@@ -1174,11 +1274,24 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-end sm:justify-center p-0 sm:p-4">
-      <div className="fixed inset-0 bg-background/80 backdrop-blur-sm" onClick={onClose} />
+    <div
+      data-testid={isPanel ? "node-settings-panel" : "node-settings-modal"}
+      className={
+        isPanel
+          ? "flex h-full min-h-0 flex-col bg-surface"
+          : "fixed inset-0 z-50 flex items-end sm:items-center justify-end sm:justify-center p-0 sm:p-4"
+      }
+    >
+      {!isPanel && (
+        <div className="fixed inset-0 bg-background/80 backdrop-blur-sm" onClick={onClose} />
+      )}
       <div
         data-tour="builder-node-settings"
-        className="relative w-full sm:max-w-lg bg-surface border border-subtle rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col max-h-[90vh] z-10"
+        className={
+          isPanel
+            ? "flex min-h-0 flex-1 flex-col"
+            : "relative w-full sm:max-w-lg bg-surface border border-subtle rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col max-h-[90vh] z-10"
+        }
       >
         <div className="p-4 border-b border-subtle flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3">
@@ -1226,6 +1339,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
           {activeTab === "general" ? renderGeneralTab() : renderAdvancedTab()}
         </div>
 
+        {!isPanel && (
         <div className="p-3 border-t border-subtle flex flex-col-reverse sm:flex-row sm:flex-wrap sm:justify-end gap-2 shrink-0 bg-surface-sunken/30">
           {node.type === "approval-human" ? (
             <>
@@ -1277,11 +1391,13 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
                 Save Settings
               </button>
             </>
-          )}
+                    )}
         </div>
+        )}
       </div>
     </div>
   );
 };
+
 
 export default NodeSettingsModal;

@@ -77,7 +77,7 @@ TRIGGER_TYPES = (
 
 TERMINAL_TYPES = ("gmail", "telegram")
 
-FILE_TYPES = ("pdf", "jpg", "jpeg", "png")
+FILE_TYPES = ("pdf", "docx", "xlsx", "jpg", "jpeg", "png")
 ORIGINS = ("MANUAL", "AI_DRAFTED")
 REVIEW_STATUSES = ("PENDING", "APPROVED", "REJECTED")
 INSTANCE_STATUSES = ("RUNNING", "PAUSED", "COMPLETED", "REJECTED", "CANCELLED", "FAILED")
@@ -690,7 +690,7 @@ class WorkflowStep(BaseModel):
     description: str = ""
     assignedRole: str | None = None
     channel: str | None = None
-    acceptedFileTypes: list[Literal["pdf", "jpg", "jpeg", "png"]] | None = None
+    acceptedFileTypes: list[Literal["pdf", "docx", "xlsx", "jpg", "jpeg", "png"]] | None = None
     instruction: str | None = None
     config: dict[str, Any] = Field(default_factory=dict)
     position: Position | None = None

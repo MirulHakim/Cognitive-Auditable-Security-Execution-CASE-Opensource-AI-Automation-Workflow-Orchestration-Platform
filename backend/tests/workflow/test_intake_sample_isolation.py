@@ -39,6 +39,31 @@ def test_intake_payload_ignores_a_design_time_sample() -> None:
     assert payload["instruction"] == "Read the signed form."
 
 
+def test_two_intake_steps_keep_their_own_configuration() -> None:
+    steps = [
+        {
+            "id": "intake-1",
+            "name": "Upload the form",
+            "type": "intake",
+            "config": {"acceptedFileTypes": ["pdf"], "instruction": "Read the form."},
+        },
+        {
+            "id": "intake-2",
+            "name": "Upload the receipt",
+            "type": "intake",
+            "config": {"acceptedFileTypes": ["png"], "instruction": "Read the receipt."},
+        },
+    ]
+    state = {"instanceId": "i-1", "cursor": 1, "steps": steps}
+
+    payload = intake_payload(state, steps[1])
+
+    # The pause names its own step, so a file read here belongs to intake-2.
+    assert payload["step"]["id"] == "intake-2"
+    assert payload["acceptedFileTypes"] == ["png"]
+    assert payload["instruction"] == "Read the receipt."
+
+
 def test_intake_payload_is_unchanged_without_a_sample() -> None:
     state = _state({"acceptedFileTypes": ["pdf", "png"], "instruction": "Read it."})
 
