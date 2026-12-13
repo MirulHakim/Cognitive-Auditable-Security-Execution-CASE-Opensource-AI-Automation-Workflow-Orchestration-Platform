@@ -10,6 +10,8 @@ interface NodeCatalogProps {
   isOpen: boolean;
   onClose: () => void;
   onSelectNode: (nodeDef: NodeDefinition) => void;
+  /** The canvas already has its Start card, so Start is not offered again. */
+  hasStart?: boolean;
 }
 
 type CategoryFilter = "all" | NodeCategory;
@@ -35,6 +37,7 @@ export const NodeCatalog: React.FC<NodeCatalogProps> = ({
   isOpen,
   onClose,
   onSelectNode,
+  hasStart = false,
 }) => {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] =
@@ -61,6 +64,7 @@ export const NodeCatalog: React.FC<NodeCatalogProps> = ({
       const matchesSearch =
         node.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
         node.description.toLowerCase().includes(searchQuery.toLowerCase());
+      if (hasStart && node.type === "start") return false;
       return !node.hidden && matchesCategory && matchesSearch;
     });
 
