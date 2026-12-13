@@ -267,6 +267,11 @@ VALID = {
     # Shape copied from ingress/worker.py::_audit_ingress_failure.
     "INGRESS_POLL_FAILED": {"channel": "GMAIL", "error_code": "IMAP_TIMEOUT"},
     "WORKSPACE_SETTINGS_UPDATED": {"section": "SETTINGS", "changed_fields": ["ollama_model", "smtp_app_password"]},
+    # Shapes copied from workflow/document_routes.py delete and preview routes.
+    "DOCUMENT_DELETED": {"document_id": "gen-1", "template_id": None, "scope": "PERSONAL", "format": "pdf",
+                         "size_bytes": 1024},
+    "DOCUMENT_PREVIEWED": {"document_id": "gen-1", "template_id": "doc-tpl-1", "scope": "WORKSPACE",
+                           "format": "DOCX", "size_bytes": 2048},
 }
 
 
