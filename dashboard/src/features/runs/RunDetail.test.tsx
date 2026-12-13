@@ -191,3 +191,119 @@ describe("RunDetail", () => {
     expect(screen.queryByRole("button", { name: /Approve & continue/ })).not.toBeInTheDocument();
   });
 });
+
+describe("RunDetail Gate 1 AI decision", () => {
+  const gate1 = base.pendingApproval as PendingApproval;
+
+  it("shows how sure the AI was and why it chose the template", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.87",
+            explanation: "The request asks for a refund, which this template handles.",
+            intentLabel: "refund request",
+            method: "LLM",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Refund case");
+    expect(card).toHaveTextContent("87% match");
+    expect(card).toHaveTextContent("Chosen by the AI");
+    expect(card).toHaveTextContent("Request type: refund request");
+    expect(card).toHaveTextContent(
+      "Why: The request asks for a refund, which this template handles.",
+    );
+  });
+
+  it("says when the keyword fallback chose instead of the AI", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.25",
+            explanation: "Chosen by keyword overlap.",
+            intentLabel: null,
+            method: "TOKENS",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Chosen by keyword match");
+    expect(card).toHaveTextContent("25% match");
+  });
+
+  it("explains a template the AI drafted because nothing matched", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.12",
+            explanation: "The steps review the permit request.",
+            intentLabel: "permit application",
+            method: "LLM",
+            drafted: true,
+            noMatchExplanation: "None of the templates handle permits.",
+            draftName: "Beekeeping permit",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("New template drafted by the AI");
+    expect(card).toHaveTextContent("Draft · needs approval");
+    // On a no-match the model's confidence is not a match score.
+    expect(card).not.toHaveTextContent("12%");
+    expect(card).toHaveTextContent("Beekeeping permit");
+    expect(card).toHaveTextContent(
+      "Why no existing template: None of the templates handle permits.",
+    );
+    expect(card).toHaveTextContent("Why this draft: The steps review the permit request.");
+    expect(card).toHaveTextContent("This draft runs once, for this request only.");
+    expect(card).not.toHaveTextContent("Chosen by the AI");
+    expect(screen.queryByTestId("ai-missing-details")).not.toBeInTheDocument();
+  });
+
+  it("warns the approver about details the AI thinks are missing", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.10",
+            explanation: "The steps review the leave application.",
+            intentLabel: "leave application",
+            method: "LLM",
+            drafted: true,
+            noMatchExplanation: "No template handles leave.",
+            draftName: "Annual leave",
+            missingDetails: ["employee ID", "department"],
+            clarificationQuestion: "What is your employee ID?",
+          },
+        },
+      }),
+    );
+
+    const missing = await screen.findByTestId("ai-missing-details");
+    expect(missing).toHaveTextContent(
+      "The AI thinks these details are missing: employee ID, department",
+    );
+    expect(missing).toHaveTextContent("Question for the sender: What is your employee ID?");
+  });
+
+  it("shows no AI card for a run started by hand", async () => {
+    renderDetail(withRuns([]));
+
+    await screen.findByText(/Approval gate — step 2 of 4/);
+    expect(screen.queryByTestId("ai-decision")).not.toBeInTheDocument();
+  });
+});

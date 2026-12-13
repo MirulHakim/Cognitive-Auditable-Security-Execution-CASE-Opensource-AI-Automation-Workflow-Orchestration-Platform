@@ -14,6 +14,7 @@ import type {
   GeneratedDocument,
   HardRevokeResult,
   HeartbeatResult,
+  IngressRequest,
   IngressStatus,
   IngressTestResult,
   InstanceDetail,
@@ -332,6 +333,15 @@ export function disconnectVaultSecret(
  */
 export function getIngressStatus(): Promise<IngressStatus> {
   return request<IngressStatus>("/api/ingress/status");
+}
+
+/**
+ * The caller's latest inbound messages, including ones still being classified
+ * or drafted and ones that ended without a run. No message content.
+ */
+export async function listIngressRequests(): Promise<IngressRequest[]> {
+  const payload = await request<{ requests: IngressRequest[] }>("/api/ingress/requests");
+  return payload.requests;
 }
 
 /* ---------------- layered ingress whitelist ---------------- */

@@ -185,12 +185,18 @@ class TemplateService:
         user: CurrentUser,
         *,
         execution_id: str | None = None,
+        operator_requested: bool = True,
     ) -> dict[str, Any]:
         """Draft a template from a prompt, or ask for a clarification.
 
         When the draft is requested for an incoming request, `execution_id` makes
         TEMPLATE_REQUESTED, AI_TEMPLATE_DRAFTED and TEMPLATE_CREATED part of that
         request's lineage (audit plan scenario D). The prompt is only ever hashed.
+
+        `operator_requested=False` is the automatic draft of an unmatched inbound
+        request: nobody asked for it, so no TEMPLATE_REQUESTED is recorded and
+        the provenance record reads AI_DRAFTED_NEW instead of
+        OPERATOR_REQUESTED_NEW. AI_TEMPLATE_DRAFTED still carries the prompt hash.
         """
         run_id: str | None = None
         if execution_id:
@@ -207,16 +213,17 @@ class TemplateService:
 
         # TEMPLATE_REQUESTED happens before any state exists, so it is its own
         # short transaction; the prompt itself is never stored, only its hash.
-        request_id = str(uuid4())
-        async with self._db.transaction() as tx:
-            await self._log(
-                user=user,
-                action=AuditAction.TEMPLATE_REQUESTED,
-                target=f"template_request:{request_id}",
-                details={"prompt_hash": sha256_hex(prompt.strip())},
-                session=tx,
-                execution_id=run_id,
-            )
+        if operator_requested:
+            request_id = str(uuid4())
+            async with self._db.transaction() as tx:
+                await self._log(
+                    user=user,
+                    action=AuditAction.TEMPLATE_REQUESTED,
+                    target=f"template_request:{request_id}",
+                    details={"prompt_hash": sha256_hex(prompt.strip())},
+                    session=tx,
+                    execution_id=run_id,
+                )
 
         catalogue = [
             {
@@ -234,6 +241,10 @@ class TemplateService:
             raise upstream("AI template generation failed.", {"reason": exc.reason_code}) from None
         if question is not None:
             return {"needsClarification": True, "question": question}
+
+        # The model's reason is shown at Gate 1 only: it is not part of the
+        # template, its hash or the audit record.
+        reason = draft.pop("reason", None)
 
         try:
             request = CreateTemplateRequest.model_validate(draft)
@@ -326,7 +337,7 @@ class TemplateService:
                 source="SYSTEM",
                 execution_id=run_id,
             )
-        return {"template": template}
+        return {"template": template, "reason": reason}
 
     # -- reads ---------------------------------------------------------
 
@@ -368,6 +379,8 @@ class TemplateService:
             "candidatesChecked": match.candidates_checked,
             "method": match.method,
             "intentLabel": match.intent_label,
+            "confidence": match.confidence_string(),
+            "explanation": match.explanation,
         }
 
     @staticmethod
@@ -380,6 +393,7 @@ class TemplateService:
             "candidatesChecked": match.candidates_checked,
             "method": match.method,
             "intentLabel": match.intent_label,
+            "explanation": match.explanation,
         }
 
     async def _candidates(self) -> list[dict[str, Any]]:
@@ -434,6 +448,7 @@ class TemplateService:
             candidates_checked=len(candidates),
             reason_code=NO_SELECTION_MATCH,
             method=TOKEN_METHOD,
+            explanation="No active template's selection condition matches this message.",
         )
 
     async def select(

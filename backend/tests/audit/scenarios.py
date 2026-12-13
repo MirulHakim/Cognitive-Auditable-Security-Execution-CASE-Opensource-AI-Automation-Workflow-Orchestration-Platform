@@ -232,6 +232,19 @@ async def scenario_d(service, execution_id="job-d", workspace_id=WS) -> Request:
     return req
 
 
+async def scenario_d_auto(service, execution_id="job-d-auto", workspace_id=WS) -> Request:
+    """D (automatic). No template matched an inbound request, so the AI drafted one
+    itself: the same path as D without TEMPLATE_REQUESTED, because nobody asked."""
+    req = Request(service, execution_id, workspace_id)
+    await req.received()
+    await req.standardized()
+    await req.ai_no_match()
+    await req.ai_drafted(TPL_DRAFTED)
+    await req.template_created(TPL_DRAFTED, origin="AI_DRAFTED")
+    await req.run_after_template(TPL_DRAFTED)
+    return req
+
+
 async def scenario_e(service, execution_id="job-e", workspace_id=WS) -> Request:
     """E. Edit after Gate 1 is refused; what runs is still what was approved."""
     req = Request(service, execution_id, workspace_id)

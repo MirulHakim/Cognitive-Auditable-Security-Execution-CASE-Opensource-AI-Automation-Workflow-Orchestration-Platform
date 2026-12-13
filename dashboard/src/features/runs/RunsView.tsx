@@ -9,6 +9,7 @@ import {
 import type { InstanceStatus, Template, WorkflowInstance } from "../../api/types";
 import { formatDateTime, timeAgo } from "../../lib/format";
 import { Select } from "../../components/Select";
+import IncomingRequests from "./IncomingRequests";
 import RunDetail from "./RunDetail";
 
 interface RunsViewProps {
@@ -170,6 +171,8 @@ export const RunsView: React.FC<RunsViewProps> = ({
           {notice}
         </div>
       )}
+
+      <IncomingRequests onOpenInstance={onOpenInstance} onSettled={refresh} />
 
       <div className="bg-surface border border-subtle rounded-xl overflow-hidden shadow-sm">
         <p className="px-4 pt-2 text-[10px] text-faint md:hidden">

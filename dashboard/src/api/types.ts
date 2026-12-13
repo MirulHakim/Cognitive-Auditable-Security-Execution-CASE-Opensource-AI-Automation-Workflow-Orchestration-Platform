@@ -398,6 +398,31 @@ export interface DeliveryPreview {
   error?: string;
 }
 
+/**
+ * Why the AI chose this run's template. Stored on the run, never in the audit
+ * log. `confidence` is a decimal string such as "0.87".
+ */
+export interface AiDecision {
+  confidence: string;
+  explanation: string | null;
+  intentLabel: string | null;
+  /** "LLM" when the model chose; "TOKENS" for the keyword fallback. */
+  method: string | null;
+  /**
+   * True when no approved template fitted and the AI drafted this one. Then
+   * `confidence` is how sure the AI was that nothing fits (not shown as a match
+   * score), `explanation` says why the draft fits, and `noMatchExplanation`
+   * says why nothing existing did.
+   */
+  drafted?: boolean;
+  noMatchExplanation?: string | null;
+  draftName?: string | null;
+  /** Drafts only: what the AI thinks the request does not say. */
+  missingDetails?: string[];
+  /** Drafts only: what the AI would ask the sender. */
+  clarificationQuestion?: string | null;
+}
+
 export interface PendingApproval {
   kind: "approval";
   instanceId: string;
@@ -406,6 +431,8 @@ export interface PendingApproval {
   step: WorkflowStep;
   /** Only on Gate 2: one row per terminal send in this workflow. */
   deliveries?: DeliveryPreview[];
+  /** Only on Gate 1 of a run the AI started from a request. */
+  aiDecision?: AiDecision;
 }
 
 /** A run paused at an intake step: it needs a readable PDF/JPG to continue. */
@@ -635,6 +662,39 @@ export interface IngressReliability {
   claimStaleSeconds: number;
   maxClaimAttempts: number;
   gmailAuthRequired: boolean;
+}
+
+/** Where an in-flight inbound request is, before any run exists. */
+export type IngressRequestStage =
+  | "CLASSIFYING"
+  | "DRAFTING"
+  | "STARTING_RUN"
+  | "PROCESSING";
+
+/**
+ * `GET /api/ingress/requests` — one of the caller's latest inbound messages
+ * and what became of it. Codes, timestamps and run ids only: no message body,
+ * sender or credential.
+ */
+export interface IngressRequest {
+  id: string;
+  channel: "TELEGRAM" | "GMAIL";
+  label: string;
+  /** CLAIMED = still being processed. */
+  status: "CLAIMED" | "COMPLETED" | "FAILED" | "DEAD_LETTER";
+  stage: IngressRequestStage | null;
+  /** Still CLAIMED after the worker stopped waiting; retried at `retryAt`. */
+  stalled: boolean;
+  retryAt: string | null;
+  attempts: number;
+  /** HANDLED (a run started), NO_MATCH, or a block/standardization code. */
+  outcome: string | null;
+  error: string | null;
+  executionIds: string[];
+  intentLabel: string | null;
+  receivedAt: string;
+  updatedAt: string;
+  completedAt: string | null;
 }
 
 /**

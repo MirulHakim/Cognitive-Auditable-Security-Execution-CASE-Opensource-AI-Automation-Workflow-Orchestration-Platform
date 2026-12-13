@@ -336,7 +336,7 @@ class InstanceService:
         if current in GATE_STEPS:
             gate = 1 if current == "gate_1" else 2
             total = len(steps) + 2
-            return {
+            pending: dict[str, Any] = {
                 "kind": "approval",
                 "instanceId": instance["instanceId"],
                 "stepNumber": gate if gate == 1 else total - 1,
@@ -353,6 +353,10 @@ class InstanceService:
                     "config": {},
                 },
             }
+            if gate == 1 and instance.get("aiDecision"):
+                # The approver sees why the AI chose this template and how sure it was.
+                pending["aiDecision"] = instance["aiDecision"]
+            return pending
         step = next((item for item in steps if item.get("id") == current), None)
         if step is None:
             return None
@@ -387,8 +391,12 @@ class InstanceService:
         ai_template_id: str | None = None,
         instance_id: str | None = None,
         request_ref: str | None = None,
-        std_message_output_hash: str | None = None
+        std_message_output_hash: str | None = None,
+        ai_decision: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        """`ai_decision` is why the AI chose (or drafted) this template, shown at
+        Gate 1: confidence, explanation, intentLabel, method. Stored on the run
+        only; the audit log keeps its own codes and never the explanation."""
         template = await self._templates.get(template_id)
         if template is None:
             raise not_found(f"Template {template_id} not found.")
@@ -431,6 +439,7 @@ class InstanceService:
                     executed_template_hash=executed_hash,
                     source=source,
                     instance_id=instance_id,
+                    ai_decision=ai_decision,
                     session=tx,
                 )
             except pg_errors.UniqueViolation:

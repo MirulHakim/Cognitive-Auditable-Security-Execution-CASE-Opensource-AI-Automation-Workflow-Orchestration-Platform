@@ -152,9 +152,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         # A free-form inbound request (no trigger template for
                         # its channel) is classified by the same AI Intent flow
                         # the web app uses, through the shared services.
+                        # request_llm reads the request itself: a NO_MATCH is
+                        # drafted (it runs once and waits at Gate 1), and a
+                        # MATCH gets the fields its template validates.
                         start_request=lambda **kwargs: start_request(
                             templates=workflow.template_service,
                             instances=workflow.instance_service,
+                            request_llm=workflow.llm,
                             **kwargs,
                         ),
                         workspace_id=str(settings.workspace_id),

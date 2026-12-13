@@ -99,6 +99,8 @@ def summarize(record: ProvenanceRecord) -> LineageSummary:
         decision = f"Operator switched {d.ai_suggested_template_id} -> {_template(record)}"
     elif d.template_choice is TemplateChoiceEnum.OPERATOR_REQUESTED_NEW:
         decision = f"Operator requested a new template -> {_template(record)}"
+    elif d.template_choice is TemplateChoiceEnum.AI_DRAFTED_NEW:
+        decision = f"No template matched; AI drafted a new template -> {_template(record)}"
     else:
         decision = f"AI suggested {_template(record)}, operator accepted"
     return LineageSummary(

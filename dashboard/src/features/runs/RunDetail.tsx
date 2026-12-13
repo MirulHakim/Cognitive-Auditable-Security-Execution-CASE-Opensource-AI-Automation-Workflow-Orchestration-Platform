@@ -27,6 +27,7 @@ import {
   uploadIntake,
 } from "../../api/client";
 import type {
+  AiDecision,
   InstanceDetail,
   StepRunStatus,
   StepType,
@@ -92,6 +93,115 @@ const STEP_ICON: Partial<Record<StepType, React.ComponentType<{ className?: stri
 };
 
 const TERMINAL = ["COMPLETED", "REJECTED", "CANCELLED", "FAILED"];
+
+/** "0.87" -> 87. Anything unreadable counts as 0. */
+function confidencePercent(confidence: string): number {
+  const value = Number(confidence);
+  if (!Number.isFinite(value)) return 0;
+  return Math.round(Math.min(1, Math.max(0, value)) * 100);
+}
+
+/**
+ * Gate 1: why the AI picked this template and how sure it was, so the approver
+ * can judge the choice before any step runs.
+ */
+const AiDecisionCard: React.FC<{ decision: AiDecision; templateName: string }> = ({
+  decision,
+  templateName,
+}) => {
+  const percent = confidencePercent(decision.confidence);
+  const byKeywords = decision.method === "TOKENS";
+  if (decision.drafted) {
+    return (
+      <div
+        data-testid="ai-decision"
+        className="mt-3 rounded-lg border border-accent-primary/30 bg-surface p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[10px] uppercase tracking-wider text-faint flex items-center gap-1.5">
+            <FiCpu className="w-3.5 h-3.5" />
+            New template drafted by the AI
+          </span>
+          {/* No percentage here: on a no-match the model's confidence is how
+              sure it is that nothing fits, not how close the best template was. */}
+          <span className="rounded-full border border-subtle px-2 py-0.5 text-[11px] text-muted">
+            Draft · needs approval
+          </span>
+        </div>
+        <p className="mt-2 text-sm font-medium text-primary">
+          {decision.draftName || templateName}
+        </p>
+        {decision.intentLabel && (
+          <p className="mt-0.5 text-[11px] text-muted">Request type: {decision.intentLabel}</p>
+        )}
+        {decision.noMatchExplanation && (
+          <p className="mt-2 text-xs text-secondary">
+            <span className="font-semibold">Why no existing template: </span>
+            {decision.noMatchExplanation}
+          </p>
+        )}
+        {decision.explanation && (
+          <p className="mt-1 text-xs text-secondary">
+            <span className="font-semibold">Why this draft: </span>
+            {decision.explanation}
+          </p>
+        )}
+        {((decision.missingDetails?.length ?? 0) > 0 || decision.clarificationQuestion) && (
+          <div
+            data-testid="ai-missing-details"
+            className="mt-2 rounded-md border border-warning/30 bg-warning/10 p-2 text-xs text-warning"
+          >
+            {(decision.missingDetails?.length ?? 0) > 0 && (
+              <p>
+                <span className="font-semibold">The AI thinks these details are missing: </span>
+                {decision.missingDetails?.join(", ")}
+              </p>
+            )}
+            {decision.clarificationQuestion && (
+              <p className="mt-0.5">
+                <span className="font-semibold">Question for the sender: </span>
+                {decision.clarificationQuestion}
+              </p>
+            )}
+            <p className="mt-1 text-[10px] opacity-80">
+              Check whether you need these before approving.
+            </p>
+          </div>
+        )}
+        <p className="mt-2 text-[10px] text-faint">
+          This draft runs once, for this request only. Approve it on the Workflows
+          page before later requests can use it.
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div
+      data-testid="ai-decision"
+      className="mt-3 rounded-lg border border-accent-primary/30 bg-surface p-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[10px] uppercase tracking-wider text-faint flex items-center gap-1.5">
+          <FiCpu className="w-3.5 h-3.5" />
+          {byKeywords ? "Chosen by keyword match" : "Chosen by the AI"}
+        </span>
+        <span className="rounded-full border border-accent-primary/40 px-2 py-0.5 text-[11px] font-semibold text-accent-primary">
+          {percent}% match
+        </span>
+      </div>
+      <p className="mt-2 text-sm font-medium text-primary">{templateName}</p>
+      {decision.intentLabel && (
+        <p className="mt-0.5 text-[11px] text-muted">Request type: {decision.intentLabel}</p>
+      )}
+      {decision.explanation && (
+        <p className="mt-2 text-xs text-secondary">
+          <span className="font-semibold">Why: </span>
+          {decision.explanation}
+        </p>
+      )}
+    </div>
+  );
+};
 
 export const RunDetail: React.FC<RunDetailProps> = ({
   instanceId,
@@ -392,6 +502,13 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               </p>
             )}
           </div>
+
+          {pendingApproval.aiDecision && (
+            <AiDecisionCard
+              decision={pendingApproval.aiDecision}
+              templateName={instance.templateName}
+            />
+          )}
 
           {pendingApproval.deliveries && pendingApproval.deliveries.length > 0 && (
             <div className="mt-3 space-y-2">

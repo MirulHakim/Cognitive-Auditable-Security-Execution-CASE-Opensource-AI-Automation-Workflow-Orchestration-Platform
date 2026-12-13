@@ -190,7 +190,7 @@ Written **once**, when the request is closed (`EXECUTION_CLOSED`, §7).
 |---|---|
 | `provenance_id`, `workspace_id`, `execution_id` | |
 | `objective` | `source`, `request_ref`, intent label from classification (readable objective), `std_message_output_hash` |
-| `decision` | `classification_outcome` (SELECTED / NO_MATCH), `ai_suggested_template_id` (null on NO_MATCH), `template_choice` (AI_SUGGESTED / OPERATOR_SWITCHED / OPERATOR_REQUESTED_NEW), `template_id`, `template_version`, `source_template_hash`, `template_created_in_request` (bool), `ai_confidence` (string; recorded, **not** treated as calibrated), `working_copy_revision`, `final_working_copy_hash` |
+| `decision` | `classification_outcome` (SELECTED / NO_MATCH), `ai_suggested_template_id` (null on NO_MATCH), `template_choice` (AI_SUGGESTED / OPERATOR_SWITCHED / OPERATOR_REQUESTED_NEW / AI_DRAFTED_NEW), `template_id`, `template_version`, `source_template_hash`, `template_created_in_request` (bool), `ai_confidence` (string; recorded, **not** treated as calibrated), `working_copy_revision`, `final_working_copy_hash` |
 | `approvals` | list of `{gate, decision, by, role, at, approved_hash, comment_hash}`; Gate 1 `approved_hash` = approved template/plan hash, Gate 2 = document hash |
 | `execution` | `approved_template_hash`, `executed_template_hash`, `hashes_match` (null if execution never started) |
 | `result` | `final_status` (DELIVERED / REJECTED_GATE1 / REJECTED_GATE2 / UNSUPPORTED / FAILED / CANCELLED), `recipient_hash`, `document_hash` |
@@ -200,6 +200,8 @@ Written **once**, when the request is closed (`EXECUTION_CLOSED`, §7).
 | `sealed_at` | UTC |
 
 `template_choice` is derived from the request's events: no `TEMPLATE_MANUALLY_SELECTED` or `TEMPLATE_REQUESTED` → AI_SUGGESTED; `TEMPLATE_MANUALLY_SELECTED` → OPERATOR_SWITCHED; `TEMPLATE_REQUESTED` → OPERATOR_REQUESTED_NEW. This lets an auditor see when a human changed the AI's decision.
+
+`AI_DRAFTED_NEW` (added December 2026 with the automatic draft of unmatched inbound requests): an `AI_TEMPLATE_DRAFTED` with no `TEMPLATE_MANUALLY_SELECTED` or `TEMPLATE_REQUESTED` means no template matched and the AI drafted one itself. Nobody asked for that draft, so the Workflow Engine records no `TEMPLATE_REQUESTED` for it, and the record must not say an operator requested it. `AI_TEMPLATE_DRAFTED` still carries the `prompt_hash`. The draft still runs only once, under Gate 1, and stays PENDING until it is approved.
 
 Requests that never start execution (NO_MATCH then rejected by the OPERATOR) are not a special case: they still have an `execution_id` from `JOB_RECEIVED` and are sealed with `final_status = UNSUPPORTED`.
 
@@ -493,7 +495,7 @@ The backend check is the real control. Hiding the Export button for non-auditors
 - Lineage verifies. Changed provenance field → `record_hash` mismatch. Changed included event → mismatch. Missing event → reported.
 - Approved ≠ executed hash → reported.
 - `PROVENANCE_RECORDED` is not in its own lineage.
-- `template_choice` derived correctly for AI_SUGGESTED, OPERATOR_SWITCHED and OPERATOR_REQUESTED_NEW.
+- `template_choice` derived correctly for AI_SUGGESTED, OPERATOR_SWITCHED, OPERATOR_REQUESTED_NEW and AI_DRAFTED_NEW.
 - Gate order: `DOCUMENT_GENERATED` before `GATE1_APPROVED` → order violation; `JOB_DELIVERED` without `GATE2_APPROVED` → order violation.
 
 **Exports**
@@ -510,6 +512,7 @@ The backend check is the real control. Hiding the Export button for non-auditors
 - **B. No match:** `AI_TEMPLATE_NO_MATCH` → OPERATOR rejects (`REQUEST_UNSUPPORTED`) → closed `UNSUPPORTED` → sealed, no execution.
 - **C. Operator switches:** AI selects template X → OPERATOR picks template Y (`TEMPLATE_MANUALLY_SELECTED`) → normal path; provenance shows X and Y, `template_choice = OPERATOR_SWITCHED`.
 - **D. Operator requests new template:** `TEMPLATE_REQUESTED` → `AI_TEMPLATE_DRAFTED` → `TEMPLATE_CREATED` (`origin = AI_DRAFTED`) → normal path through both gates; `template_choice = OPERATOR_REQUESTED_NEW`.
+- **D (automatic). AI drafts on no match:** an inbound request matches no template → `AI_TEMPLATE_NO_MATCH` → `AI_TEMPLATE_DRAFTED` → `TEMPLATE_CREATED` (`origin = AI_DRAFTED`, no `TEMPLATE_REQUESTED`) → normal path through both gates; `template_choice = AI_DRAFTED_NEW`.
 - **E. Post-approval edit:** edit after Gate 1 → `EXECUTION_TEMPLATE_MODIFY_REJECTED` recorded; lineage still valid; approved = executed.
 - **F. Audit failure at approval:** audit write fails → graph not resumed, no `EXECUTION_STARTED`.
 - **G. Gate skipped (negative test):** synthetic request with `DOCUMENT_GENERATED` and no `GATE1_APPROVED` → `verify_lineage` reports order violation.
