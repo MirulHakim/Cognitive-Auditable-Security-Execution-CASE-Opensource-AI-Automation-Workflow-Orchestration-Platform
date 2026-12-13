@@ -114,7 +114,71 @@ describe("RunDetail", () => {
     expect(screen.getByText(/Approval gate — step 2 of 4/)).toBeInTheDocument();
   });
 
-  it("offers Open and Download for a generated document and saves it", async () => {
+  it("shows the sender username and name beside the exact id", async () => {
+    renderDetail(
+      withRuns([], {
+        instance: {
+          ...base.instance,
+          input: {
+            sender: "tg:555",
+            sender_name: "Tester",
+            sender_username: "@tester",
+            source: "TELEGRAM",
+          },
+        },
+        pendingApproval: null,
+      }),
+    );
+
+    await screen.findByText("Refund case");
+    expect(screen.getByText("tg:555")).toBeInTheDocument();
+    expect(screen.getByTestId("sender-friendly")).toHaveTextContent("@tester · Tester");
+    // The friendly fields are not repeated as their own rows.
+    expect(screen.queryByText("sender_username")).not.toBeInTheDocument();
+  });
+
+  it("shows a whitelist label beside the Gate 2 recipient", async () => {
+    api.listWhitelist.mockResolvedValue({
+      workspaceEntries: [
+        {
+          id: "w-1",
+          scope: "WORKSPACE" as const,
+          channel: "GMAIL" as const,
+          matchType: "EXACT" as const,
+          identifier: "ops@example.com",
+          label: "Ops Team",
+          createdBy: "u-admin",
+          createdAt: "2026-12-04T10:00:00Z",
+        },
+      ],
+      personalEntries: [],
+      canManageWorkspace: false,
+    });
+    const gate2: PendingApproval = {
+      kind: "approval",
+      instanceId: "i-1",
+      stepNumber: 4,
+      totalSteps: 4,
+      step: { id: "gate_2", name: "Gate 2 — approve delivery", type: "review", description: "" },
+      deliveries: [
+        {
+          channel: "GMAIL",
+          mode: "manual",
+          resolved: true,
+          recipient: "ops@example.com",
+          subject: "Refund approved",
+          bodyPreview: "Your refund was approved.",
+        },
+      ],
+    };
+    renderDetail(withRuns([], { pendingApproval: gate2 }));
+
+    await screen.findByText("Refund case");
+    expect(await screen.findByText("Ops Team")).toBeInTheDocument();
+    expect(screen.getByText("ops@example.com")).toBeInTheDocument();
+  });
+
+  it("opens the document in the timeline and downloads it from the top", async () => {
     const user = userEvent.setup();
     const detail = withRuns(
       [
@@ -147,7 +211,7 @@ describe("RunDetail", () => {
     await user.click(screen.getByRole("button", { name: /Open document/ }));
     expect(api.openInstanceDocument).toHaveBeenCalledWith("i-1", "doc-1");
 
-    await user.click(screen.getByRole("button", { name: /Download Invoice document/ }));
+    await user.click(screen.getByRole("button", { name: /Download document/ }));
     expect(api.downloadInstanceDocument).toHaveBeenCalledWith(
       "i-1",
       "doc-1",

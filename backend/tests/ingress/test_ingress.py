@@ -233,6 +233,11 @@ async def test_telegram_any_whitelisted_sender_triggers_the_active_workflow():
     assert outcome.triggered == ["tpl-1"]
     assert len(starter.calls) == 1
     assert starter.calls[0]["source"] == "TELEGRAM"
+    # The exact id stays, and the friendly name is kept beside it for display.
+    case_input = starter.calls[0]["case_input"]
+    assert case_input["sender"] == "tg:555"
+    assert case_input["sender_name"] == "Tester"
+    assert case_input["sender_username"] == "@tester"
 
 
 async def test_unwhitelisted_sender_is_blocked_with_an_audited_rejection():

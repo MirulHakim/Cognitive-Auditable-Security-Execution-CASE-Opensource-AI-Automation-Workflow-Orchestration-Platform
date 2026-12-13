@@ -263,6 +263,13 @@ class IngressDispatcher:
             "sender": message.sender.id,
             "request_ref": request_ref,
         }
+        # Friendly names for the Runs view only, and only when the provider
+        # gave one. `sender` stays the exact, usable identifier.
+        if message.sender.display_name:
+            case_input["sender_name"] = message.sender.display_name
+        username = str((message.metadata or {}).get("telegram_username") or "")
+        if username:
+            case_input["sender_username"] = username
         for template in templates:
             trigger = self._trigger_for(template, channel)
             if trigger is None:
