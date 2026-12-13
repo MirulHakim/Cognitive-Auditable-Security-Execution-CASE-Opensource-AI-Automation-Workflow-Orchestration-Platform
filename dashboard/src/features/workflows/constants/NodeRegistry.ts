@@ -253,6 +253,9 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     type: "agent-tool-use",
     category: "ai",
     title: "AI agent",
+    // Runs the same single AI call as the LLM Reasoner, so it is no longer
+    // offered. Kept for workflows that already use it.
+    hidden: true,
     description:
       "The AI works through the case in steps, then answers.",
     icon: FiTerminal,
@@ -418,6 +421,9 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     type: "notification",
     category: "integrations",
     title: "Notification",
+    // Only simulates a send; Gmail and Telegram send for real. No longer
+    // offered. Kept for workflows that already use it.
+    hidden: true,
     description: "Sends a simulated message to email or Telegram.",
     icon: FiSend,
     color: "text-success bg-success/10 border-success/20",

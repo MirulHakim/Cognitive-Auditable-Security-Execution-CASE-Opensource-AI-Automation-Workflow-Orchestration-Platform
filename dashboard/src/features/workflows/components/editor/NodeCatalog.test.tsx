@@ -69,6 +69,17 @@ describe("NodeCatalog palette", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("no longer offers Notification or AI agent, not even greyed out", () => {
+    renderCatalog();
+
+    expect(screen.queryByText("Notification")).not.toBeInTheDocument();
+    expect(screen.queryByText("AI agent")).not.toBeInTheDocument();
+    const disabled = screen
+      .queryAllByRole("button")
+      .filter((button) => (button as HTMLButtonElement).disabled);
+    expect(disabled).toHaveLength(0);
+  });
+
   it("no longer offers Human Review or Check Information", () => {
     renderCatalog();
 
