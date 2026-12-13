@@ -49,3 +49,6 @@ logs/
 /output/
 /samples/
 /screenshots/
+
+# Tesseract language packs fetched by backend/scripts/fetch_ocr_languages.py
+backend/tessdata/

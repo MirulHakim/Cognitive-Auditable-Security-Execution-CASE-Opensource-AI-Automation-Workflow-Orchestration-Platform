@@ -229,6 +229,81 @@ def restart_stack(pg_urls: PgUrls) -> Callable[[], Any]:
 
 
 @pytest.fixture
+def fence(pg_urls: PgUrls):
+    """Install the checkpoint triggers for one Phase 1 test, then remove them.
+
+    The triggers are installed here rather than session-wide on purpose: with
+    the flag off the app writes checkpoints without a lease, so an active
+    fence would reject every run in the rest of the suite.
+    """
+    from src.storage.fence_setup import ensure_fence
+
+    ensure_fence(pg_urls.owner)
+    try:
+        yield
+    finally:
+        with psycopg.connect(pg_urls.owner, autocommit=True) as owner:
+            owner.execute("DROP TRIGGER IF EXISTS case_checkpoints_fence ON checkpoints")
+            owner.execute(
+                "DROP TRIGGER IF EXISTS case_checkpoint_blobs_fence ON checkpoint_blobs"
+            )
+            owner.execute(
+                "DROP TRIGGER IF EXISTS case_checkpoint_writes_fence ON checkpoint_writes"
+            )
+
+
+@dataclass
+class FencedStack:
+    db: Database
+    templates: TemplateRepo
+    template_service: TemplateService
+    instances: InstanceRepo
+    instance_service: InstanceService
+    engine: WorkflowEngine
+    llm: StubLlm
+    leases: Any
+    saver: Any
+
+
+@pytest.fixture
+async def fenced(pg_urls: PgUrls, db: Database, fence) -> AsyncIterator[FencedStack]:
+    """The real fenced stack: FencedPostgresSaver, lease repo, probe green."""
+    from src.workflow.fenced_saver import FencedPostgresSaver, assert_fence_available
+    from src.workflow.lease_repo import LeaseRepo
+
+    async with FencedPostgresSaver.from_conn_string(pg_urls.app) as saver:
+        await assert_fence_available(saver, ttl_seconds=60)
+        client = StubLlm()
+        audit = AuditService(PostgresAuditRepository(db))
+        templates = TemplateRepo(db)
+        instances = InstanceRepo(db)
+        engine = WorkflowEngine(checkpointer=saver, llm=client, vault=None)
+        leases = LeaseRepo(db, ttl_seconds=60, owner="test-owner")
+        service = InstanceService(
+            db,
+            templates,
+            instances,
+            engine,
+            client,
+            vault=None,
+            audit=audit,
+            leases=leases,
+            fence_enabled=True,
+        )
+        yield FencedStack(
+            db=db,
+            templates=templates,
+            template_service=TemplateService(db, templates, client, audit),
+            instances=instances,
+            instance_service=service,
+            engine=engine,
+            llm=client,
+            leases=leases,
+            saver=saver,
+        )
+
+
+@pytest.fixture
 def user() -> CurrentUser:
     return CurrentUser(
         user_id="u-operator",

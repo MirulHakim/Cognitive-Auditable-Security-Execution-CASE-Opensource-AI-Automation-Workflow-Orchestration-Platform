@@ -254,7 +254,7 @@ One `AuditAction` enum in `catalogue.py`, each mapped to its `event_type`. Unkno
 | Standardization | `MESSAGE_STANDARDIZED`, `STANDARDIZATION_FAILED` | SYSTEM_ACTION | Standardization |
 | | `DATA_STANDARDIZED` *(reserved for future resources; not emitted in the MVP)* | SYSTEM_ACTION | Standardization |
 | AI | `AI_TEMPLATE_SELECTED`, `AI_TEMPLATE_NO_MATCH`, `AI_TEMPLATE_DRAFTED`, `AI_CONTENT_GENERATED` | AI_DECISION | AI Classification / Workflow Engine |
-| Template | `TEMPLATE_MANUALLY_SELECTED`, `TEMPLATE_REQUESTED`, `TEMPLATE_CREATED`, `TEMPLATE_DEACTIVATED`, `EXECUTION_TEMPLATE_MODIFIED`, `REQUEST_UNSUPPORTED` | USER_ACTION | Workflow Engine / template store |
+| Template | `TEMPLATE_MANUALLY_SELECTED`, `TEMPLATE_REQUESTED`, `TEMPLATE_CREATED`, `TEMPLATE_DEACTIVATED`, `TEMPLATE_DELETED`, `EXECUTION_TEMPLATE_MODIFIED`, `REQUEST_UNSUPPORTED` | USER_ACTION | Workflow Engine / template store |
 | | `TEMPLATE_APPROVED`, `TEMPLATE_REJECTED`, `TEMPLATE_UPDATED`, `TEMPLATE_ACTIVATED` *(v1.4)* | USER_ACTION | Workflow Engine / template store |
 | | `TEMPLATE_INSTANTIATED` | SYSTEM_ACTION | Workflow Engine |
 | | `EXECUTION_TEMPLATE_MODIFY_REJECTED` | SECURITY_EVENT | Workflow Engine |
@@ -282,6 +282,7 @@ One `AuditAction` enum in `catalogue.py`, each mapped to its `event_type`. Unkno
 | `AI_TEMPLATE_DRAFTED` | `template_id`, `template_version`, `template_hash`, `prompt_hash` |
 | `TEMPLATE_CREATED` | `template_id`, `template_version`, `template_hash`, `origin` (`MANUAL` \| `AI_DRAFTED`); optional `based_on_version` (new version of an approved template) |
 | `TEMPLATE_DEACTIVATED` | `template_id`, `template_version`, `reason_code` |
+| `TEMPLATE_DELETED` | `template_id`, `lineage_id`, `reason_code` |
 | `TEMPLATE_APPROVED` | `template_id`, `template_version`, `template_hash`, `self_approved` (bool: approver is the creator) |
 | `TEMPLATE_REJECTED` | `template_id`, `template_version`, `reason_code` (a code, never the comment text), `comment_hash` (optional) |
 | `TEMPLATE_UPDATED` | `template_id`, `template_version`, `previous_hash`, `template_hash`, `changed_fields` (names only); drafts only |

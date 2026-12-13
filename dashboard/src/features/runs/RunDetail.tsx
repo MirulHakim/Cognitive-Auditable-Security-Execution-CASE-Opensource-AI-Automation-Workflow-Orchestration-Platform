@@ -99,6 +99,13 @@ const STEP_ICON: Partial<Record<StepType, React.ComponentType<{ className?: stri
 
 const TERMINAL = ["COMPLETED", "REJECTED", "CANCELLED", "FAILED"];
 
+/** "2.0 MB" / "12 KB": the size of the file chosen for this intake step. */
+function formatFileSize(bytes: number): string {
+  return bytes >= 1024 * 1024
+    ? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+    : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
 /**
  * The ingress layer names a Telegram sender "tg:<id>", so an AI answer can
  * carry that form. The whitelist and the Bot API use the bare id, so drop
@@ -378,7 +385,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
 
   const submitIntake = async () => {
     if (!intakeFile) {
-      setDocError("Choose a PDF, JPG or PNG file first.");
+      setDocError("Choose a PDF, Word, Excel, JPG or PNG file first.");
       return;
     }
     setUploading(true);
@@ -569,7 +576,10 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       </section>
 
       {pendingApproval && instance.status === "PAUSED" && pendingApproval.kind === "intake" && (
-        <section className="rounded-xl border border-demo/40 bg-demo/10 p-5">
+        <section
+          data-testid="intake-step"
+          className="rounded-xl border border-demo/40 bg-demo/10 p-5"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-demo flex items-center gap-2">
               <FiUploadCloud className="w-4 h-4" />
@@ -583,13 +593,20 @@ export const RunDetail: React.FC<RunDetailProps> = ({
           <div className="mt-3 rounded-lg border border-demo/30 bg-surface p-4">
             <p className="text-sm font-medium text-primary">{pendingApproval.step.name}</p>
             <p className="mt-1 text-xs text-muted">{pendingApproval.step.description}</p>
+            <p className="mt-2 text-[11px] text-secondary">
+              A document is required to continue.
+            </p>
             {pendingApproval.instruction && (
-              <p className="mt-2 text-[11px] text-demo">
+              <p className="mt-1 text-[11px] text-demo">
                 AI will read: {pendingApproval.instruction}
               </p>
             )}
             <p className="mt-1 text-[10px] text-faint uppercase tracking-wider">
               Accepts {pendingApproval.acceptedFileTypes.join(" / ")}
+            </p>
+            <p className="mt-1 text-[10px] text-faint">
+              PDFs use their text layer. JPG/PNG use OCR (English and Malay).
+              Word and Excel are read directly.
             </p>
           </div>
 
@@ -598,6 +615,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2">
                 <input
                   type="file"
+                  aria-label="Execution document"
                   accept={pendingApproval.acceptedFileTypes
                     .map((type) => `.${type === "jpeg" ? "jpg" : type}`)
                     .join(",")}
@@ -620,8 +638,11 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               </div>
 
               <p className="mt-2 text-[11px] text-demo/80">
-                The run does not continue until the file has been read. PDFs use their
-                text layer; JPG/PNG use OCR; the extracted text is then read by the AI.
+                {uploading
+                  ? "Reading the file… the run stays paused until the reading finishes."
+                  : intakeFile
+                    ? `${intakeFile.name} (${formatFileSize(intakeFile.size)}) is ready. The run continues only after this step's upload is read.`
+                    : "Choose the document for this step. The run does not continue until the file has been read."}
               </p>
             </>
           ) : (
@@ -924,6 +945,20 @@ export const RunDetail: React.FC<RunDetailProps> = ({
             const readText = typeof run?.result.text === "string" ? run.result.text : "";
             const readFileName =
               typeof run?.result.fileName === "string" ? run.result.fileName : "the uploaded file";
+            // How the file was read, and how much a person should trust it.
+            // A confidence number is a hint, never proof the text is right.
+            const readMethod =
+              typeof run?.result.method === "string" ? run.result.method : "";
+            const readLanguage =
+              typeof run?.result.language === "string" ? run.result.language : "";
+            const readConfidence =
+              typeof run?.result.confidence === "number" ? run.result.confidence : null;
+            const readLowConfidence = run?.result.lowConfidence === true;
+            const readTruncated = run?.result.truncated === true;
+            const readChars =
+              typeof run?.result.chars === "number" ? run.result.chars : null;
+            const readTotalChars =
+              typeof run?.result.totalChars === "number" ? run.result.totalChars : null;
             const Icon = STEP_ICON[step.type] ?? FiFileText;
 
             return (
@@ -978,6 +1013,39 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                       <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-relaxed text-secondary">
                         {readText}
                       </pre>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-faint">
+                        <span className="uppercase tracking-wider">
+                          {readMethod === "ocr" ? "OCR" : readMethod || "Text"}
+                        </span>
+                        {readLanguage && <span>Language: {readLanguage}</span>}
+                        {readConfidence !== null ? (
+                          <span className={readLowConfidence ? "text-warning" : ""}>
+                            Confidence: {readConfidence.toFixed(1)}%
+                            {readLowConfidence ? " (low — check the text)" : ""}
+                          </span>
+                        ) : (
+                          readMethod === "ocr" && (
+                            <span className="text-warning">
+                              Confidence: not reported — check the text
+                            </span>
+                          )
+                        )}
+                        {readTruncated && readChars !== null && readTotalChars !== null ? (
+                          <span className="text-warning">
+                            Truncated: first {readChars.toLocaleString()} of{" "}
+                            {readTotalChars.toLocaleString()} characters
+                          </span>
+                        ) : (
+                          readTotalChars !== null && (
+                            <span>{readTotalChars.toLocaleString()} characters</span>
+                          )
+                        )}
+                      </div>
+                      {readMethod === "ocr" && (
+                        <p className="mt-1 text-[10px] text-faint">
+                          OCR text can contain errors. Read it before you approve the run.
+                        </p>
+                      )}
                     </div>
                   )}
                 </div>

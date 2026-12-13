@@ -222,6 +222,7 @@ export const ConnectorNode: React.FC<ConnectorNodeProps> = ({
   return (
     <div
       ref={nodeRef}
+      data-node-id={node.id}
       onMouseDown={handleMouseDown}
       onDoubleClick={handleDoubleClick}
       style={{

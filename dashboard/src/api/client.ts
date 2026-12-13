@@ -455,6 +455,8 @@ export interface TemplateFilters {
   origin?: string;
   status?: string;
   is_active?: string;
+  /** "true" lists only archived workflows; the normal list hides them. */
+  archived?: string;
 }
 
 export async function listTemplates(filters: TemplateFilters = {}): Promise<Template[]> {
@@ -633,12 +635,43 @@ export async function activateTemplate(id: string): Promise<Template> {
   return payload.template;
 }
 
+/**
+ * Archive one workflow. The template, its versions, its runs and the audit
+ * trail stay; the workflow leaves the normal list and cannot be started again.
+ */
+export async function archiveTemplate(id: string): Promise<Template> {
+  const payload = await request<{ template: Template }>(
+    `/api/templates/${encodeURIComponent(id)}/archive`,
+    { method: "POST" },
+  );
+  return payload.template;
+}
+
 /** Soft deactivation — never a physical delete. */
 export async function deactivateTemplate(id: string): Promise<Template> {
   const payload = await request<{ template: Template }>(`/api/templates/${id}`, {
     method: "DELETE",
   });
   return payload.template;
+}
+
+export interface PermanentDeleteResult {
+  deleted: true;
+  templateId: string;
+  lineageId: string;
+  versionsDeleted: number;
+}
+
+/**
+ * Physically removes one workflow lineage and every version in it. Execution
+ * history, Audit records and generated documents stay. The server refuses with
+ * 409 while a run is active.
+ */
+export function permanentDeleteTemplate(id: string): Promise<PermanentDeleteResult> {
+  return request<PermanentDeleteResult>(
+    `/api/templates/${encodeURIComponent(id)}/permanent`,
+    { method: "DELETE" },
+  );
 }
 
 /* ---------------- runs ---------------- */

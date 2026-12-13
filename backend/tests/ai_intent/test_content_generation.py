@@ -79,6 +79,11 @@ class _FakeInstances:
     async def step_runs(self, instance_id: str) -> list[dict]:
         return list(self.runs)
 
+    async def step_run_keys(
+        self, instance_id: str, *, session=None
+    ) -> set[tuple[str, str]]:
+        return {(str(run["step_id"]), str(run["status"])) for run in self.runs}
+
     async def get(
         self, instance_id: str, *, session=None, for_update: bool = False
     ) -> dict | None:

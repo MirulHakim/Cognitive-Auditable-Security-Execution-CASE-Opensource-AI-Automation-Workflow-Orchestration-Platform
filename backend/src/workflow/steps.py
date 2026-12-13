@@ -453,7 +453,7 @@ def intake_payload(state: dict[str, Any], step: dict[str, Any]) -> dict[str, Any
         "step": step,
         "acceptedFileTypes": step.get("acceptedFileTypes")
         or config.get("acceptedFileTypes")
-        or ["pdf", "jpg", "jpeg", "png"],
+        or ["pdf", "docx", "xlsx", "jpg", "jpeg", "png"],
         "instruction": config.get("instruction") or step.get("instruction"),
     }
 
@@ -473,6 +473,16 @@ def attachment_event(step: dict[str, Any], submission: dict[str, Any]) -> dict[s
             "fileHash": submission.get("fileHash"),
             "factCount": int(submission.get("factCount") or 0),
             "extractionStatus": submission.get("extractionStatus") or "SKIPPED",
+            # How the file was read. Stored on the step run so the Runs window
+            # can show it; never added to the audit event.
+            "pages": submission.get("pages"),
+            "totalChars": submission.get("totalChars"),
+            "truncated": bool(submission.get("truncated")),
+            "language": submission.get("language"),
+            "languagesRequested": submission.get("languagesRequested"),
+            "languageFallback": submission.get("languageFallback"),
+            "confidence": submission.get("confidence"),
+            "lowConfidence": submission.get("lowConfidence"),
         },
         by=submission.get("by"),
     )

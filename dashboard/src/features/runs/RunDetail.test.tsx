@@ -555,4 +555,186 @@ describe("RunDetail Gate 1 AI decision", () => {
     await screen.findByText(/Approval gate — step 2 of 4/);
     expect(screen.queryByTestId("ai-decision")).not.toBeInTheDocument();
   });
+
+  it("shows how an OCR upload was read, with confidence and truncation", async () => {
+    const chars = 12_000;
+    const totalChars = 18_000;
+    renderDetail(
+      withRuns(
+        [
+          {
+            runId: "r-1",
+            instanceId: "i-1",
+            stepId: "intake-1",
+            stepType: "intake",
+            status: "COMPLETED",
+            performedBy: "u-operator",
+            result: {
+              fileName: "aduan.png",
+              method: "ocr",
+              text: "Aduan kerosakan penghawa dingin",
+              language: "eng+msa",
+              confidence: 91.5,
+              lowConfidence: false,
+              truncated: true,
+              chars,
+              totalChars,
+              pages: 1,
+            },
+            startedAt: "2026-12-04T10:00:00Z",
+            finishedAt: "2026-12-04T10:01:00Z",
+          },
+        ],
+        {
+          instance: {
+            ...base.instance,
+            steps: [
+              ...base.instance.steps,
+              { id: "intake-1", name: "Upload the scan", type: "intake", description: "" },
+            ],
+          },
+        },
+      ),
+    );
+
+    await screen.findByText("Upload the scan");
+    expect(screen.getByText("Language: eng+msa")).toBeInTheDocument();
+    expect(screen.getByText("Confidence: 91.5%")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        `Truncated: first ${chars.toLocaleString()} of ${totalChars.toLocaleString()} characters`,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/OCR text can contain errors/),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the paused File Intake step with its own formats and instruction", async () => {
+    const intake = {
+      kind: "intake" as const,
+      instanceId: "i-1",
+      stepNumber: 2,
+      totalSteps: 4,
+      step: {
+        id: "intake-1",
+        name: "Upload the signed form",
+        type: "intake" as const,
+        description: "Attach the form for this case.",
+      },
+      acceptedFileTypes: ["pdf", "docx"],
+      instruction: "Read the signed form.",
+    };
+    renderDetail(
+      withRuns([], {
+        pendingApproval: intake,
+        instance: {
+          ...base.instance,
+          currentStep: "intake-1",
+          steps: [
+            ...base.instance.steps,
+            {
+              id: "intake-1",
+              name: "Upload the signed form",
+              type: "intake",
+              description: "Attach the form for this case.",
+            },
+          ],
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("intake-step");
+    expect(card).toHaveTextContent("Upload the signed form");
+    expect(card).toHaveTextContent("Attach the form for this case.");
+    expect(card).toHaveTextContent("A document is required to continue.");
+    expect(card).toHaveTextContent("Accepts pdf / docx");
+    expect(card).toHaveTextContent("AI will read: Read the signed form.");
+    // The upload interface belongs to this step, not to a gate.
+    expect(screen.queryByText(/Approval gate/)).not.toBeInTheDocument();
+  });
+
+  it("uploads the chosen document for this run and intake step", async () => {
+    const intake = {
+      kind: "intake" as const,
+      instanceId: "i-1",
+      stepNumber: 2,
+      totalSteps: 4,
+      step: {
+        id: "intake-1",
+        name: "Upload the signed form",
+        type: "intake" as const,
+        description: "",
+      },
+      acceptedFileTypes: ["pdf"],
+      instruction: null,
+    };
+    const detail = withRuns([], {
+      pendingApproval: intake,
+      instance: {
+        ...base.instance,
+        currentStep: "intake-1",
+        steps: [
+          ...base.instance.steps,
+          { id: "intake-1", name: "Upload the signed form", type: "intake", description: "" },
+        ],
+      },
+    });
+    api.uploadIntake.mockResolvedValue({
+      ...detail,
+      instance: { ...detail.instance, status: "COMPLETED", currentStep: null },
+      pendingApproval: null,
+    });
+    renderDetail(detail);
+    const user = userEvent.setup();
+    await screen.findByTestId("intake-step");
+
+    const file = new File(["%PDF-1.4"], "letter.pdf", { type: "application/pdf" });
+    await user.upload(screen.getByLabelText("Execution document"), file);
+    expect(screen.getByText(/letter.pdf \(/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Upload & read/ }));
+
+    expect(api.uploadIntake).toHaveBeenCalledWith("i-1", file);
+  });
+
+  it("marks a low-confidence OCR reading as something to check", async () => {
+    renderDetail(
+      withRuns(
+        [
+          {
+            runId: "r-2",
+            instanceId: "i-1",
+            stepId: "intake-1",
+            stepType: "intake",
+            status: "COMPLETED",
+            performedBy: "u-operator",
+            result: {
+              fileName: "blur.jpg",
+              method: "ocr",
+              text: "blurry text",
+              confidence: 24.5,
+              lowConfidence: true,
+              truncated: false,
+              chars: 11,
+              totalChars: 11,
+            },
+            startedAt: "2026-12-04T10:00:00Z",
+            finishedAt: "2026-12-04T10:01:00Z",
+          },
+        ],
+        {
+          instance: {
+            ...base.instance,
+            steps: [
+              ...base.instance.steps,
+              { id: "intake-1", name: "Upload the scan", type: "intake", description: "" },
+            ],
+          },
+        },
+      ),
+    );
+
+    await screen.findByText("Upload the scan");
+    expect(screen.getByText(/Confidence: 24.5% \(low — check the text\)/)).toBeInTheDocument();
+  });
 });

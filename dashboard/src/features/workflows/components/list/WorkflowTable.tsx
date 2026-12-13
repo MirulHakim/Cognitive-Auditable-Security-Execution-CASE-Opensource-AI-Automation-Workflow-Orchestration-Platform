@@ -9,6 +9,7 @@ import {
   FiArrowDown,
   FiZap,
   FiEye,
+  FiArchive,
   FiChevronLeft,
   FiChevronRight,
 } from "react-icons/fi";
@@ -26,6 +27,12 @@ export interface WorkflowItem {
   triggerType: string;
   /** Drives the review badge and blocks approving a rejected template. */
   reviewStatus: ReviewStatus;
+  /** Highest version of this logical workflow; shown in the row description. */
+  version?: number;
+  /** How many stored versions share this workflow's lineage. */
+  versionCount?: number;
+  /** Archived rows appear only in the archived view and cannot be changed. */
+  archived?: boolean;
 }
 
 interface WorkflowTableProps {
@@ -34,6 +41,10 @@ interface WorkflowTableProps {
   onDuplicate: (workflow: WorkflowItem) => void;
   onExportJson: (workflow: WorkflowItem) => void;
   onDelete: (id: string) => void;
+  /** Archive handler — leaves the workflow out of the normal list, history kept. */
+  onArchive?: (id: string) => void;
+  /** Permanent Delete handler — removes the whole lineage, history kept. */
+  onPermanentDelete?: (id: string) => void;
   /** Rename handler — when provided, a Rename item appears in the three-dots menu. */
   onRename?: (workflowId: string, newName: string) => void;
   onSelectWorkflow?: (workflowId: string) => void;
@@ -60,6 +71,8 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
   onDuplicate,
   onExportJson,
   onDelete,
+  onArchive,
+  onPermanentDelete,
   onRename,
   onNavigateToWorkflows,
   onReview,
@@ -209,7 +222,12 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
 
                     <td className="py-3 px-4">
                       <div className="flex items-center gap-2.5">
-                        {canMutate && item.reviewStatus !== "REJECTED" && (
+                        {item.archived && (
+                          <span className="px-1.5 py-0.5 rounded-full border border-strong bg-surface-hover text-[10px] font-medium text-muted">
+                            Archived
+                          </span>
+                        )}
+                        {canMutate && !item.archived && item.reviewStatus !== "REJECTED" && (
                           <button
                             type="button"
                             role="switch"
@@ -229,14 +247,14 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
                         )}
                         <span
                           className={`text-xs font-medium capitalize select-none ${
-                            !canMutate
+                            !canMutate || item.archived
                               ? "text-muted"
                               : isActive
                                 ? "text-success"
                                 : "text-danger"
                           }`}
                         >
-                          {item.status}
+                          {item.archived ? "archived" : item.status}
                         </span>
                         {item.reviewStatus === "PENDING" && (
                           <span className="px-1.5 py-0.5 rounded-full border border-warning/40 bg-warning/10 text-[10px] font-medium text-warning">
@@ -398,15 +416,43 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
               icon: FiDownload,
               onClick: () => onExportJson(activeMenu.item),
             },
-            // Only an approved template can be deactivated; a draft waits for
-            // review instead (P3.2 F6).
-            ...(activeMenu.item.reviewStatus === "APPROVED"
+            // Only an approved template can be deactivated or archived; a
+            // draft waits for review instead (P3.2 F6). Deactivate keeps the
+            // workflow in this list; Archive moves it to the archived view.
+            ...(activeMenu.item.reviewStatus === "APPROVED" && !activeMenu.item.archived
               ? [
                   {
                     label: "Deactivate",
                     icon: FiTrash2,
-                    variant: "danger" as const,
                     onClick: () => onDelete(activeMenu.item.id),
+                  },
+                ]
+              : []),
+            ...(onArchive &&
+            activeMenu.item.reviewStatus === "APPROVED" &&
+            !activeMenu.item.archived
+              ? [
+                  {
+                    label: "Archive",
+                    icon: FiArchive,
+                    variant: "danger" as const,
+                    onClick: () => {
+                      onArchive(activeMenu.item.id);
+                      setActiveMenu(null);
+                    },
+                  },
+                ]
+              : []),
+            ...(onPermanentDelete
+              ? [
+                  {
+                    label: "Permanently Delete",
+                    icon: FiTrash2,
+                    variant: "danger" as const,
+                    onClick: () => {
+                      onPermanentDelete(activeMenu.item.id);
+                      setActiveMenu(null);
+                    },
                   },
                 ]
               : []),

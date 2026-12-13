@@ -170,6 +170,7 @@ export const LogicNode: React.FC<LogicNodeProps> = ({
   return (
     <div
       ref={nodeRef}
+      data-node-id={node.id}
       onMouseDown={handleMouseDown}
       onDoubleClick={handleDoubleClick}
       style={{

@@ -30,6 +30,27 @@ def unprocessable(message: str, details: Any = None) -> WorkflowError:
     return WorkflowError(422, "UNPROCESSABLE", message, details)
 
 
+class OwnershipLost(WorkflowError):
+    """This worker's lease no longer owns the execution.
+
+    Raised by the fenced checkpointer (SQLSTATE 45001) and by the lease
+    verification in the instance service. It must never be handled as a
+    generic failure: a stale worker may not close, fail or seal a run that
+    another generation now owns.
+    """
+
+    def __init__(
+        self,
+        message: str = "This worker no longer owns the execution.",
+        details: Any = None,
+    ) -> None:
+        super().__init__(409, "WORKFLOW_OWNERSHIP_LOST", message, details)
+
+
+def ownership_lost(message: str = "This worker no longer owns the execution.", details: Any = None) -> OwnershipLost:
+    return OwnershipLost(message, details)
+
+
 def forbidden(message: str, details: Any = None) -> WorkflowError:
     return WorkflowError(403, "FORBIDDEN", message, details)
 
@@ -44,6 +65,8 @@ def invalid(message: str, code: str = "INVALID_REQUEST", details: Any = None) ->
 
 __all__ = [
     "WorkflowError",
+    "OwnershipLost",
+    "ownership_lost",
     "not_found",
     "conflict",
     "unprocessable",

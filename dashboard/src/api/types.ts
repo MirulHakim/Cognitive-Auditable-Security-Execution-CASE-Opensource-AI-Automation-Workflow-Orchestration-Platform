@@ -42,7 +42,7 @@ export interface NodeCapabilities {
 }
 
 /** File kinds an intake step may require. */
-export type FileType = "pdf" | "jpg" | "jpeg" | "png";
+export type FileType = "pdf" | "docx" | "xlsx" | "jpg" | "jpeg" | "png";
 export type Origin = "MANUAL" | "AI_DRAFTED";
 export type ReviewStatus = "PENDING" | "APPROVED" | "REJECTED";
 export type Role = "admin" | "operator" | "auditor";
@@ -264,6 +264,8 @@ export interface Review {
 
 export interface Template {
   templateId: string;
+  /** Stable logical workflow identity shared by every version of it. */
+  lineageId: string;
   name: string;
   version: number;
   steps: WorkflowStep[];
@@ -281,6 +283,9 @@ export interface Template {
   templateHash?: string | null;
   /** D6: the approved version this draft was based on, when it is a new version. */
   basedOnVersion?: number | null;
+  /** Set when the workflow was archived; archived workflows cannot run or be edited. */
+  archivedAt?: string | null;
+  archivedBy?: string | null;
 }
 
 export type InstanceStatus =
@@ -294,7 +299,12 @@ export type StepRunStatus = "COMPLETED" | "APPROVED" | "REJECTED" | "SIMULATED" 
 
 export interface WorkflowInstance {
   instanceId: string;
-  templateId: string;
+  /** Live template reference; null after a permanent template delete. */
+  templateId: string | null;
+  /** Original version id, kept after the template row is removed. */
+  historicalTemplateId?: string | null;
+  /** Original logical workflow id, kept after the template row is removed. */
+  templateLineageId?: string | null;
   templateName: string;
   templateVersion: number;
   steps: WorkflowStep[];

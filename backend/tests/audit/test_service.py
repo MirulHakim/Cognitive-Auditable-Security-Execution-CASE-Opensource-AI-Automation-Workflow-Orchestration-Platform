@@ -217,6 +217,7 @@ VALID = {
     "TEMPLATE_CREATED": {"template_id": "tpl-3", "template_version": 1, "template_hash": HASH_A,
                          "origin": "AI_DRAFTED"},
     "TEMPLATE_DEACTIVATED": {"template_id": "tpl-3", "template_version": 1, "reason_code": "OUTDATED"},
+    "TEMPLATE_DELETED": {"template_id": "tpl-3", "lineage_id": "lin-3", "reason_code": "OPERATOR_PERMANENT_DELETE"},
     "TEMPLATE_APPROVED": {"template_id": "tpl-3", "template_version": 1, "template_hash": HASH_A,
                           "self_approved": True},
     "TEMPLATE_REJECTED": {"template_id": "tpl-3", "template_version": 1, "reason_code": "INCOMPLETE_STEPS"},

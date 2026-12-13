@@ -20,6 +20,7 @@ import io
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -47,6 +48,13 @@ def _find_executable() -> str | None:
 
 
 TESSERACT = _find_executable()
+
+# The repository's fetched language packs, when `scripts/fetch_ocr_languages.py`
+# has been run. They are used through the application's own setting.
+TESSDATA_PACKS = Path(__file__).resolve().parents[2] / "tessdata"
+if not any(TESSDATA_PACKS.glob("*.traineddata")):
+    TESSDATA_PACKS = None
+
 REQUIRES_TESSERACT = pytest.mark.skipif(
     TESSERACT is None,
     reason=(
@@ -57,6 +65,9 @@ REQUIRES_TESSERACT = pytest.mark.skipif(
 
 # Plain capitals and spaces only: the default font renders them reliably.
 KNOWN_TEXT = "MAINTENANCE REPORT EQUIPMENT AIRCON LOCATION LEVEL 3"
+# Malay in Latin script, so the same font renders it.
+MALAY_TEXT = "ADUAN KEROSAKAN PENGAWA DINGIN DI ARAS TIGA"
+MIXED_TEXT = "MAINTENANCE REPORT ADUAN KEROSAKAN PENGAWA DINGIN"
 
 
 @pytest.fixture(autouse=True)
@@ -67,6 +78,8 @@ def _use_the_application_setting(monkeypatch: pytest.MonkeyPatch):
         return
     monkeypatch.setenv("CASE_TESSERACT_CMD", TESSERACT)
     monkeypatch.setenv("CASE_OCR_ENABLED", "true")
+    if TESSDATA_PACKS is not None:
+        monkeypatch.setenv("CASE_TESSDATA_DIR", str(TESSDATA_PACKS))
     ai_config.get_ai_settings.cache_clear()
     yield
     ai_config.get_ai_settings.cache_clear()
@@ -81,11 +94,13 @@ def _font(size: int = 48):
         return ImageFont.load_default(size=size)
 
 
-def _rendered(fmt: str, size: tuple[int, int] = (1100, 220)) -> bytes:
+def _rendered(
+    fmt: str, size: tuple[int, int] = (1100, 220), text: str = KNOWN_TEXT
+) -> bytes:
     from PIL import Image, ImageDraw
 
     image = Image.new("RGB", size, "white")
-    ImageDraw.Draw(image).text((30, 60), KNOWN_TEXT, fill="black", font=_font())
+    ImageDraw.Draw(image).text((30, 60), text, fill="black", font=_font())
     buffer = io.BytesIO()
     image.save(buffer, format=fmt)
     return buffer.getvalue()
@@ -94,10 +109,11 @@ def _rendered(fmt: str, size: tuple[int, int] = (1100, 220)) -> bytes:
 def _installed_languages() -> set[str]:
     if TESSERACT is None:
         return set()
+    command = [TESSERACT, "--list-langs"]
+    if TESSDATA_PACKS is not None:
+        command += ["--tessdata-dir", str(TESSDATA_PACKS)]
     try:
-        output = subprocess.run(
-            [TESSERACT, "--list-langs"], capture_output=True, text=True, timeout=20
-        )
+        output = subprocess.run(command, capture_output=True, text=True, timeout=20)
     except Exception:  # pragma: no cover - defensive
         return set()
     return {line.strip() for line in output.stdout.splitlines() if line.strip()}
@@ -131,7 +147,8 @@ def test_the_real_engine_reads_png_jpg_and_jpeg(
     reading = read_upload(file_name=file_name, mime_type=mime, data=_rendered(fmt))
 
     assert reading["method"] == "ocr"
-    assert reading["language"] == "eng"
+    # The application default asks for both supported packs.
+    assert reading["language"] in {"eng", "eng+msa"}
     assert "MAINTENANCE" in reading["text"].upper()
     assert reading["confidence"] is not None
     assert reading["confidence"] > 0
@@ -180,3 +197,81 @@ def test_malay_needs_its_language_data_and_never_claims_to_work_without_it() -> 
         assert failure.value.status_code == 503
     finally:
         file_reader._setting = original  # type: ignore[assignment]
+
+
+@REQUIRES_TESSERACT
+@pytest.mark.parametrize("language", ["msa", "eng+msa"])
+def test_the_real_engine_reads_malay(language: str) -> None:
+    """Real recognition of a Malay sentence, not just a configured language."""
+    from src.ai_intent import file_reader
+
+    if "msa" not in _installed_languages():
+        pytest.skip(
+            "Malay traineddata (msa) is not installed for this Tesseract: run "
+            "backend/scripts/fetch_ocr_languages.py, or install tesseract-ocr-msa"
+        )
+    data = _rendered("PNG", (1400, 220), MALAY_TEXT)
+    original = _with_language(language)
+    try:
+        reading = read_upload(file_name="aduan.png", mime_type="image/png", data=data)
+    finally:
+        file_reader._setting = original  # type: ignore[assignment]
+
+    assert reading["method"] == "ocr"
+    assert reading["language"] == language
+    assert reading["languageFallback"] is False
+    words = reading["text"].upper().split()
+    # The whole sentence must survive: missing Malay words would be the tell.
+    for expected in ("ADUAN", "KEROSAKAN", "PENGAWA", "DINGIN"):
+        assert expected in words
+    assert reading["confidence"] is not None
+    assert reading["lowConfidence"] is False
+
+
+@REQUIRES_TESSERACT
+def test_the_real_engine_reads_mixed_english_and_malay() -> None:
+    from src.ai_intent import file_reader
+
+    if "msa" not in _installed_languages():
+        pytest.skip(
+            "Malay traineddata (msa) is not installed for this Tesseract: run "
+            "backend/scripts/fetch_ocr_languages.py, or install tesseract-ocr-msa"
+        )
+    data = _rendered("PNG", (1600, 220), MIXED_TEXT)
+    original = _with_language("eng+msa")
+    try:
+        reading = read_upload(file_name="mixed.png", mime_type="image/png", data=data)
+    finally:
+        file_reader._setting = original  # type: ignore[assignment]
+
+    words = reading["text"].upper().split()
+    assert "MAINTENANCE" in words
+    assert "KEROSAKAN" in words
+    assert reading["language"] == "eng+msa"
+    assert reading["truncated"] is False
+    assert reading["totalChars"] == reading["chars"]
+
+
+@REQUIRES_TESSERACT
+def test_a_slow_run_is_bounded_by_the_timeout_setting() -> None:
+    """The timeout is a real bound: 0.001 s stops this page before it is read."""
+    from src.ai_intent import file_reader
+
+    original = file_reader._setting
+
+    def _configured(name: str, default: object) -> object:
+        if name == "ocr_timeout_seconds":
+            return 0.001
+        return original(name, default)
+
+    file_reader._setting = _configured  # type: ignore[assignment]
+    try:
+        with pytest.raises(FileReadError) as failure:
+            read_upload(
+                file_name="scan.png", mime_type="image/png", data=_rendered("PNG")
+            )
+    finally:
+        file_reader._setting = original  # type: ignore[assignment]
+
+    assert failure.value.code == "OCR_TIMEOUT"
+    assert failure.value.status_code == 503

@@ -28,6 +28,7 @@ vi.mock("../../../api/client", () => {
 
 const pending: Template = {
   templateId: "t-1",
+  lineageId: "l-1",
   name: "Refund draft",
   version: 1,
   steps: [

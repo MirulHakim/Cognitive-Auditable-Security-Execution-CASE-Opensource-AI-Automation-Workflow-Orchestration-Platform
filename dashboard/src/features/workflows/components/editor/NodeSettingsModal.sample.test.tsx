@@ -117,20 +117,68 @@ describe("File Intake sample document", () => {
     expect(onUpdateConfig).toHaveBeenCalledWith("intake-1", { sample: undefined });
   });
 
+  it("accepts Word and Excel in the file picker", () => {
+    renderModal();
+
+    expect(sampleInput().accept).toBe(".pdf,.docx,.xlsx,.jpg,.jpeg,.png");
+  });
+
+  it("uploads a Word sample and stores only its metadata", async () => {
+    const docx = {
+      id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.docx",
+      name: "laporan.docx",
+      mimeType:
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      bytes: 4096,
+    };
+    api.uploadWorkflowAttachment.mockResolvedValue(docx);
+    const { onUpdateConfig } = renderModal();
+    const user = userEvent.setup();
+
+    await user.upload(
+      sampleInput(),
+      new File(["PK"], "laporan.docx", { type: docx.mimeType }),
+    );
+
+    await waitFor(() =>
+      expect(onUpdateConfig).toHaveBeenCalledWith("intake-1", { sample: docx }),
+    );
+  });
+
+  it("uploads an Excel sample and stores only its metadata", async () => {
+    const xlsx = {
+      id: "cccccccccccccccccccccccccccccccc.xlsx",
+      name: "senarai.xlsx",
+      mimeType:
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      bytes: 8192,
+    };
+    api.uploadWorkflowAttachment.mockResolvedValue(xlsx);
+    const { onUpdateConfig } = renderModal();
+    const user = userEvent.setup();
+
+    await user.upload(
+      sampleInput(),
+      new File(["PK"], "senarai.xlsx", { type: xlsx.mimeType }),
+    );
+
+    await waitFor(() =>
+      expect(onUpdateConfig).toHaveBeenCalledWith("intake-1", { sample: xlsx }),
+    );
+  });
+
   it("rejects a file type the intake reader cannot read", () => {
     renderModal();
 
     fireEvent.change(sampleInput(), {
       target: {
-        files: [
-          new File(["x"], "notes.docx", {
-            type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-          }),
-        ],
+        files: [new File(["x"], "payload.exe", { type: "application/octet-stream" })],
       },
     });
 
-    expect(screen.getByRole("alert")).toHaveTextContent("Upload a PDF, JPG or PNG file.");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Upload a PDF, Word, Excel, JPG or PNG file.",
+    );
     expect(api.uploadWorkflowAttachment).not.toHaveBeenCalled();
   });
 
@@ -173,5 +221,62 @@ describe("File Intake sample document", () => {
     } as unknown as CanvasNodeData);
 
     expect(screen.queryByText("Sample Document (Optional)")).not.toBeInTheDocument();
+  });
+});
+
+describe("File Intake run configuration", () => {
+  it("states that the run waits for a required document", () => {
+    renderModal();
+
+    expect(screen.getByText("Run configuration")).toBeInTheDocument();
+    expect(
+      screen.getByText(/A document is required/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Accepted file formats")).toBeInTheDocument();
+  });
+
+  it("adds an accepted format to the step configuration", async () => {
+    const { onUpdateConfig } = renderModal(
+      intakeNode({ acceptedFileTypes: ["pdf"] }),
+    );
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("checkbox", { name: "DOCX" }));
+
+    expect(onUpdateConfig).toHaveBeenCalledWith("intake-1", {
+      acceptedFileTypes: ["pdf", "docx"],
+    });
+  });
+
+  it("removes an accepted format from the step configuration", () => {
+    const { onUpdateConfig } = renderModal(
+      intakeNode({ acceptedFileTypes: ["pdf", "png"] }),
+    );
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "PNG" }));
+
+    expect(onUpdateConfig).toHaveBeenCalledWith("intake-1", {
+      acceptedFileTypes: ["pdf"],
+    });
+  });
+
+  it("warns when no format is selected", () => {
+    renderModal(intakeNode({ acceptedFileTypes: [] }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Choose at least one allowed file type.",
+    );
+  });
+
+  it("saves the instruction the AI reads the document with", () => {
+    const { onUpdateConfig } = renderModal(intakeNode({ instruction: "" }));
+
+    fireEvent.change(screen.getByLabelText("What to look for"), {
+      target: { value: "Read the form." },
+    });
+
+    expect(onUpdateConfig).toHaveBeenCalledWith("intake-1", {
+      instruction: "Read the form.",
+    });
   });
 });

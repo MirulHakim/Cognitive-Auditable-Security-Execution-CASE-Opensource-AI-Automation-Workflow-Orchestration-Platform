@@ -2,7 +2,13 @@ import React from "react";
 import { FiSearch, FiFilter } from "react-icons/fi";
 
 /** Review-state chips, matching the states the template API exposes. */
-export type CategoryFilter = "all" | "approved" | "pending" | "rejected" | "ai";
+export type CategoryFilter =
+  | "all"
+  | "approved"
+  | "pending"
+  | "rejected"
+  | "ai"
+  | "archived";
 
 interface WorkflowSearchBarProps {
   searchQuery: string;
@@ -17,6 +23,7 @@ const CATEGORIES: { value: CategoryFilter; label: string }[] = [
   { value: "pending", label: "Pending" },
   { value: "rejected", label: "Rejected" },
   { value: "ai", label: "AI-drafted" },
+  { value: "archived", label: "Archived" },
 ];
 
 // UI-REGION: Search + review-state filter chips for the template list.

@@ -14,7 +14,12 @@ const row: WorkflowItem = {
   reviewStatus: "APPROVED",
 };
 
-function renderTable(canMutate: boolean, onToggleStatus = vi.fn()) {
+function renderTable(
+  canMutate: boolean,
+  onToggleStatus = vi.fn(),
+  onArchive = vi.fn(),
+  onPermanentDelete?: (id: string) => void,
+) {
   return render(
     <WorkflowTable
       workflows={[row]}
@@ -23,6 +28,8 @@ function renderTable(canMutate: boolean, onToggleStatus = vi.fn()) {
       onDuplicate={vi.fn()}
       onExportJson={vi.fn()}
       onDelete={vi.fn()}
+      onArchive={onArchive}
+      onPermanentDelete={onPermanentDelete}
       onNavigateToWorkflows={vi.fn()}
       onReview={vi.fn()}
     />,
@@ -111,5 +118,89 @@ describe("WorkflowTable", () => {
 
     expect(screen.getByText("Rejected")).toBeInTheDocument();
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+  });
+
+  it("offers Archive for an approved workflow", async () => {
+    const onArchive = vi.fn();
+    const user = userEvent.setup();
+    renderTable(true, vi.fn(), onArchive);
+
+    await user.click(
+      screen.getByRole("button", { name: "Actions for Refund approval" }),
+    );
+    await user.click(screen.getByText("Archive"));
+
+    expect(onArchive).toHaveBeenCalledWith("t-1");
+  });
+
+  it("offers Permanently Delete only when the caller can delete", async () => {
+    const onPermanentDelete = vi.fn();
+    const user = userEvent.setup();
+    renderTable(true, vi.fn(), vi.fn(), onPermanentDelete);
+
+    await user.click(
+      screen.getByRole("button", { name: "Actions for Refund approval" }),
+    );
+    await user.click(screen.getByText("Permanently Delete"));
+
+    expect(onPermanentDelete).toHaveBeenCalledWith("t-1");
+  });
+
+  it("does not offer Permanently Delete to a read-only auditor", () => {
+    renderTable(false);
+
+    expect(
+      screen.queryByRole("button", { name: "Actions for Refund approval" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("offers Permanently Delete in the archived view", async () => {
+    const onPermanentDelete = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <WorkflowTable
+        workflows={[{ ...row, status: "inactive", archived: true }]}
+        canMutate
+        onToggleStatus={vi.fn()}
+        onDuplicate={vi.fn()}
+        onExportJson={vi.fn()}
+        onDelete={vi.fn()}
+        onArchive={vi.fn()}
+        onPermanentDelete={onPermanentDelete}
+        onNavigateToWorkflows={vi.fn()}
+      />,
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "Actions for Refund approval" }),
+    );
+    await user.click(screen.getByText("Permanently Delete"));
+
+    expect(onPermanentDelete).toHaveBeenCalledWith("t-1");
+  });
+
+  it("shows an archived row without the toggle or the lifecycle actions", async () => {
+    const user = userEvent.setup();
+    render(
+      <WorkflowTable
+        workflows={[{ ...row, status: "inactive", archived: true }]}
+        canMutate
+        onToggleStatus={vi.fn()}
+        onDuplicate={vi.fn()}
+        onExportJson={vi.fn()}
+        onDelete={vi.fn()}
+        onArchive={vi.fn()}
+        onNavigateToWorkflows={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Archived")).toBeInTheDocument();
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "Actions for Refund approval" }),
+    );
+    expect(screen.queryByText("Archive")).not.toBeInTheDocument();
+    expect(screen.queryByText("Deactivate")).not.toBeInTheDocument();
   });
 });

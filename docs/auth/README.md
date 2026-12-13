@@ -56,7 +56,7 @@ audit trail.
 | Permission | Admin | Operator | Auditor |
 |---|:---:|:---:|:---:|
 | `template:read` | ✅ | ✅ | ✅ |
-| `template:create` / `generate` / `edit` / `deactivate` / `approve` | ✅ | ✅ | — |
+| `template:create` / `generate` / `edit` / `deactivate` / `delete` / `approve` | ✅ | ✅ | — |
 | `workflow:read` | ✅ | ✅ | ✅ |
 | `workflow:start` / `respond` / `cancel` | ✅ | ✅ | — |
 | `users:manage` | ✅ | — | — |
