@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FiPlay, FiRefreshCw, FiArrowRight } from "react-icons/fi";
 import {
   errorMessage,
@@ -9,6 +9,10 @@ import {
 import type { InstanceStatus, Template, WorkflowInstance } from "../../api/types";
 import { formatDateTime, timeAgo } from "../../lib/format";
 import { Select } from "../../components/Select";
+import { useAutoRefresh } from "../../hooks/useAutoRefresh";
+import { useSectionTour } from "../../components/tour/useTour";
+import { RUNS_TOUR, TOUR_SECTIONS } from "../../components/tour/tourSteps";
+import { notifyWorkspaceChanged, useWorkspaceChanged } from "../../lib/liveRefresh";
 import IncomingRequests from "./IncomingRequests";
 import { needsAttention, useIncomingRequests } from "./useIncomingRequests";
 import RunDetail from "./RunDetail";
@@ -59,8 +63,14 @@ export const RunsView: React.FC<RunsViewProps> = ({
   ]);
   const [busy, setBusy] = useState(false);
 
-  const refresh = useCallback(() => {
-    setLoading(true);
+  // One load at a time: a poll never stacks on a request already in flight.
+  const inFlight = useRef(false);
+
+  /** `quiet` is the background poll: no spinner, no error banner over good data. */
+  const load = useCallback((quiet: boolean) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    if (!quiet) setLoading(true);
     Promise.all([
       listInstances(),
       listTemplates({ status: "APPROVED", is_active: "true" }),
@@ -71,19 +81,39 @@ export const RunsView: React.FC<RunsViewProps> = ({
         setTemplateId((current) => current || nextTemplates[0]?.templateId || "");
         setError(null);
       })
-      .catch((caught) => setError(errorMessage(caught)))
-      .finally(() => setLoading(false));
+      .catch((caught) => {
+        if (!quiet) setError(errorMessage(caught));
+      })
+      .finally(() => {
+        inFlight.current = false;
+        if (!quiet) setLoading(false);
+      });
   }, []);
+
+  const refresh = useCallback(() => load(false), [load]);
 
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  // Runs change while the operator watches this list: keep it current.
+  useAutoRefresh(() => load(true), 8_000);
+
+  // A gate answer or a new request in another screen refreshes this list at once.
+  const refreshQuiet = useCallback(() => load(true), [load]);
+  useWorkspaceChanged(refreshQuiet);
 
   // Polled on both tabs: the badge stays current, and a request that
   // finishes refreshes the runs list.
   const [tab, setTab] = useState<"runs" | "requests">("runs");
   const requests = useIncomingRequests(refresh);
   const attention = requests.items.filter(needsAttention).length;
+
+  // Hold the walkthrough until the list has data: a card that opens on
+  // skeletons finds no targets and would mark the section seen for nothing.
+  useSectionTour(TOUR_SECTIONS.runs, RUNS_TOUR, {
+    enabled: !openInstanceId && !loading,
+  });
 
   const waitingLabel = useMemo(
     () => (instance: WorkflowInstance) => {
@@ -113,6 +143,7 @@ export const RunsView: React.FC<RunsViewProps> = ({
         }.`,
       );
       onOpenInstance(detail.instance.instanceId);
+      notifyWorkspaceChanged();
       refresh();
     } catch (caught) {
       setError(errorMessage(caught));
@@ -159,6 +190,7 @@ export const RunsView: React.FC<RunsViewProps> = ({
             <button
               type="button"
               onClick={() => setStartOpen(true)}
+              data-tour="runs-start"
               className="inline-flex min-h-11 flex-1 sm:flex-none items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast font-semibold text-xs shadow-sm shadow-accent-primary/40"
             >
               <FiPlay className="w-3.5 h-3.5" />
@@ -182,6 +214,7 @@ export const RunsView: React.FC<RunsViewProps> = ({
       <div
         role="tablist"
         aria-label="Runs or inbound requests"
+        data-tour="runs-tabs"
         className="flex items-center gap-1.5 border-b border-subtle"
       >
         {(
@@ -206,6 +239,7 @@ export const RunsView: React.FC<RunsViewProps> = ({
             {entry.id === "requests" && attention > 0 && (
               <span
                 data-testid="requests-badge"
+                data-tour="runs-attention"
                 aria-label={`${attention} need attention`}
                 className="inline-flex min-w-5 items-center justify-center rounded-full bg-warning/15 px-1.5 text-[10px] font-bold text-warning"
               >
@@ -223,7 +257,10 @@ export const RunsView: React.FC<RunsViewProps> = ({
           onOpenInstance={onOpenInstance}
         />
       ) : (
-      <div className="bg-surface border border-subtle rounded-xl overflow-hidden shadow-sm">
+      <div
+        data-tour="runs-table"
+        className="bg-surface border border-subtle rounded-xl overflow-hidden shadow-sm"
+      >
         <p className="px-4 pt-2 text-[10px] text-faint md:hidden">
           Swipe sideways to see every column.
         </p>

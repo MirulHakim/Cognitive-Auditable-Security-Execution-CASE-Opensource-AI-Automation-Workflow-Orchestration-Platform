@@ -18,9 +18,11 @@ import {
   FiDatabase,
   FiEdit2,
   FiShield,
+  FiDownload,
 } from "react-icons/fi";
 import {
   cancelInstance,
+  downloadInstanceDocument,
   errorMessage,
   getInstance,
   listWhitelist,
@@ -38,6 +40,10 @@ import type {
   WorkflowProvenance,
 } from "../../api/types";
 import { formatDateTime } from "../../lib/format";
+import { useAutoRefresh } from "../../hooks/useAutoRefresh";
+import { useSectionTour } from "../../components/tour/useTour";
+import { RUN_DETAIL_TOUR, TOUR_SECTIONS } from "../../components/tour/tourSteps";
+import { notifyWorkspaceChanged } from "../../lib/liveRefresh";
 import { WorkflowEditor } from "../workflows/WorkflowEditor";
 import { StatusBadge } from "./RunsView";
 
@@ -280,6 +286,8 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [detail, setDetail] = useState<InstanceDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [docError, setDocError] = useState<string | null>(null);
+  // Which document step is downloading now, so only its button shows progress.
+  const [downloadingStep, setDownloadingStep] = useState<string | null>(null);
   const [comments, setComments] = useState("");
   const [busy, setBusy] = useState(false);
   const [intakeFile, setIntakeFile] = useState<File | null>(null);
@@ -304,6 +312,30 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     setDetail(null);
     refresh();
   }, [refresh]);
+
+  const pollRefresh = useCallback(async () => {
+    try {
+      const next = await getInstance(instanceId);
+      setDetail(next);
+      setError(null);
+    } catch {
+      // Keep what is on screen; the next tick tries again.
+    }
+  }, [instanceId]);
+
+  // A running run moves on its own. Poll while it can still change, and stop
+  // once it is finished so a closed run costs nothing.
+  useAutoRefresh(
+    pollRefresh,
+    5_000,
+    detail === null || !TERMINAL.includes(detail.instance.status),
+  );
+
+  // The gates only exist once the detail has loaded, so the walkthrough waits
+  // for it. A run without a gate simply has fewer targets and fewer steps.
+  useSectionTour(TOUR_SECTIONS.runDetail, RUN_DETAIL_TOUR, {
+    enabled: detail !== null,
+  });
 
   const previewKey =
     detail?.pendingApproval && detail.pendingApproval.kind === "approval"
@@ -371,6 +403,8 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       });
       setDetail(updated);
       setComments("");
+      // The bell and the runs list show the new status now, not on the next tick.
+      notifyWorkspaceChanged();
       onNotice?.(
         approved
           ? `Run continued — now ${updated.instance.status.toLowerCase()}.`
@@ -394,6 +428,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       const updated = await uploadIntake(instanceId, intakeFile);
       setDetail(updated);
       setIntakeFile(null);
+      notifyWorkspaceChanged();
       onNotice?.(
         `File read — the run continued to ${updated.instance.status.toLowerCase()}.`,
       );
@@ -410,6 +445,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     try {
       const updated = await cancelInstance(instanceId);
       setDetail(updated);
+      notifyWorkspaceChanged();
       onNotice?.("Run cancelled; its history was kept.");
     } catch (caught) {
       setError(errorMessage(caught));
@@ -424,6 +460,19 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       await openInstanceDocument(instanceId, stepId);
     } catch (caught) {
       setDocError(errorMessage(caught));
+    }
+  };
+
+  /** Save the run's generated file with the name the server gives it. */
+  const saveDocument = async (stepId: string, fallbackName: string) => {
+    setDocError(null);
+    setDownloadingStep(stepId);
+    try {
+      await downloadInstanceDocument(instanceId, stepId, fallbackName);
+    } catch (caught) {
+      setDocError(errorMessage(caught));
+    } finally {
+      setDownloadingStep(null);
     }
   };
 
@@ -578,6 +627,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       {pendingApproval && instance.status === "PAUSED" && pendingApproval.kind === "intake" && (
         <section
           data-testid="intake-step"
+          data-tour="run-intake"
           className="rounded-xl border border-demo/40 bg-demo/10 p-5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -654,7 +704,10 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       )}
 
       {pendingApproval && instance.status === "PAUSED" && pendingApproval.kind === "approval" && (
-        <section className="rounded-xl border border-warning/40 bg-warning/10 p-5">
+        <section
+          data-tour={atGate1 ? "run-gate1" : "run-gate2"}
+          className="rounded-xl border border-warning/40 bg-warning/10 p-5"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-warning flex items-center gap-2">
               <FiClock className="w-4 h-4" />
@@ -930,7 +983,10 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         </section>
       )}
 
-      <section className="rounded-xl border border-subtle bg-surface p-5 shadow-sm">
+      <section
+        data-tour="run-timeline"
+        className="rounded-xl border border-subtle bg-surface p-5 shadow-sm"
+      >
         <h2 className="text-sm font-semibold text-primary">
           Execution timeline ({stepRuns.length} of {instance.steps.length} steps run)
         </h2>
@@ -995,13 +1051,32 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                       </span>
                     )}
                     {hasDocument && (
-                      <button
-                        type="button"
-                        onClick={() => void openDocument(step.id)}
-                        className="px-2 py-0.5 rounded border border-accent-primary/40 text-[10px] text-accent-primary hover:bg-accent-primary/10"
-                      >
-                        Open document
-                      </button>
+                      <span className="inline-flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void openDocument(step.id)}
+                          className="px-2 py-0.5 rounded border border-accent-primary/40 text-[10px] text-accent-primary hover:bg-accent-primary/10"
+                        >
+                          Open document
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void saveDocument(
+                              step.id,
+                              typeof run?.result.fileName === "string"
+                                ? run.result.fileName
+                                : step.name,
+                            )
+                          }
+                          disabled={downloadingStep === step.id}
+                          aria-label={`Download ${step.name} document`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-subtle text-[10px] text-secondary hover:bg-surface-hover disabled:opacity-60"
+                        >
+                          <FiDownload className="h-2.5 w-2.5" />
+                          {downloadingStep === step.id ? "Downloading…" : "Download"}
+                        </button>
+                      </span>
                     )}
                   </div>
                   <p className="mt-1 text-xs text-muted">{step.description}</p>
@@ -1060,6 +1135,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
           type="button"
           onClick={() => void cancel()}
           disabled={busy}
+          data-tour="run-cancel"
           className="min-h-11 w-full sm:w-auto px-4 py-2 rounded-lg border border-strong bg-surface text-xs text-secondary hover:bg-surface-hover disabled:opacity-60"
         >
           Cancel run

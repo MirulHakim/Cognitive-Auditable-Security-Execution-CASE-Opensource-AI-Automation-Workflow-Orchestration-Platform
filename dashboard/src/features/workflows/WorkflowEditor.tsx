@@ -36,6 +36,7 @@ import StartNode, {
 } from "./components/editor/nodes/StartNode";
 import NodeCatalogModal from "./components/editor/NodeCatalog";
 import NodeSettingsModal from "./components/editor/NodeSettingsModal";
+import { useCompactViewport } from "../../hooks/useCompactViewport";
 import WorkflowDetailsPanel from "./components/editor/WorkflowDetailsPanel";
 import { useSectionTour } from "../../components/tour/useTour";
 import { TOUR_SECTIONS, WORKFLOW_BUILDER_TOUR } from "../../components/tour/tourSteps";
@@ -776,12 +777,12 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   );
   const [nodes, setNodes] = useState<CanvasNodeData[]>(initialGraph.nodes);
   const [edges, setEdges] = useState<CanvasEdge[]>(initialGraph.edges);
-  const [settingsNodeId, setSettingsNodeId] = useState<string | null>(null);
-  // The docked right sidebar: nothing selected shows workflow details, a
-  // selected node shows its config. Selection is view state only, so it never
-  // marks the workflow dirty.
+  // The right sidebar: nothing selected shows workflow details, a selected node
+  // shows its config. Selection is view state only, so it never marks the
+  // workflow dirty. Below 768px the same panel is a slide-over, opened by a tap.
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [isPanelOpen, setIsPanelOpen] = useState(false);
+  const isCompact = useCompactViewport();
   // Node drags and canvas pans must not be read as a click on empty space.
   const suppressCanvasClick = useRef(false);
   const pointerDownAt = useRef<{ x: number; y: number } | null>(null);
@@ -1586,9 +1587,11 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
    */
   const showNodeInPanel = (id: string) => {
     setSelectedNodeId(id);
+    // From 768px the panel is docked, so it needs no opening. Below that it is
+    // a slide-over and must be brought in.
     if (
       typeof window !== "undefined" &&
-      window.matchMedia?.("(max-width: 1023px)").matches
+      window.matchMedia?.("(max-width: 767px)").matches
     ) {
       setIsPanelOpen(true);
     }
@@ -1684,15 +1687,17 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   const handleOpenSettings = (nodeId: string) => {
     // Start is a structural element, not a configurable step.
     if (nodeId === START_NODE_ID) return;
-    // Keep the panel and the double-click dialog on the same node.
+    // One details surface per viewport: the docked sidebar from 768px, the
+    // slide-over below it. A double-click never opens a second, stacked dialog.
     showNodeInPanel(nodeId);
-    setSettingsNodeId(nodeId);
   };
-  const handleCloseSettings = () => setSettingsNodeId(null);
 
-  const settingsNode = settingsNodeId
-    ? nodes.find((n) => n.id === settingsNodeId) ?? null
-    : null;
+  // A viewport that grows past the mobile breakpoint must not leave the
+  // slide-over open over the docked panel.
+  useEffect(() => {
+    if (!isCompact) setIsPanelOpen(false);
+  }, [isCompact]);
+
   const selectedNode = selectedNodeId
     ? nodes.find((n) => n.id === selectedNodeId) ?? null
     : null;
@@ -1984,7 +1989,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
             onClick={() => setIsPanelOpen((open) => !open)}
             aria-label="Toggle workflow panel"
             aria-expanded={isPanelOpen}
-            className="lg:hidden inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-strong bg-surface-hover/60 text-secondary hover:bg-surface-hover"
+            className="md:hidden inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-strong bg-surface-hover/60 text-secondary hover:bg-surface-hover"
             title="Workflow panel"
           >
             <FiSidebar className="w-4 h-4" />
@@ -2432,7 +2437,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
         data-testid="workflow-sidebar"
         className={`${
           isPanelOpen ? "flex" : "hidden"
-        } absolute inset-y-0 right-0 z-40 w-[min(20rem,100vw)] flex-col border-l border-subtle bg-surface shadow-2xl lg:static lg:z-auto lg:flex lg:w-80 lg:shadow-none`}
+        } absolute inset-y-0 right-0 z-40 w-[min(20rem,100vw)] flex-col border-l border-subtle bg-surface shadow-2xl md:static md:z-auto md:flex md:w-72 md:shadow-none lg:w-80`}
       >
         {selectedNode ? (
           <NodeSettingsModal
@@ -2465,16 +2470,6 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
         onSelectNode={handleSelectNode}
       />
 
-      {/* // UI-REGION: Node Settings Drawer (double-click config panel) */}
-      {settingsNode && (
-        <NodeSettingsModal
-          node={settingsNode}
-          onClose={handleCloseSettings}
-          onUpdateConfig={handleUpdateNodeConfig}
-          capabilities={capabilities}
-          nodes={nodes}
-        />
-      )}
     </div>
   );
 };

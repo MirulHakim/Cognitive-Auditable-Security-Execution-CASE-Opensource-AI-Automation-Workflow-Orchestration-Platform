@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
   cancelInstance: vi.fn(),
   uploadIntake: vi.fn(),
   openInstanceDocument: vi.fn(),
+  downloadInstanceDocument: vi.fn(),
   listWhitelist: vi.fn(),
 }));
 
@@ -22,6 +23,10 @@ vi.mock("../../api/client", () => ({
 // The canvas editor has its own tests; here it only has to receive the run and
 // report a save back.
 const editor = vi.hoisted(() => ({ props: null as null | Record<string, unknown> }));
+vi.mock("../../components/tour/useTour", () => ({
+  useSectionTour: () => ({ replay: () => undefined }),
+}));
+
 vi.mock("../workflows/WorkflowEditor", () => ({
   WorkflowEditor: (props: Record<string, unknown>) => {
     editor.props = props;
@@ -107,6 +112,47 @@ describe("RunDetail", () => {
     expect(screen.getByText("Sealed in the audit trail")).toBeInTheDocument();
     expect(screen.getByText("prov-1")).toBeInTheDocument();
     expect(screen.getByText(/Approval gate — step 2 of 4/)).toBeInTheDocument();
+  });
+
+  it("offers Open and Download for a generated document and saves it", async () => {
+    const user = userEvent.setup();
+    const detail = withRuns(
+      [
+        {
+          runId: "run-doc",
+          instanceId: "i-1",
+          stepId: "doc-1",
+          stepType: "document",
+          status: "COMPLETED",
+          performedBy: null,
+          result: { file: "/tmp/invoice.docx", fileName: "Invoice_Acme.docx" },
+          startedAt: "2026-12-04T10:00:00Z",
+          finishedAt: "2026-12-04T10:01:00Z",
+        },
+      ],
+      {
+        instance: {
+          ...base.instance,
+          steps: [
+            ...base.instance.steps,
+            { id: "doc-1", name: "Invoice", type: "document", description: "" },
+          ],
+        },
+        pendingApproval: null,
+      },
+    );
+    renderDetail(detail);
+
+    await screen.findByText("Refund case");
+    await user.click(screen.getByRole("button", { name: /Open document/ }));
+    expect(api.openInstanceDocument).toHaveBeenCalledWith("i-1", "doc-1");
+
+    await user.click(screen.getByRole("button", { name: /Download Invoice document/ }));
+    expect(api.downloadInstanceDocument).toHaveBeenCalledWith(
+      "i-1",
+      "doc-1",
+      "Invoice_Acme.docx",
+    );
   });
 
   it("answers Gate 1 through the shared run endpoint", async () => {
@@ -290,6 +336,15 @@ describe("RunDetail Gate 2 recipient choice", () => {
 
     expect(await screen.findByText(/AI suggested recipient/)).toBeInTheDocument();
     const select = screen.getByRole("combobox");
+    // The whitelist arrives after the detail: wait for its options before reading
+    // them, so a loaded test machine cannot race the dropdown.
+    await waitFor(() =>
+      expect(
+        within(select)
+          .getAllByRole("option")
+          .map((option) => option.textContent),
+      ).toContain("finance@example.com"),
+    );
     const options = within(select)
       .getAllByRole("option")
       .map((option) => option.textContent);

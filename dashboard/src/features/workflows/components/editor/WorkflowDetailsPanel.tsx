@@ -43,7 +43,7 @@ export const WorkflowDetailsPanel: React.FC<WorkflowDetailsPanelProps> = ({
           type="button"
           onClick={onHidePanel}
           aria-label="Close workflow panel"
-          className="lg:hidden p-1.5 rounded-lg text-muted hover:text-primary hover:bg-surface-hover"
+          className="md:hidden p-1.5 rounded-lg text-muted hover:text-primary hover:bg-surface-hover"
         >
           <FiX className="w-4 h-4" />
         </button>

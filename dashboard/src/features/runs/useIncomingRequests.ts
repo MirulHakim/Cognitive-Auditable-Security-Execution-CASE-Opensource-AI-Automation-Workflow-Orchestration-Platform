@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { errorMessage, listIngressRequests } from "../../api/client";
 import type { IngressRequest } from "../../api/types";
+import { WORKSPACE_CHANGED_EVENT } from "../../lib/liveRefresh";
 
-/** Poll quickly while something is being processed, slowly otherwise. */
-const BUSY_POLL_MS = 5_000;
-const IDLE_POLL_MS = 15_000;
+/** Poll quickly while something is being processed (or after a local action), slowly otherwise. */
+const BUSY_POLL_MS = 3_000;
+const IDLE_POLL_MS = 5_000;
 
 /** Outcomes where the whitelist refused the sender. */
 export const BLOCK_LABEL: Record<string, string> = {
@@ -29,6 +30,10 @@ export function needsAttention(item: IngressRequest): boolean {
  * Polls the caller's inbound Telegram/Gmail requests. The Runs page keeps it
  * running on either tab, so the Requests tab badge stays current and the runs
  * list refreshes when a request finishes.
+ *
+ * A local workspace action (a gate answer, a start, a cancel) also wakes it at
+ * once, so a request that settled because of that action does not wait for the
+ * next tick. The timer is replaced, never duplicated, on every wake.
  */
 export function useIncomingRequests(onSettled?: () => void): {
   items: IngressRequest[];
@@ -47,7 +52,17 @@ export function useIncomingRequests(onSettled?: () => void): {
     let cancelled = false;
     let timer: number | undefined;
 
+    const schedule = (delay: number) => {
+      if (cancelled) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => void load(), delay);
+    };
+
     const load = async () => {
+      if (document.visibilityState === "hidden") {
+        schedule(IDLE_POLL_MS);
+        return;
+      }
       let busy = false;
       try {
         const next = await listIngressRequests();
@@ -67,15 +82,22 @@ export function useIncomingRequests(onSettled?: () => void): {
         if (cancelled) return;
         setError(errorMessage(caught));
       }
-      if (!cancelled) {
-        timer = window.setTimeout(load, busy ? BUSY_POLL_MS : IDLE_POLL_MS);
-      }
+      schedule(busy ? BUSY_POLL_MS : IDLE_POLL_MS);
     };
+
+    // A local action may have changed a request: look again now.
+    const wake = () => {
+      if (cancelled) return;
+      window.clearTimeout(timer);
+      void load();
+    };
+    window.addEventListener(WORKSPACE_CHANGED_EVENT, wake);
 
     void load();
     return () => {
       cancelled = true;
-      if (timer !== undefined) window.clearTimeout(timer);
+      window.clearTimeout(timer);
+      window.removeEventListener(WORKSPACE_CHANGED_EVENT, wake);
     };
   }, []);
 

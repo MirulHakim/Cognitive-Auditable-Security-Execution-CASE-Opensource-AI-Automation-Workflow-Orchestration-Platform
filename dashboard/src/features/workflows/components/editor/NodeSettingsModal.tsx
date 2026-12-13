@@ -1309,7 +1309,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
         className={
           isPanel
             ? "flex min-h-0 flex-1 flex-col"
-            : "relative w-full sm:max-w-lg bg-surface border border-subtle rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col max-h-[90vh] z-10"
+            : "relative w-full sm:max-w-lg bg-surface border border-subtle rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col max-h-[90dvh] z-10"
         }
       >
         <div className="p-4 border-b border-subtle flex items-center justify-between shrink-0">

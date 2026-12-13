@@ -16,6 +16,7 @@ import {
   FiX,
 } from "react-icons/fi";
 import ConfirmModal from "../../components/ConfirmModal";
+import { useAutoRefresh } from "../../hooks/useAutoRefresh";
 import { useSectionTour } from "../../components/tour/useTour";
 import { DOCUMENTS_TOUR, TOUR_SECTIONS } from "../../components/tour/tourSteps";
 import {
@@ -78,13 +79,15 @@ function sampleValues(template: DocumentTemplate): Record<string, unknown> {
 }
 
 const DocumentsView: React.FC = () => {
-  useSectionTour(TOUR_SECTIONS.documents, DOCUMENTS_TOUR);
   const [data, setData] = useState<DocumentsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  // A background poll reloads the lists without the loading state, so the page
+  // does not flash every few seconds.
+  const silentReload = useRef(false);
   const [tab, setTab] = useState<Tab>("personal");
   const [formatFilter, setFormatFilter] = useState<FormatFilter>("ALL");
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -99,9 +102,14 @@ const DocumentsView: React.FC = () => {
   const [documentToDelete, setDocumentToDelete] = useState<GeneratedDocument | null>(null);
   const [deletingDocument, setDeletingDocument] = useState(false);
 
+  // Wait for the first list: a tour on skeletons finds no target.
+  useSectionTour(TOUR_SECTIONS.documents, DOCUMENTS_TOUR, { enabled: !loading });
+
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
+    const silent = silentReload.current;
+    silentReload.current = false;
+    if (!silent) setLoading(true);
     listDocuments()
       .then((payload) => {
         if (cancelled) return;
@@ -109,10 +117,10 @@ const DocumentsView: React.FC = () => {
         setLoadError(null);
       })
       .catch((error) => {
-        if (!cancelled) setLoadError(errorMessage(error));
+        if (!cancelled && !silent) setLoadError(errorMessage(error));
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled && !silent) setLoading(false);
       });
     return () => {
       cancelled = true;
@@ -138,10 +146,14 @@ const DocumentsView: React.FC = () => {
       : source.filter((item) => item.format === formatFilter);
   }, [tab, personalGenerated, workspaceGenerated, formatFilter]);
 
-  const refresh = () => {
-    setActionError(null);
+  const refresh = (silent = false) => {
+    if (!silent) setActionError(null);
+    silentReload.current = silent;
     setReloadKey((key) => key + 1);
   };
+
+  // Generated documents appear as runs finish, so the list keeps itself current.
+  useAutoRefresh(() => refresh(true), 15_000);
 
   const download = async (
     kind: "templates" | "generated",
@@ -254,7 +266,7 @@ const DocumentsView: React.FC = () => {
           </span>
           <button
             type="button"
-            onClick={refresh}
+            onClick={() => refresh()}
             className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-danger/20 px-3 text-danger hover:bg-danger/10"
           >
             <FiRefreshCw className="h-3 w-3" />
@@ -371,7 +383,7 @@ const DocumentsView: React.FC = () => {
           </h2>
           <button
             type="button"
-            onClick={refresh}
+            onClick={() => refresh()}
             disabled={loading}
             className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-[11px] text-muted hover:text-primary disabled:opacity-50"
           >
@@ -390,7 +402,10 @@ const DocumentsView: React.FC = () => {
             ))}
           </div>
         ) : templates.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-subtle bg-surface/60 px-4 py-10 text-center">
+          <div
+            data-tour="documents-empty"
+            className="rounded-xl border border-dashed border-subtle bg-surface/60 px-4 py-10 text-center"
+          >
             <FiFolder className="mx-auto h-6 w-6 text-faint" />
             <p className="mt-2 text-sm font-medium text-primary">
               No {tab === "personal" ? "personal" : "workspace"} templates
@@ -399,6 +414,13 @@ const DocumentsView: React.FC = () => {
             <p className="mt-1 text-xs text-muted">
               Upload a template with {"{{placeholders}}"} and they will appear here.
             </p>
+            <button
+              type="button"
+              onClick={() => setUploadOpen(true)}
+              className="mt-3 inline-flex min-h-11 items-center justify-center rounded-lg bg-accent-primary px-3.5 text-xs font-semibold text-accent-contrast hover:bg-accent-primary-hover"
+            >
+              Upload your first template
+            </button>
           </div>
         ) : (
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
