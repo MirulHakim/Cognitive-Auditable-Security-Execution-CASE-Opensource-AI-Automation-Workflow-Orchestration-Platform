@@ -122,8 +122,10 @@ const AiDecisionCard: React.FC<{ decision: AiDecision; templateName: string }> =
             <FiCpu className="w-3.5 h-3.5" />
             New template drafted by the AI
           </span>
+          {/* No percentage here: on a no-match the model's confidence is how
+              sure it is that nothing fits, not how close the best template was. */}
           <span className="rounded-full border border-subtle px-2 py-0.5 text-[11px] text-muted">
-            Best existing match: {percent}%
+            Draft · needs approval
           </span>
         </div>
         <p className="mt-2 text-sm font-medium text-primary">
@@ -143,6 +145,28 @@ const AiDecisionCard: React.FC<{ decision: AiDecision; templateName: string }> =
             <span className="font-semibold">Why this draft: </span>
             {decision.explanation}
           </p>
+        )}
+        {((decision.missingDetails?.length ?? 0) > 0 || decision.clarificationQuestion) && (
+          <div
+            data-testid="ai-missing-details"
+            className="mt-2 rounded-md border border-warning/30 bg-warning/10 p-2 text-xs text-warning"
+          >
+            {(decision.missingDetails?.length ?? 0) > 0 && (
+              <p>
+                <span className="font-semibold">The AI thinks these details are missing: </span>
+                {decision.missingDetails?.join(", ")}
+              </p>
+            )}
+            {decision.clarificationQuestion && (
+              <p className="mt-0.5">
+                <span className="font-semibold">Question for the sender: </span>
+                {decision.clarificationQuestion}
+              </p>
+            )}
+            <p className="mt-1 text-[10px] opacity-80">
+              Check whether you need these before approving.
+            </p>
+          </div>
         )}
         <p className="mt-2 text-[10px] text-faint">
           This draft runs once, for this request only. Approve it on the Workflows

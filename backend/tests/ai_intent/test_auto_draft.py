@@ -71,9 +71,11 @@ class _Instances:
         return {"instance": {"instanceId": kwargs.get("instance_id")}}
 
 
-def _extraction(*, missing: list[str] | None = None):
+def _extraction(*, missing: list[str] | None = None, question: str | None = None):
     return SimpleNamespace(
-        needs_clarification=bool(missing),
+        needs_clarification=bool(missing or question),
+        missingFields=list(missing or []),
+        clarificationQuestion=question,
         fields=lambda: {"location": "Jalan Ampang"},
     )
 
@@ -161,6 +163,8 @@ async def test_gate_1_explains_the_draft(extracted):
         "drafted": True,
         "noMatchExplanation": NO_MATCH_WHY,
         "draftName": "Beekeeping permit",
+        "missingDetails": [],
+        "clarificationQuestion": None,
     }
 
 
@@ -201,13 +205,35 @@ async def test_without_auto_draft_a_no_match_starts_nothing(extracted):
 
 
 @pytest.mark.anyio
-async def test_a_request_missing_details_is_not_drafted(extracted):
-    extracted["result"] = _extraction(missing=["location"])
+async def test_missing_details_are_drafted_and_shown_at_gate_1(extracted):
+    question = "What is your employee ID?"
+    extracted["result"] = _extraction(missing=["employee ID", "department"], question=question)
+    instances = _Instances()
+
+    result = await _start(_Templates(), instances)
+
+    # The sender cannot be asked from here; the approver decides at Gate 1.
+    assert result["status"] == "STARTED"
+    decision = instances.calls[0]["ai_decision"]
+    assert decision["missingDetails"] == ["employee ID", "department"]
+    assert decision["clarificationQuestion"] == question
+
+
+@pytest.mark.anyio
+async def test_a_request_too_short_to_read_is_not_drafted(extracted):
     templates, instances = _Templates(), _Instances()
 
-    result = await _start(templates, instances)
+    result = await start_request(
+        templates=templates,
+        instances=instances,
+        message=SimpleNamespace(source=MessageSource.TELEGRAM, subject=None, body_text="/start"),
+        user=_user(),
+        execution_id=str(uuid4()),
+        auto_draft_llm=object(),
+    )
 
     assert result["status"] == "NO_MATCH"
+    assert extracted["calls"] == 0
     assert templates.prompts == []
     assert instances.calls == []
 

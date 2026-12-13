@@ -58,9 +58,20 @@ from .state import (
 
 logger = logging.getLogger(__name__)
 
+def _operator_timeout_seconds(default: int = 120) -> int:
+    try:
+        value = int(os.getenv("INGRESS_OPERATOR_TIMEOUT_SECONDS", str(default)))
+    except ValueError:
+        return default
+    return value if 10 <= value <= 600 else default
+
+
 # A single operator may not hold the cycle longer than this. IMAP runs in a
 # worker thread and cannot be interrupted, but the loop stops waiting for it.
-OPERATOR_TIMEOUT_SECONDS = 60
+# An unmatched request may need several AI calls (classify, read the request,
+# draft a template, one repair), so the default leaves room for them; override
+# with INGRESS_OPERATOR_TIMEOUT_SECONDS (10-600).
+OPERATOR_TIMEOUT_SECONDS = _operator_timeout_seconds()
 
 # Catalogued in src/audit/catalogue.py (SYSTEM_ACTION, required details
 # {channel, error_code}). A runtime built without an AuditService still writes

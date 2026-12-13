@@ -12,10 +12,11 @@ offered to later requests until it is approved.
 With `auto_draft` (inbound Gmail/Telegram requests), a NO_MATCH drafts that
 template straight away instead of waiting for an operator: the same extraction,
 the same catalogue/business-rule validation, the same run-once rule. The run
-still stops at Gate 1, where the approver reads why no template fitted and why
-the draft does. When a draft cannot be made (the model is down, or the request
-lacks details only its sender could give), the request stays a plain NO_MATCH
-and the operator can still draft it by hand.
+still stops at Gate 1, where the approver reads why no template fitted, why
+the draft does, and any details the AI thinks the request is missing. When a
+draft cannot be made (the request is too short, the model is down, or the draft
+fails validation), the request stays a plain NO_MATCH and the operator can
+still draft it by hand.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 from uuid import UUID, uuid4
 
 from ..audit.catalogue import AuditAction
@@ -32,7 +33,7 @@ from ..security.models import CurrentUser
 from ..standardization.schemas import StandardMessage
 from ..workflow.config import get_workflow_settings
 from ..workflow.errors import WorkflowError, conflict, not_found
-from .extraction import ExtractionError, extract_request
+from .extraction import MIN_REQUEST_CHARS, ExtractionError, extract_request
 from .llm import LlmUnavailable
 from .matcher import EXPLANATION_LIMIT
 from .selection import audit_source, message_values
@@ -92,13 +93,34 @@ def _short(value: Any) -> str | None:
     return text or None
 
 
+MISSING_DETAILS_LIMIT = 10
+
+
+class AutoDraft(NamedTuple):
+    """A request draft made on NO_MATCH, and what Gate 1 shows about it."""
+
+    template: dict[str, Any]
+    facts: dict[str, str]
+    reason: Any
+    # What the AI thinks the request does not say, and the question it would
+    # ask the sender. Shown at Gate 1; the approver decides what to do.
+    missing: list[str]
+    question: str | None
+
+
 def drafted_decision_of(
-    decision: Mapping[str, Any], template: Mapping[str, Any], reason: Any
+    decision: Mapping[str, Any],
+    template: Mapping[str, Any],
+    reason: Any,
+    *,
+    missing: Sequence[str] = (),
+    question: str | None = None,
 ) -> dict[str, Any]:
     """Gate 1 for an AI draft: why no template fitted, and why this draft does.
 
-    `confidence` stays the best existing template's score, so the approver sees
-    how far the closest approved template was from this request.
+    `confidence` is kept as the matcher reported it; on a no-match the model's
+    confidence is how sure it is that nothing fits, so the dashboard does not
+    show it as a match score.
     """
     return {
         **ai_decision_of(decision),
@@ -107,6 +129,10 @@ def drafted_decision_of(
         "noMatchExplanation": decision.get("explanation"),
         "explanation": _short(reason) or DRAFT_EXPLANATION,
         "draftName": template.get("name"),
+        "missingDetails": [
+            item for item in (_short(value) for value in missing) if item
+        ][:MISSING_DETAILS_LIMIT],
+        "clarificationQuestion": _short(question),
     }
 
 
@@ -117,14 +143,22 @@ async def auto_draft(
     text: str,
     user: CurrentUser,
     execution_id: str,
-) -> tuple[dict[str, Any], dict[str, str], Any] | None:
+) -> AutoDraft | None:
     """Draft a PENDING template for one unmatched request, or None.
 
-    Returns (template, facts, reason). None means no draft could be made: the
-    model is unreachable or answered badly, the request lacks details that only
-    its sender could supply, or the draft failed validation. The caller then
-    keeps the plain NO_MATCH, which an operator can still draft by hand.
+    None means no draft could be made: the request is too short to read, the
+    model is unreachable or answered badly, or the draft failed validation. The
+    caller then keeps the plain NO_MATCH, which an operator can still draft by
+    hand.
+
+    Details the AI thinks are missing do not stop the draft: the sender cannot
+    be asked from here, and the run waits at Gate 1 anyway, so the approver sees
+    the missing details and the AI's question there and decides.
     """
+    if len((text or "").strip()) < MIN_REQUEST_CHARS:
+        # Nothing to read (e.g. Telegram's "/start"): never draft from it.
+        logger.info("request.auto_draft.skipped reason=TOO_SHORT")
+        return None
     try:
         extraction = await extract_request(text, llm)
     except ExtractionError as exc:
@@ -132,9 +166,6 @@ async def auto_draft(
         return None
     except LlmUnavailable as exc:
         logger.info("request.auto_draft.skipped reason=%s", exc.reason_code)
-        return None
-    if extraction.needs_clarification:
-        logger.info("request.auto_draft.skipped reason=NEEDS_CLARIFICATION")
         return None
 
     facts = extraction.fields()
@@ -154,7 +185,13 @@ async def auto_draft(
         # Defence in depth: a request draft never skips human review.
         logger.warning("request.auto_draft.refused reason=NOT_PENDING")
         return None
-    return template, facts, generated.get("reason")
+    return AutoDraft(
+        template=template,
+        facts=facts,
+        reason=generated.get("reason"),
+        missing=list(extraction.missingFields),
+        question=extraction.clarificationQuestion if extraction.needs_clarification else None,
+    )
 
 
 async def start_request(
@@ -216,12 +253,17 @@ async def start_request(
                 execution_id=run_id,
             )
             if made is not None:
-                template, facts, reason = made
-                draft_template_id = str(template["templateId"])
+                draft_template_id = str(made.template["templateId"])
                 # Each grounded fact is also a run input field, as for a
                 # hand-made draft, so a drafted validation step can execute.
-                run_input = {**run_input, **facts}
-                ai_decision = drafted_decision_of(decision, template, reason)
+                run_input = {**run_input, **made.facts}
+                ai_decision = drafted_decision_of(
+                    decision,
+                    made.template,
+                    made.reason,
+                    missing=made.missing,
+                    question=made.question,
+                )
                 drafted = True
         if draft_template_id is None:
             return {

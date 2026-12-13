@@ -260,7 +260,9 @@ describe("RunDetail Gate 1 AI decision", () => {
 
     const card = await screen.findByTestId("ai-decision");
     expect(card).toHaveTextContent("New template drafted by the AI");
-    expect(card).toHaveTextContent("Best existing match: 12%");
+    expect(card).toHaveTextContent("Draft · needs approval");
+    // On a no-match the model's confidence is not a match score.
+    expect(card).not.toHaveTextContent("12%");
     expect(card).toHaveTextContent("Beekeeping permit");
     expect(card).toHaveTextContent(
       "Why no existing template: None of the templates handle permits.",
@@ -268,6 +270,34 @@ describe("RunDetail Gate 1 AI decision", () => {
     expect(card).toHaveTextContent("Why this draft: The steps review the permit request.");
     expect(card).toHaveTextContent("This draft runs once, for this request only.");
     expect(card).not.toHaveTextContent("Chosen by the AI");
+    expect(screen.queryByTestId("ai-missing-details")).not.toBeInTheDocument();
+  });
+
+  it("warns the approver about details the AI thinks are missing", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.10",
+            explanation: "The steps review the leave application.",
+            intentLabel: "leave application",
+            method: "LLM",
+            drafted: true,
+            noMatchExplanation: "No template handles leave.",
+            draftName: "Annual leave",
+            missingDetails: ["employee ID", "department"],
+            clarificationQuestion: "What is your employee ID?",
+          },
+        },
+      }),
+    );
+
+    const missing = await screen.findByTestId("ai-missing-details");
+    expect(missing).toHaveTextContent(
+      "The AI thinks these details are missing: employee ID, department",
+    );
+    expect(missing).toHaveTextContent("Question for the sender: What is your employee ID?");
   });
 
   it("shows no AI card for a run started by hand", async () => {

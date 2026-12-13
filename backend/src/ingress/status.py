@@ -18,15 +18,17 @@ Every field is either an enum, a timestamp or a bounded error code.
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from psycopg.rows import dict_row
 
 from ..storage.database import Database
 from .config import IngressSettings
+from .identity import AI_REQUEST_KEY, instance_id_for
 from .state import (
     OPERATOR_CHANNELS,
     STATUS_ACTIVE,
@@ -205,9 +207,139 @@ async def build_status(
     }
 
 
+# ---------------------------------------------------------------------------
+# Recent requests: what happened to each inbound message, before a run exists
+# ---------------------------------------------------------------------------
+
+RECENT_REQUEST_LIMIT = 20
+RECENT_REQUEST_HOURS = 24
+
+# Where an in-flight AI request is, read from the audit events already written
+# under its execution id. The latest of these wins.
+STAGE_CLASSIFYING = "CLASSIFYING"
+STAGE_DRAFTING = "DRAFTING"
+STAGE_STARTING_RUN = "STARTING_RUN"
+STAGE_PROCESSING = "PROCESSING"
+_STAGE_BY_ACTION = {
+    "AI_TEMPLATE_SELECTED": STAGE_STARTING_RUN,
+    "AI_TEMPLATE_NO_MATCH": STAGE_DRAFTING,
+    "TEMPLATE_REQUESTED": STAGE_DRAFTING,
+    "TEMPLATE_CREATED": STAGE_STARTING_RUN,
+    "AI_TEMPLATE_DRAFTED": STAGE_STARTING_RUN,
+}
+
+
+async def recent_requests(
+    database: Database,
+    *,
+    workspace_id: str,
+    operator_id: str,
+    claim_stale_seconds: int,
+    operator_timeout_seconds: int,
+    limit: int = RECENT_REQUEST_LIMIT,
+) -> list[dict[str, Any]]:
+    """The operator's latest inbound messages and what became of each.
+
+    A message is visible from the moment it is claimed, so the operator can
+    see it being classified or drafted before any run exists, and can see one
+    that ended without a run (no match, blocked, failed). Like the status
+    payload, this never selects a message body, a sender or a credential: only
+    codes, counts, timestamps, run ids and the AI's short intent label.
+    """
+    async with database.connection() as conn:
+        async with conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                "SELECT claim_id, channel, status, attempts, outcome_code, last_error, "
+                "       execution_ids, claimed_at, updated_at, completed_at "
+                "  FROM ingress_message_claims "
+                " WHERE workspace_id = %s AND operator_id = %s "
+                "   AND claimed_at > now() - make_interval(hours => %s) "
+                " ORDER BY claimed_at DESC "
+                " LIMIT %s",
+                (workspace_id, operator_id, RECENT_REQUEST_HOURS, limit),
+            )
+            claims = list(await cur.fetchall())
+            # The AI request id is derived from the claim, so the AI events
+            # already written for it show how far an in-flight request got.
+            ai_ids = {
+                str(row["claim_id"]): instance_id_for(str(row["claim_id"]), AI_REQUEST_KEY)
+                for row in claims
+            }
+            stages: dict[str, str] = {}
+            labels: dict[str, str] = {}
+            if ai_ids:
+                await cur.execute(
+                    "SELECT DISTINCT ON (execution_id) execution_id, action "
+                    "  FROM audit_events "
+                    " WHERE execution_id = ANY(%s::text[]) AND action = ANY(%s::text[]) "
+                    " ORDER BY execution_id, seq DESC",
+                    (list(ai_ids.values()), list(_STAGE_BY_ACTION)),
+                )
+                stages = {
+                    str(row["execution_id"]): _STAGE_BY_ACTION[str(row["action"])]
+                    for row in await cur.fetchall()
+                }
+                # The intent label is written once, on the AI decision event.
+                await cur.execute(
+                    "SELECT execution_id, details->>'intent_label' AS intent_label "
+                    "  FROM audit_events "
+                    " WHERE execution_id = ANY(%s::text[]) "
+                    "   AND action IN ('AI_TEMPLATE_SELECTED', 'AI_TEMPLATE_NO_MATCH') "
+                    "   AND details->>'intent_label' IS NOT NULL",
+                    (list(ai_ids.values()),),
+                )
+                labels = {
+                    str(row["execution_id"]): str(row["intent_label"])
+                    for row in await cur.fetchall()
+                }
+
+    now = datetime.now(timezone.utc)
+    items: list[dict[str, Any]] = []
+    for row in claims:
+        claim_id = str(row["claim_id"])
+        ai_id = ai_ids[claim_id]
+        status = str(row["status"])
+        updated = row["updated_at"]
+        stage: str | None = None
+        stalled = False
+        retry_at: datetime | None = None
+        if status == "CLAIMED":
+            stage = stages.get(ai_id, STAGE_CLASSIFYING)
+            # The worker gave up waiting after its timeout; the claim is picked
+            # up again once it is stale.
+            age = (now - updated.astimezone(timezone.utc)).total_seconds() if updated else 0
+            stalled = age > operator_timeout_seconds
+            if updated is not None:
+                retry_at = updated.astimezone(timezone.utc) + timedelta(seconds=claim_stale_seconds)
+        raw_ids = row["execution_ids"]
+        if isinstance(raw_ids, str):
+            raw_ids = json.loads(raw_ids)
+        items.append(
+            {
+                "id": claim_id,
+                "channel": str(row["channel"]),
+                "label": CHANNEL_LABELS.get(str(row["channel"]), str(row["channel"])),
+                "status": status,
+                "stage": stage,
+                "stalled": stalled,
+                "retryAt": _iso(retry_at) if stalled else None,
+                "attempts": int(row["attempts"]),
+                "outcome": row["outcome_code"] or None,
+                "error": row["last_error"] or None,
+                "executionIds": [str(item) for item in (raw_ids or [])],
+                "intentLabel": labels.get(ai_id),
+                "receivedAt": _iso(row["claimed_at"]),
+                "updatedAt": _iso(updated),
+                "completedAt": _iso(row["completed_at"]),
+            }
+        )
+    return items
+
+
 __all__ = [
     "HEALTHY_STATES",
     "IngressStatusStore",
     "STALE_INTERVALS",
     "build_status",
+    "recent_requests",
 ]
