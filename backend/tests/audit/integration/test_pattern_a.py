@@ -21,13 +21,24 @@ from tests.audit.integration.conftest import run_sql
 pytestmark = [pytest.mark.anyio, pytest.mark.integration]
 
 
+# The details WHITELIST_ADDED requires today (catalogue.WhitelistChangeDetails).
+# These tests used {"sender_hash": ...} from before that schema existed; they
+# were skipped against the Docker database (port 5433), so nobody saw them fail.
+WHITELIST_DETAILS = {
+    "scope": "WORKSPACE",
+    "channel": "GMAIL",
+    "match_type": "EXACT",
+    "identifier_hash": HASH_A,
+}
+
+
 async def add_to_whitelist(tx, ws, audit, details=None):
     """What the whitelist code would do: change first, audit event last."""
     entry_id = uuid4()
     await tx.execute("INSERT INTO whitelist_entries VALUES (%s, %s, %s)", (entry_id, UUID(ws), HASH_A))
     await audit.log_event(workspace_id=ws, actor="u-1", role="ADMIN", action="WHITELIST_ADDED",
                           target=f"whitelist:{entry_id}", source="WEB_APP", outcome="SUCCESS",
-                          details=details or {"sender_hash": HASH_A}, session=tx)
+                          details=details or WHITELIST_DETAILS, session=tx)
 
 
 def whitelist_count(pg_urls, ws):
