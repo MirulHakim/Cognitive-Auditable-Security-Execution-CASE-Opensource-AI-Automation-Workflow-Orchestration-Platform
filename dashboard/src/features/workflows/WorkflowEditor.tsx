@@ -395,8 +395,14 @@ function orderedNodes(
   // ordering between them, so emit starters first: the backend requires the
   // opening step to be a starter regardless of where the card sits.
   const isStarter = (node: CanvasNodeData) => node.type.startsWith("trigger-");
+  // Gmail/Telegram close the flow (backend `terminal-last`). When a Document
+  // Generator and a send are both ready after the AI step, the document must
+  // be made first, wherever the two cards sit on the canvas.
+  const isTerminal = (node: CanvasNodeData) =>
+    Boolean(NODE_REGISTRY.find((item) => item.type === node.type)?.isTerminal);
   const byPosition = (a: CanvasNodeData, b: CanvasNodeData) =>
     Number(isStarter(b)) - Number(isStarter(a)) ||
+    Number(isTerminal(a)) - Number(isTerminal(b)) ||
     a.position.x - b.position.x ||
     a.position.y - b.position.y;
   const ready = nodes
