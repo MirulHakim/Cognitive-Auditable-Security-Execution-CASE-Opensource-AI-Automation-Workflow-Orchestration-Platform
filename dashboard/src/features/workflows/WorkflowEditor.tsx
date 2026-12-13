@@ -2248,34 +2248,6 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
             )}
           </svg>
 
-          {/* Empty State — nothing on the canvas yet; Start is the first node. */}
-          {nodes.length === 0 && (
-            <div
-              className="absolute top-0 left-0 -translate-x-1/2 -translate-y-1/2 pointer-events-auto"
-              style={{ left: 520, top: 180 }}
-            >
-              <div className="border border-dashed border-subtle rounded-2xl p-6 sm:p-8 bg-surface/80 backdrop-blur-sm text-center w-[min(20rem,calc(100vw-2rem))] shadow-2xl">
-                <div className="h-10 w-10 rounded-xl bg-accent-primary/10 border border-accent-primary/20 text-accent-primary flex items-center justify-center mx-auto mb-3">
-                  <FiZap className="w-5 h-5" />
-                </div>
-                <h3 className="text-sm font-semibold text-primary">
-                  Empty Pipeline Canvas
-                </h3>
-                <p className="text-xs text-muted mt-1 mb-4 leading-relaxed">
-                  Add the Start node first. Every run begins there.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setIsCatalogOpen(true)}
-                  className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast font-semibold text-xs transition-colors shadow-md shadow-accent-primary/40"
-                >
-                  <FiPlus className="w-4 h-4 stroke-[2.5]" />
-                  <span>Add First Node</span>
-                </button>
-              </div>
-            </div>
-          )}
-
           {/* Placed Nodes Layer */}
           <div className="relative z-20 pointer-events-auto">
             {nodes.map((node) => {
@@ -2421,6 +2393,33 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           {/* Wire-endpoint detachment now lives on the target ports themselves
               (LIFO grab) — see handleTargetPortMouseDown. */}
         </div>
+
+        {/* Empty State — nothing on the canvas yet; Start is the first node.
+            Outside the pan/zoom layer, so it stays centred in the visible
+            canvas whatever the pan, zoom or screen size. */}
+        {nodes.length === 0 && (
+          <div className="absolute inset-0 z-10 flex items-center justify-center p-4 pointer-events-none">
+            <div className="pointer-events-auto border border-dashed border-subtle rounded-2xl p-6 sm:p-8 bg-surface/80 backdrop-blur-sm text-center w-[min(20rem,100%)] shadow-2xl">
+              <div className="h-10 w-10 rounded-xl bg-accent-primary/10 border border-accent-primary/20 text-accent-primary flex items-center justify-center mx-auto mb-3">
+                <FiZap className="w-5 h-5" />
+              </div>
+              <h3 className="text-sm font-semibold text-primary">
+                Empty Pipeline Canvas
+              </h3>
+              <p className="text-xs text-muted mt-1 mb-4 leading-relaxed">
+                Add the Start node first. Every run begins there.
+              </p>
+              <button
+                type="button"
+                onClick={() => setIsCatalogOpen(true)}
+                className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast font-semibold text-xs transition-colors shadow-md shadow-accent-primary/40"
+              >
+                <FiPlus className="w-4 h-4 stroke-[2.5]" />
+                <span>Add First Node</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Floating Drop-To-Delete Trash Zone */}
         <div
