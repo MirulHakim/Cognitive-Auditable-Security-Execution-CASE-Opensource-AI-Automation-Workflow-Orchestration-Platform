@@ -34,6 +34,10 @@ interface SettingsConfig {
   outputScope?: DocumentScope;
   filenamePattern?: string;
   instructions?: string;
+  /** AI step only: what the model must do with the case. Required by the server. */
+  instruction?: string;
+  /** AI step only: 0 = strict, 1 = free. */
+  temperature?: number;
   isSecret?: boolean;
   operation?: string;
   method?: string;
@@ -550,11 +554,68 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
       );
     }
 
+    // The server reads only `instruction` and `temperature` for an AI step: it
+    // always sends the case details and always uses the model chosen in
+    // Workspace Settings, so no model or data-source field is offered here.
     if (isAgent) {
+      const instruction = config.instruction ?? "";
+      const temperature =
+        typeof config.temperature === "number" ? config.temperature : 0.2;
       return (
-        <div>
-          {renderTextField("model", "AI Model", "", "gpt-4o")}
-          {renderTextField("dataSource", "Data Source Reference", "", "Upload files or use the case details")}
+        <div className="space-y-4">
+          <div>
+            <label
+              htmlFor={`${node.id}-instruction`}
+              className="block text-[11px] uppercase tracking-wider text-muted font-semibold mb-1.5"
+            >
+              Instruction
+            </label>
+            <textarea
+              id={`${node.id}-instruction`}
+              value={instruction}
+              onChange={(event) => updateFieldValue("instruction", event.target.value)}
+              rows={5}
+              maxLength={4000}
+              placeholder="Summarise the case and list the facts an approver must check."
+              className="w-full rounded-lg border border-strong bg-background px-3 py-2 text-xs text-primary placeholder:text-faint focus:outline-none focus:border-accent-primary"
+            />
+            {instruction.trim() ? (
+              <p className="mt-1.5 text-[10px] text-faint">
+                The AI reads this together with the case details.
+              </p>
+            ) : (
+              <p className="mt-1.5 text-[10px] text-danger">
+                This AI step needs an instruction.
+              </p>
+            )}
+          </div>
+          <div>
+            <label
+              htmlFor={`${node.id}-temperature`}
+              className="block text-[11px] uppercase tracking-wider text-muted font-semibold mb-1.5"
+            >
+              Creativity
+            </label>
+            <input
+              id={`${node.id}-temperature`}
+              type="number"
+              min={0}
+              max={1}
+              step={0.1}
+              value={temperature}
+              onChange={(event) => {
+                const next = Number(event.target.value);
+                if (Number.isFinite(next)) {
+                  updateFieldValue("temperature", Math.min(1, Math.max(0, next)));
+                }
+              }}
+              className="w-24 rounded-lg border border-strong bg-background px-3 py-2 text-xs text-primary focus:outline-none focus:border-accent-primary"
+            />
+            <p className="mt-1.5 text-[10px] text-faint">0 = strict, 1 = free.</p>
+          </div>
+          <p className="text-[10px] text-faint">
+            The AI model is set in Workspace Settings.
+          </p>
         </div>
       );
     }

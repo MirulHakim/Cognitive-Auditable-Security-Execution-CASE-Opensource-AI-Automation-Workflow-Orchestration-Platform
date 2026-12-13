@@ -214,10 +214,10 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     icon: FiCpu,
     color: "text-accent-primary bg-accent-primary/10 border-accent-primary/20",
     badge: "MODEL",
+    // Only what the server reads for an AI step: the model comes from
+    // Workspace Settings and the case details are always sent.
     defaultConfig: {
-      model: "gpt-4o",
       temperature: 0.2,
-      dataSource: "case_input",
       instruction:
         "Summarise the case and list the facts an approver must check.",
     },
@@ -231,11 +231,9 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     icon: FiTerminal,
     color: "text-accent-primary bg-accent-primary/10 border-accent-primary/20",
     badge: "AUTONOMOUS",
+    // Runs the same single AI call as the LLM Reasoner; no rounds or tools.
     defaultConfig: {
-      model: "claude-3-5-sonnet",
-      maxIterations: 3,
-      tools: ["case_lookup"],
-      dataSource: "case_input",
+      temperature: 0.2,
       instruction: "Look into the case and suggest what to do next.",
     },
   },
