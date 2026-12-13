@@ -395,16 +395,17 @@ export const NODE_REGISTRY: NodeDefinition[] = [
   },
   {
     type: "intake",
-    category: "tools",
-        title: "File intake",
-    description: "Pauses for a PDF, Word, Excel or image the AI should read.",
+    // Sits under an AI step's left (before) port, like a data source.
+    category: "database",
+    title: "File intake",
+    description: "Asks for a file, then the AI reads it. Connect under an AI step.",
     icon: FiUploadCloud,
     color: "text-info bg-info/10 border-info/20",
     badge: "UPLOAD",
     order: 67,
     defaultConfig: {
-      description: "Pauses for a PDF, Word, Excel or image the AI should read.",
-      acceptedFileTypes: ["pdf", "jpg", "jpeg", "png"],
+      description: "Asks for a file, then the AI reads it.",
+      acceptedFileTypes: ["pdf", "docx", "xlsx", "jpg", "jpeg", "png"],
       instruction: "Read the uploaded document and extract the key details.",
     },
   },

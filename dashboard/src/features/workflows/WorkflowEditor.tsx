@@ -183,6 +183,9 @@ export async function loadNodeCapabilities(): Promise<NodeCapabilities> {
 }
 
 /** Cards with one input and one output, rendered by ManualStepNode. */
+/** Every format the intake reader can read (schemas.py acceptedFileTypes). */
+const INTAKE_FILE_TYPES = ["pdf", "docx", "xlsx", "jpg", "jpeg", "png"] as const;
+
 const MANUAL_UI_TYPES = new Set([
   "review",
   "validation",
@@ -289,6 +292,10 @@ const AI_TOOL_NODE_TYPES = new Set([
   "connector-http",
 ]);
 
+// Canvas types whose top-centre `tool` port pairs with an AI agent's bottom
+// `data` port. They run before the AI step and feed it.
+const AI_DATA_NODE_TYPES = new Set(["intake"]);
+
 interface EdgeEnds {
   fromNodeId: string;
   fromPort: string;
@@ -315,6 +322,29 @@ function normaliseToolEdge(
   const toIsTool = AI_TOOL_NODE_TYPES.has(toType);
   const isToolPort = (port: string) => port === "tool";
   const isAiToolPort = (port: string) => port === "data" || port === "gen";
+
+  // A data tool (File intake) hangs under the AI step's left `data` port and
+  // feeds it, so the wire always runs data tool → AI, from either end.
+  const fromIsData = AI_DATA_NODE_TYPES.has(fromType);
+  const toIsData = AI_DATA_NODE_TYPES.has(toType);
+  if (fromIsData && toIsAi && isToolPort(edge.fromPort) && isAiToolPort(edge.toPort)) {
+    return {
+      fromNodeId: edge.fromNodeId,
+      fromPort: "tool",
+      toNodeId: edge.toNodeId,
+      toPort: "data",
+      color: "var(--success)",
+    };
+  }
+  if (fromIsAi && toIsData && isAiToolPort(edge.fromPort) && isToolPort(edge.toPort)) {
+    return {
+      fromNodeId: edge.toNodeId,
+      fromPort: "tool",
+      toNodeId: edge.fromNodeId,
+      toPort: "data",
+      color: "var(--success)",
+    };
+  }
 
   if (
     fromIsAi &&
@@ -749,6 +779,9 @@ export function stepsFromGraph(
     if (typeof config.instruction === "string" && config.instruction) {
       step.instruction = config.instruction;
     }
+    // File intake has no format choice: it accepts every format the reader
+    // can read. The backend still requires the list, so it is always full.
+    if (node.type === "intake") config.acceptedFileTypes = [...INTAKE_FILE_TYPES];
     if (Array.isArray(config.acceptedFileTypes)) {
       const fileTypes = config.acceptedFileTypes.filter(
         (value): value is FileType =>
@@ -1825,6 +1858,9 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
       };
     }
     if (MANUAL_UI_TYPES.has(n.type)) {
+      // File intake's only port is top-centre, like the Document Generator.
+      if (portId === "tool")
+        return { x: n.position.x + measuredWidth / 2, y: n.position.y };
       return {
         x: portId === "output" ? n.position.x + measuredWidth : n.position.x,
         y: n.position.y + measuredHeight / 2,
@@ -2367,6 +2403,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
                     onStartConnection={handleStartConnection}
                     onConnectTarget={handleConnectTarget}
                     onTargetPortMouseDown={handleTargetPortMouseDown}
+                    onBiDiPortMouseDown={handleBiDiPortMouseDown}
                     toCanvasCoords={screenToCanvasCoords}
                     onOpenSettings={handleOpenSettings}
                     onDragStart={handleNodeDragStart}
