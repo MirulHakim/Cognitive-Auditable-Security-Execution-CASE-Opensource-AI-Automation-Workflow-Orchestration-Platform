@@ -235,7 +235,7 @@ export const RUN_DETAIL_TOUR: TourStep[] = [
   {
     id: "run-timeline",
     title: "One row per step",
-    body: "Each step shows its result, who ran it and when. A document step offers Open and Download, so you can inspect the file CASE made. The page polls while the run is live and stops when it finishes.",
+    body: "Each step shows its result, who ran it and when. A document step offers Open document. The Download document button at the top of the page saves the file, so you can read it before Gate 2 sends it on. The page polls while the run is live and stops when it finishes.",
     placement: "top",
   },
   {

@@ -490,16 +490,51 @@ interface AddRuleFormProps {
   onCreated: (entry: WhitelistEntry) => void;
 }
 
+/**
+ * A starting label, taken only from what the user typed.
+ * Telegram: the @username. Gmail: the local part. A numeric chat id has no
+ * readable name, so it gets no suggestion.
+ */
+export function suggestLabel(
+  channel: WhitelistChannel,
+  matchType: WhitelistMatchType,
+  identifier: string,
+): string {
+  const text = identifier.trim();
+  if (!text) return "";
+  if (channel === "TELEGRAM") {
+    if (text.startsWith("@")) return text;
+    if (/^\d+$/.test(text)) return "";
+    return `@${text}`;
+  }
+  if (matchType === "DOMAIN") return text.replace(/^@/, "");
+  return text.split("@")[0].trim();
+}
+
 const AddRuleForm: React.FC<AddRuleFormProps> = ({ scope, onCreated }) => {
   const [channel, setChannel] = useState<WhitelistChannel>("GMAIL");
   const [matchType, setMatchType] = useState<WhitelistMatchType>("EXACT");
   const [identifier, setIdentifier] = useState("");
   const [label, setLabel] = useState("");
+  // Once the user types in the label field, suggestions stop for this rule.
+  const [labelEdited, setLabelEdited] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const effectiveMatchType: WhitelistMatchType =
     channel === "TELEGRAM" ? "EXACT" : matchType;
+
+  const suggestedLabel = suggestLabel(channel, effectiveMatchType, identifier);
+
+  /** Fill the label from the identifier only while the user has not edited it. */
+  const applySuggestion = (
+    nextChannel: WhitelistChannel,
+    nextMatchType: WhitelistMatchType,
+    nextIdentifier: string,
+  ) => {
+    if (labelEdited) return;
+    setLabel(suggestLabel(nextChannel, nextMatchType, nextIdentifier));
+  };
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -521,6 +556,7 @@ const AddRuleForm: React.FC<AddRuleFormProps> = ({ scope, onCreated }) => {
       onCreated(entry);
       setIdentifier("");
       setLabel("");
+      setLabelEdited(false);
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {
@@ -555,8 +591,10 @@ const AddRuleForm: React.FC<AddRuleFormProps> = ({ scope, onCreated }) => {
             value={channel}
             onChange={(next) => {
               const nextChannel = next as WhitelistChannel;
+              const nextMatchType = nextChannel === "TELEGRAM" ? "EXACT" : matchType;
               setChannel(nextChannel);
-              if (nextChannel === "TELEGRAM") setMatchType("EXACT");
+              setMatchType(nextMatchType);
+              applySuggestion(nextChannel, nextMatchType, identifier);
               setError(null);
             }}
             className="w-full"
@@ -579,7 +617,9 @@ const AddRuleForm: React.FC<AddRuleFormProps> = ({ scope, onCreated }) => {
             value={effectiveMatchType}
             disabled={channel === "TELEGRAM"}
             onChange={(next) => {
-              setMatchType(next as WhitelistMatchType);
+              const nextMatchType = next as WhitelistMatchType;
+              setMatchType(nextMatchType);
+              applySuggestion(channel, nextMatchType, identifier);
               setError(null);
             }}
             ariaLabel="Match type"
@@ -614,6 +654,7 @@ const AddRuleForm: React.FC<AddRuleFormProps> = ({ scope, onCreated }) => {
           value={identifier}
           onChange={(event) => {
             setIdentifier(event.target.value);
+            applySuggestion(channel, effectiveMatchType, event.target.value);
             setError(null);
           }}
           placeholder={
@@ -640,10 +681,18 @@ const AddRuleForm: React.FC<AddRuleFormProps> = ({ scope, onCreated }) => {
           type="text"
           maxLength={128}
           value={label}
-          onChange={(event) => setLabel(event.target.value)}
-          placeholder="Finance Team"
+          onChange={(event) => {
+            setLabel(event.target.value);
+            setLabelEdited(true);
+          }}
+          placeholder={suggestedLabel || "Finance Team"}
           className="min-h-11 w-full rounded-lg border border-subtle bg-background px-3 text-sm text-primary placeholder:text-faint focus:border-accent-primary/40 focus:outline-none focus:ring-1 focus:ring-accent-primary/30"
         />
+        {!labelEdited && label && (
+          <p className="mt-1 text-[10px] text-faint">
+            Suggested from the sender. You can change it.
+          </p>
+        )}
       </div>
 
       {error && (
