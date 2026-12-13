@@ -15,7 +15,7 @@ from ..storage.database import Database
 from .schemas import iso_utc
 
 TEMPLATE_SELECT = """
-SELECT t.template_id, t.lineage_id, t.name, t.version, t.steps, t.origin, t.is_active,
+SELECT t.template_id, t.lineage_id, t.name, t.purpose, t.version, t.steps, t.origin, t.is_active,
        t.template_hash, t.based_on_version, t.created_by, t.created_at, t.updated_at,
        t.archived_at, t.archived_by,
        r.status AS review_status, r.reviewed_by, r.comments AS review_comments,
@@ -44,6 +44,8 @@ def template_to_json(row: dict[str, Any]) -> dict[str, Any]:
         # Falls back to the row id only for a row read before migration 019.
         "lineageId": str(row.get("lineage_id") or row["template_id"]),
         "name": row["name"],
+        # C4.2: optional; NULL for every template stored before the field existed.
+        "purpose": row.get("purpose"),
         "version": int(row["version"]),
         "steps": _steps(row["steps"]),
         "origin": row["origin"],
@@ -90,6 +92,7 @@ class TemplateRepo:
         *,
         name: str,
         steps: list[dict[str, Any]],
+        purpose: str | None = None,
         origin: str,
         created_by: str | None,
         review_status: str,
@@ -107,11 +110,21 @@ class TemplateRepo:
             row = await self._one(
                 conn,
                 "INSERT INTO workflow_templates "
-                "  (template_id, lineage_id, name, version, steps, origin, is_active, "
+                "  (template_id, lineage_id, name, purpose, version, steps, origin, is_active, "
                 "   template_hash, based_on_version, created_by) "
-                "VALUES (gen_random_uuid(), %s, %s, %s, %s::jsonb, %s, FALSE, %s, %s, %s) "
+                "VALUES (gen_random_uuid(), %s, %s, %s, %s, %s::jsonb, %s, FALSE, %s, %s, %s) "
                 "RETURNING template_id",
-                (lineage, name, version, json.dumps(steps), origin, template_hash, based_on_version, created_by),
+                (
+                    lineage,
+                    name,
+                    purpose,
+                    version,
+                    json.dumps(steps),
+                    origin,
+                    template_hash,
+                    based_on_version,
+                    created_by,
+                ),
             )
             assert row is not None
             await conn.execute(
@@ -264,13 +277,14 @@ class TemplateRepo:
         *,
         name: str,
         steps: list[dict[str, Any]],
+        purpose: str | None,
         template_hash: str,
         session: AsyncConnection,
     ) -> None:
         await session.execute(
-            "UPDATE workflow_templates SET name = %s, steps = %s::jsonb, template_hash = %s, "
-            "       updated_at = now() WHERE template_id = %s",
-            (name, json.dumps(steps), template_hash, template_id),
+            "UPDATE workflow_templates SET name = %s, purpose = %s, steps = %s::jsonb, "
+            "       template_hash = %s, updated_at = now() WHERE template_id = %s",
+            (name, purpose, json.dumps(steps), template_hash, template_id),
         )
 
     async def set_active(
@@ -348,7 +362,8 @@ class TemplateRepo:
         async with self._db.connection() as conn:
             rows = await self._all(
                 conn,
-                "SELECT template_id, steps FROM workflow_templates WHERE template_hash IS NULL",
+                "SELECT template_id, steps, purpose FROM workflow_templates "
+                " WHERE template_hash IS NULL",
             )
         return [dict(row) for row in rows]
 

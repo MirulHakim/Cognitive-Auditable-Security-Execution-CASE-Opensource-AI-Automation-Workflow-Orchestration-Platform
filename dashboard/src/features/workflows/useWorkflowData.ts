@@ -228,6 +228,7 @@ export function useWorkflowData() {
         () =>
           createTemplate({
             name: `${template.name} (Copy)`,
+            purpose: template.purpose ?? null,
             steps: template.steps.map((step) => ({ ...step })),
           }),
         `Copied ${template.name} — the copy is pending review and inactive.`,

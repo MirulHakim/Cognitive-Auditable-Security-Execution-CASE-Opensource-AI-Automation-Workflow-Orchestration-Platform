@@ -53,6 +53,24 @@ describe("NodeCatalog palette", () => {
     }
   });
 
+  it("offers Start first, and not when the canvas already has one", () => {
+    const { unmount } = render(
+      <NodeCatalog isOpen onClose={vi.fn()} onSelectNode={vi.fn()} />,
+    );
+    const cards = screen.getAllByRole("button").filter((button) =>
+      button.hasAttribute("draggable"),
+    );
+    expect(cards[0]).toHaveTextContent("Start");
+    unmount();
+
+    render(
+      <NodeCatalog isOpen onClose={vi.fn()} onSelectNode={vi.fn()} hasStart />,
+    );
+    expect(
+      screen.queryByText("Every run begins here. Add it first."),
+    ).not.toBeInTheDocument();
+  });
+
   it("shows the new human-step labels and keeps LLM Reasoner", () => {
     renderCatalog();
 

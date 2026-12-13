@@ -441,6 +441,13 @@ export const TemplateReviewPanel: React.FC<TemplateReviewPanelProps> = ({
                   </span>
                 </div>
 
+                {template.purpose && (
+                  <div className="mt-3 rounded-lg border border-subtle bg-surface-hover/40 px-3 py-2.5">
+                    <p className="text-[10px] uppercase tracking-wider text-faint">Purpose</p>
+                    <p className="mt-0.5 text-xs text-secondary break-words">{template.purpose}</p>
+                  </div>
+                )}
+
                 <dl className="mt-3 grid gap-3 text-xs sm:grid-cols-2">
                   <div>
                     <dt className="text-[10px] uppercase tracking-wider text-faint">Version</dt>

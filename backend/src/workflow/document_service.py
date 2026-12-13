@@ -247,7 +247,15 @@ class DocumentService:
         result = await anyio.to_thread.run_sync(
             partial(preview_document, str(row.get("format") or ""), data)
         )
-        return {"documentId": document_id, "name": row.get("name"), **result}
+        return {
+            "documentId": document_id,
+            "name": row.get("name"),
+            # Safe metadata for the DOCUMENT_PREVIEWED audit row (already on the row).
+            "templateId": str(row["template_id"]) if row.get("template_id") else None,
+            "scope": row.get("scope"),
+            "sizeBytes": int(row.get("size_bytes") or 0),
+            **result,
+        }
 
     async def delete_generated(self, document_id: str, user: CurrentUser) -> dict[str, Any]:
         """Remove one generated document: its row, its file, and nothing else."""

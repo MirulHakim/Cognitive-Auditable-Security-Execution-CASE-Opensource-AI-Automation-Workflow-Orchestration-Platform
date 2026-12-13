@@ -106,7 +106,7 @@ describe("Start canvas card", () => {
     ).toBeNull();
   });
 
-  it("is absent from the Add Node catalogue", async () => {
+  it("is not offered again once the canvas has Start", async () => {
     api.getTemplate.mockResolvedValue(template());
     const user = userEvent.setup();
     renderEditor();
@@ -115,8 +115,28 @@ describe("Start canvas card", () => {
     await user.click(screen.getByRole("button", { name: "Add node" }));
 
     expect(await screen.findByText("Node Library")).toBeInTheDocument();
-    // No catalogue card offers Start: it already exists on every canvas.
-    expect(screen.queryByRole("button", { name: /^Start$/ })).toBeNull();
+    // A canvas has one Start, so the catalogue stops offering it.
+    expect(
+      screen.queryByText("Every run begins here. Add it first."),
+    ).toBeNull();
+  });
+
+  it("starts a new canvas empty and adds Start from the node list", async () => {
+    const user = userEvent.setup();
+    render(<WorkflowEditor onBack={vi.fn()} />);
+
+    expect(screen.queryByTestId("start-node")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /Add First Node/ }));
+    await user.click(
+      await screen.findByText("Every run begins here. Add it first."),
+    );
+
+    expect(screen.getAllByTestId("start-node")).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Add node" }));
+    expect(await screen.findByText("Node Library")).toBeInTheDocument();
+    expect(
+      screen.queryByText("Every run begins here. Add it first."),
+    ).toBeNull();
   });
 
   it("rebuilds Start → steps[0] on load and never stores it", async () => {
@@ -177,7 +197,12 @@ describe("Start canvas card", () => {
     const user = userEvent.setup();
     renderEditor();
 
-    expect(await screen.findByTestId("start-node")).toBeInTheDocument();
+    // A template with no steps loads empty; the user adds Start by hand.
+    await user.click(await screen.findByRole("button", { name: /Add First Node/ }));
+    await user.click(
+      await screen.findByText("Every run begins here. Add it first."),
+    );
+    expect(screen.getByTestId("start-node")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     expect(
@@ -311,6 +336,12 @@ describe("Start canvas card", () => {
     );
     expect(startConnectionIssue(graph.nodes, broken)).toBe(
       "Connect the Start card to the first step.",
+    );
+
+    // Steps without any Start card: point the user at the node list.
+    const withoutStart = graph.nodes.filter((node) => node.id !== START_NODE_ID);
+    expect(startConnectionIssue(withoutStart, broken)).toBe(
+      "Add a Start node from the node list and connect it to the first step.",
     );
   });
 

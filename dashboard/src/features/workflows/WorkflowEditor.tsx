@@ -35,6 +35,7 @@ import StartNode, {
   START_NODE_TYPE,
 } from "./components/editor/nodes/StartNode";
 import NodeCatalogModal from "./components/editor/NodeCatalog";
+import { routesFromWires } from "./components/editor/branchRoutes";
 import NodeSettingsModal from "./components/editor/NodeSettingsModal";
 import { useCompactViewport } from "../../hooks/useCompactViewport";
 import WorkflowDetailsPanel from "./components/editor/WorkflowDetailsPanel";
@@ -237,7 +238,7 @@ export function startConnectionIssue(
   const real = realNodes(nodes);
   if (!start) {
     return real.length > 0
-      ? "The Start card is missing. Reload the workflow before saving."
+      ? "Add a Start node from the node list and connect it to the first step."
       : null;
   }
   if (real.length === 0) return null;
@@ -459,17 +460,18 @@ export function graphFromTemplate(template: Pick<Template, "steps">): {
   });
 
   // Design §5: Start is canvas-only. It sits before the first stored step, and
-  // its edge is rebuilt on every load as Start → template.steps[0].
+  // its edge is rebuilt on every load as Start → template.steps[0]. A template
+  // with no steps loads empty, so the user adds Start from the node list.
   const firstStep = stepNodes[0];
-  const nodes: CanvasNodeData[] = [
-    {
-      ...newStartNode(),
-      position: firstStep
-        ? { x: firstStep.position.x - 320, y: firstStep.position.y }
-        : { x: 80, y: 80 },
-    },
-    ...stepNodes,
-  ];
+  const nodes: CanvasNodeData[] = firstStep
+    ? [
+        {
+          ...newStartNode(),
+          position: { x: firstStep.position.x - 320, y: firstStep.position.y },
+        },
+        ...stepNodes,
+      ]
+    : [];
 
   const nodeIds = new Set(nodes.map((node) => node.id));
   const typeById = new Map(nodes.map((node) => [node.id, node.type]));
@@ -676,7 +678,16 @@ export function stepsFromGraph(
 ): WorkflowStep[] {
   const start = nodes.find(isStartNode);
   // Start and its entry edge stay on the canvas; neither is ever serialized.
-  const real = nodes.filter((node) => !isStartNode(node));
+  // A branching Condition takes its Yes/No/join routes from the wires, so the
+  // user never picks them twice. With no Yes/No wire the stored routes stay.
+  const real = nodes
+    .filter((node) => !isStartNode(node))
+    .map((node) => {
+      const config = (node.config ?? {}) as Record<string, unknown>;
+      if (config.mode !== "branch") return node;
+      const wired = routesFromWires(node.id, edges);
+      return wired ? { ...node, config: { ...config, routes: wired } } : node;
+    });
   const realEdges = edges.filter(
     (edge) =>
       edge.fromNodeId !== start?.id && edge.toNodeId !== start?.id,
@@ -769,11 +780,12 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
 
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
   // Working-copy mode starts from the run's own steps; template mode loads
-  // them from the template API below, and starts with the Start node alone.
+  // them from the template API below. A new canvas starts empty: the user adds
+  // Start from the node list as the first node.
   const [initialGraph] = useState(() =>
     workingCopy
       ? graphFromTemplate(workingCopy)
-      : { nodes: [newStartNode()], edges: [] as CanvasEdge[] },
+      : { nodes: [] as CanvasNodeData[], edges: [] as CanvasEdge[] },
   );
   const [nodes, setNodes] = useState<CanvasNodeData[]>(initialGraph.nodes);
   const [edges, setEdges] = useState<CanvasEdge[]>(initialGraph.edges);
@@ -823,6 +835,9 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   );
   const [isRenaming, setIsRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState<string>(workflowName);
+  // C4.2: what the workflow is for. Sent with every save so the matcher can
+  // use it as evidence. Empty means no purpose, which stays valid.
+  const [purpose, setPurpose] = useState<string>("");
 
   const handleCommitRename = () => {
     const trimmed = renameDraft.trim();
@@ -846,6 +861,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
         setTemplate(loaded);
         setWorkflowName(loaded.name);
         setRenameDraft(loaded.name);
+        setPurpose(loaded.purpose ?? "");
         setNodes(graph.nodes);
         setEdges(graph.edges);
         setDirty(false);
@@ -925,6 +941,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     try {
       const payload = {
         name,
+        purpose: purpose.trim() || null,
         steps: stepsFromGraph(nodes, edges),
       };
       const created = !templateId;
@@ -936,6 +953,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
       if (created) onTemplateIdChange?.(result.templateId);
       setWorkflowName(result.name);
       setRenameDraft(result.name);
+      setPurpose(result.purpose ?? "");
       setDirty(false);
       setNotice(
         templateId
@@ -949,7 +967,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     } finally {
       setBusy(false);
     }
-  }, [workflowName, nodes, edges, templateId, isArchived, onTemplateIdChange]);
+  }, [workflowName, purpose, nodes, edges, templateId, isArchived, onTemplateIdChange]);
 
   /**
    * D6: an approved template is frozen. The only way to change its content is
@@ -984,6 +1002,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
       const created = await createTemplateVersion(templateId);
       const saved = await updateTemplate(created.templateId, {
         name,
+        purpose: purpose.trim() || null,
         steps: stepsFromGraph(nodes, edges),
       });
       setTemplate(saved);
@@ -991,6 +1010,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
       onTemplateIdChange?.(saved.templateId);
       setWorkflowName(saved.name);
       setRenameDraft(saved.name);
+      setPurpose(saved.purpose ?? "");
       setDirty(false);
       setNotice(
         `Version ${saved.version} created and saved as PENDING. A person must approve it before it can run.`,
@@ -1002,7 +1022,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     } finally {
       setBusy(false);
     }
-  }, [templateId, workflowName, nodes, edges, isArchived, onTemplateIdChange]);
+  }, [templateId, workflowName, purpose, nodes, edges, isArchived, onTemplateIdChange]);
 
   const status = template?.reviewStatus;
   const isApproved = status === "APPROVED";
@@ -1625,8 +1645,14 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   };
 
   const createNode = (type: string, pos: { x: number; y: number }) => {
-    // Start is never created from the catalogue or a drop: one already exists.
-    if (type === START_NODE_TYPE) return;
+    // Start comes from the catalogue like any node, but a canvas has only one.
+    if (type === START_NODE_TYPE) {
+      if (nodes.some(isStartNode)) return;
+      setNodes((prev) => [...prev, { ...newStartNode(), position: pos }]);
+      setIsCatalogOpen(false);
+      markDirty();
+      return;
+    }
     const registryEntry = NODE_REGISTRY.find((item) => item.type === type);
     let nextId = "";
     do {
@@ -2179,8 +2205,8 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
             )}
           </svg>
 
-          {/* Empty State — Start is always present, so "empty" means no real step. */}
-          {realNodes(nodes).length === 0 && (
+          {/* Empty State — nothing on the canvas yet; Start is the first node. */}
+          {nodes.length === 0 && (
             <div
               className="absolute top-0 left-0 -translate-x-1/2 -translate-y-1/2 pointer-events-auto"
               style={{ left: 520, top: 180 }}
@@ -2193,8 +2219,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
                   Empty Pipeline Canvas
                 </h3>
                 <p className="text-xs text-muted mt-1 mb-4 leading-relaxed">
-                  Click or drag your first trigger node into the workspace to
-                  begin.
+                  Add the Start node first. Every run begins there.
                 </p>
                 <button
                   type="button"
@@ -2449,6 +2474,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
             onUpdateConfig={handleUpdateNodeConfig}
             capabilities={capabilities}
             nodes={nodes}
+            edges={edges}
             variant="panel"
           />
         ) : (
@@ -2457,6 +2483,12 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
             template={template}
             stepCount={realNodes(nodes).length}
             dirty={dirty}
+            purpose={purpose}
+            readOnly={isArchived || isApproved || Boolean(editingRun)}
+            onPurposeChange={(value) => {
+              setPurpose(value);
+              markDirty();
+            }}
             onHidePanel={() => setIsPanelOpen(false)}
           />
         )}
@@ -2468,6 +2500,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
         isOpen={isCatalogOpen}
         onClose={() => setIsCatalogOpen(false)}
         onSelectNode={handleSelectNode}
+        hasStart={nodes.some(isStartNode)}
       />
 
     </div>

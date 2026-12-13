@@ -17,7 +17,44 @@ import json
 import re
 from typing import Any
 
+from .concepts import tokenise
 from .llm import LlmClient, LlmUnavailable
+
+# C4.2: a drafted purpose must come from the user's own words. These words are
+# too generic to prove that: any workflow description contains them.
+_PURPOSE_GENERIC = {
+    "workflow", "template", "draft", "request", "requests", "case", "cases",
+    "process", "handle", "handles", "manage", "manages", "automate", "automated",
+    "system", "incoming", "user", "users", "person", "people", "step", "steps",
+    "task", "tasks", "create", "make", "help", "support", "using", "use", "based",
+    "this", "that", "will", "must", "should", "then", "with", "from", "into",
+    "each", "every", "when", "what", "which", "their", "they", "them", "and",
+}
+
+
+def _purpose_tokens(text: str) -> set[str]:
+    """Meaningful words, with the shared bilingual concept expansion applied.
+
+    Concept expansion lets a valid paraphrase (``time off`` and ``vacation`` for
+    ``leave``) pass the grounding check. It does not prove meaning; it only stops
+    a small vocabulary difference from discarding a honest purpose.
+    """
+    return tokenise(text) - _PURPOSE_GENERIC
+
+
+def grounded_purpose(purpose: str | None, prompt: str) -> bool:
+    """Is this purpose built from the user's supplied information?
+
+    At least two meaningful words (or one word of five or more letters) must
+    also appear in the request, after the shared concept expansion. A model that
+    invents a purpose when the request is thin then fails this check, and the
+    caller stores no purpose instead of a made-up one. This is a concept-level
+    check, not a semantic proof.
+    """
+    if not purpose:
+        return False
+    shared = _purpose_tokens(purpose) & _purpose_tokens(prompt)
+    return len(shared) >= 2 or any(len(token) >= 5 for token in shared)
 
 CLARIFY_QUESTION = (
     "Could you describe the case this workflow handles, what must be checked or approved "
@@ -84,7 +121,10 @@ def build_prompt(prompt: str, catalogue: list[dict[str, str]]) -> str:
 Return either
 {{"needsClarification": true, "question": "..."}}
 when the request is too vague to design from, or
-{{"name": "...", "reason": "<one or two sentences>", "steps": [{{"id": "step-1", "name": "...", "type": "<allowed type>", "description": "...", "config": {{"instruction": "..."}}}}]}}.
+{{"name": "...", "purpose": "<one sentence: what this workflow is designed to accomplish>", "reason": "<one or two sentences>", "steps": [{{"id": "step-1", "name": "...", "type": "<allowed type>", "description": "...", "config": {{"instruction": "..."}}}}]}}.
+"purpose" says what the workflow is for and which kind of request it handles.
+Build it only from facts in the request; never invent a purpose. If the request
+does not say enough, ask for clarification instead.
 "reason" tells the person approving the run why these steps handle the request.
 Write it in English and never copy names, emails, phone numbers or amounts into it.
 
@@ -116,10 +156,12 @@ Problems found:
 
 {CONFIG_RULES}
 
-Fix only these problems. Keep every valid step, name and description, use only
-case details the request states, and answer with the same JSON shape:
-{{"name": "...", "steps": [{{"id": "...", "name": "...", "type": "<allowed type>",
+Fix only these problems. Keep every valid step, name, purpose and description,
+use only case details the request states, and answer with the same JSON shape:
+{{"name": "...", "purpose": "...", "steps": [{{"id": "...", "name": "...", "type": "<allowed type>",
 "description": "...", "config": {{}}}}]}}.
+Keep the purpose only if the request still supports it; otherwise ask for
+clarification instead of inventing one.
 
 Request: {prompt.strip()}"""
 
@@ -139,6 +181,9 @@ async def draft_template(
     if "steps" not in raw or "name" not in raw:
         raise LlmUnavailable("OLLAMA_INVALID_JSON")
     draft: dict[str, Any] = {"name": raw["name"], "steps": raw["steps"]}
+    if isinstance(raw.get("purpose"), str):
+        # Validated and grounding-checked by TemplateService.generate.
+        draft["purpose"] = raw["purpose"]
     if isinstance(raw.get("reason"), str):
         # Shown at Gate 1 only; the template itself is built from name + steps.
         draft["reason"] = raw["reason"]
@@ -163,7 +208,10 @@ async def repair_draft(
         return None
     if "name" not in raw or "steps" not in raw:
         return None
-    return {"name": raw["name"], "steps": raw["steps"]}
+    repaired: dict[str, Any] = {"name": raw["name"], "steps": raw["steps"]}
+    if isinstance(raw.get("purpose"), str):
+        repaired["purpose"] = raw["purpose"]
+    return repaired
 
 
 __all__ = [
@@ -172,6 +220,7 @@ __all__ = [
     "build_prompt",
     "build_repair_prompt",
     "clarify_question",
+    "grounded_purpose",
     "CLARIFY_QUESTION",
     "CLARIFY_QUESTION_MS",
     "SYSTEM",

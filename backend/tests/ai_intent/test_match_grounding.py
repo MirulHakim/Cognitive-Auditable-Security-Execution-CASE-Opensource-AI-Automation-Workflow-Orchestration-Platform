@@ -106,5 +106,7 @@ async def test_a_malay_request_is_grounded_against_an_english_template() -> None
     assert match.method == LLM_METHOD
 
 
-def test_the_confidence_threshold_is_unchanged() -> None:
-    assert MATCH_THRESHOLD == 0.2
+def test_the_confidence_threshold_is_the_evaluated_value() -> None:
+    # C4.3: the evaluation set scored best at 0.15 with no false positive on
+    # either split. See docs/workflow/C4_3_MATCHING_EVALUATION.md.
+    assert MATCH_THRESHOLD == 0.15

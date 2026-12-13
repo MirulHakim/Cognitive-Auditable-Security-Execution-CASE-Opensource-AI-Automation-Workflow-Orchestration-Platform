@@ -151,6 +151,48 @@ describe("WorkflowEditor template lifecycle", () => {
     expect(api.createTemplateVersion).not.toHaveBeenCalled();
   });
 
+  it("shows and saves the template purpose on a pending draft", async () => {
+    const pending = template({
+      reviewStatus: "PENDING",
+      isActive: false,
+      reviewComments: "Awaiting operator approval.",
+      purpose: "Handle refund requests and send a decision letter.",
+    });
+    api.getTemplate.mockResolvedValue(pending);
+    api.updateTemplate.mockResolvedValue(pending);
+    const user = userEvent.setup();
+
+    render(<WorkflowEditor workflowId="t-1" onBack={vi.fn()} />);
+
+    const purpose = await screen.findByLabelText("Purpose");
+    expect(purpose).toHaveValue("Handle refund requests and send a decision letter.");
+
+    await user.clear(purpose);
+    await user.type(purpose, "Handle supplier invoices and send a receipt.");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(api.updateTemplate).toHaveBeenCalledWith(
+        "t-1",
+        expect.objectContaining({
+          purpose: "Handle supplier invoices and send a receipt.",
+        }),
+      ),
+    );
+  });
+
+  it("shows the purpose read-only for an approved template", async () => {
+    api.getTemplate.mockResolvedValue(
+      template({ purpose: "Handle refund requests and send a decision letter." }),
+    );
+
+    render(<WorkflowEditor workflowId="t-1" onBack={vi.fn()} />);
+
+    const purpose = await screen.findByLabelText("Purpose");
+    expect(purpose).toHaveValue("Handle refund requests and send a decision letter.");
+    expect(purpose).toHaveAttribute("readonly");
+  });
+
   it("does not rename an approved template in place", async () => {
     api.getTemplate.mockResolvedValue(template());
     const user = userEvent.setup();
@@ -198,7 +240,7 @@ describe("IF/ELSE mode settings", () => {
 
   it("warns that a selection condition is not enforced while the server flag is off", () => {
     renderModal({ mode: "selection", expression: "source == 'GMAIL'" });
-    expect(screen.getByText(/saved but not enforced/i)).toBeInTheDocument();
+    expect(screen.getByText(/not applied yet/i)).toBeInTheDocument();
   });
 
   it("hides the warning when the server enforces selection conditions", () => {
@@ -210,7 +252,7 @@ describe("IF/ELSE mode settings", () => {
         branchConditions: false,
       },
     );
-    expect(screen.queryByText(/saved but not enforced/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/not applied yet/i)).not.toBeInTheDocument();
   });
 
   it("offers execution branching with TRUE, FALSE and join targets", () => {
@@ -220,18 +262,35 @@ describe("IF/ELSE mode settings", () => {
       routes: { true: "notify-urgent", false: "notify-normal", join: "send" },
     });
     expect(
-      screen.getByRole("option", { name: /Execution branching/i }),
+      screen.getByRole("option", { name: "Choose which steps run next" }),
     ).not.toBeDisabled();
-    // The modal receives no canvas list here, so the selects are empty; what
-    // matters is that all three targets can be chosen and saved.
-    expect(screen.getByLabelText("If TRUE, go to")).toBeInTheDocument();
-    expect(screen.getByLabelText("If FALSE, go to")).toBeInTheDocument();
-    expect(screen.getByLabelText("Both paths continue at")).toBeInTheDocument();
+    // No dropdowns to fill in twice: the paths are read from the wires (here
+    // the stored routes, since the modal gets no canvas) and shown as a summary.
+    const summary = screen.getByTestId("branch-summary");
+    expect(summary).toHaveTextContent("Yes →");
+    expect(summary).toHaveTextContent("No →");
+    expect(summary).toHaveTextContent("Then →");
+    expect(screen.queryByLabelText("If yes, go to")).toBeNull();
   });
 
   it("shows an existing IF/ELSE step as informational", () => {
     renderModal({ mode: "if-else", expression: "subject != ''" });
-    expect(screen.getByLabelText("What this condition decides")).toHaveValue("");
+    expect(screen.getByLabelText("What should it do?")).toHaveValue("");
+  });
+
+  it("explains each choice in one short line, with the detail on hover", () => {
+    renderModal({ mode: "selection", expression: "source == 'GMAIL'" });
+    expect(
+      screen.getByText("Only matching requests start this workflow."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("img", { name: /Checked before the workflow starts/ }),
+    ).toHaveAttribute("title");
+    // The stored expression shows as plain choices, never as code.
+    expect(screen.getByLabelText("Field to check")).toHaveValue("source");
+    expect(screen.getByLabelText("Rule")).toHaveValue("is");
+    expect(screen.getByLabelText("Value")).toHaveValue("GMAIL");
+    expect(screen.queryByDisplayValue("source == 'GMAIL'")).toBeNull();
   });
 
   it("keeps the warning when configuration is on but enforcement is unavailable", () => {
@@ -243,12 +302,12 @@ describe("IF/ELSE mode settings", () => {
         branchConditions: false,
       },
     );
-    expect(screen.getByText(/saved but not enforced/i)).toBeInTheDocument();
+    expect(screen.getByText(/not applied yet/i)).toBeInTheDocument();
   });
 
   it("shows an unrecognised mode as unsupported instead of informational", () => {
     renderModal({ mode: "switch", expression: "subject != ''" });
-    expect(screen.getByLabelText("What this condition decides")).toHaveValue(
+    expect(screen.getByLabelText("What should it do?")).toHaveValue(
       "__unsupported__",
     );
     expect(screen.getByText(/does not understand/i)).toBeInTheDocument();

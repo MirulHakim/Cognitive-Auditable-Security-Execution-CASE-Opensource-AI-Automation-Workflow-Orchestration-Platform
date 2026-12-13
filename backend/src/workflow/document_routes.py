@@ -219,12 +219,27 @@ async def test_generate(
 async def preview_generated_document(
     document_id: str,
     user: CurrentUser = Depends(require_permission(READ_DOCUMENTS)),
+    audit: AuditLogger = Depends(get_audit),
     context: WorkflowContext = Depends(get_workflow_context),
 ):
     try:
         preview = await context.document_service.preview_generated(document_id, user)
     except DocumentError as exc:
         raise WorkflowError(exc.status_code, exc.code, exc.message) from None
+    # Never log name or text: both can hold request content.
+    await _audit(
+        audit,
+        user,
+        "DOCUMENT_PREVIEWED",
+        target=f"generated_document:{document_id}",
+        details={
+            "document_id": document_id,
+            "template_id": preview.get("templateId"),
+            "scope": preview.get("scope"),
+            "format": preview.get("format"),
+            "size_bytes": preview.get("sizeBytes", 0),
+        },
+    )
     return _payload({"preview": preview})
 
 

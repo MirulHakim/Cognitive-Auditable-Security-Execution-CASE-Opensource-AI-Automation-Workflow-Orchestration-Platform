@@ -81,6 +81,8 @@ class AuditAction(str, Enum):
     DOCUMENT_TEMPLATE_UPLOADED = "DOCUMENT_TEMPLATE_UPLOADED"
     DOCUMENT_TEMPLATE_DELETED = "DOCUMENT_TEMPLATE_DELETED"
     DOCUMENT_DOWNLOADED = "DOCUMENT_DOWNLOADED"
+    DOCUMENT_DELETED = "DOCUMENT_DELETED"  # generated document removed from the library
+    DOCUMENT_PREVIEWED = "DOCUMENT_PREVIEWED"  # generated document read on screen
     DOCUMENT_GENERATION_FAILED = "DOCUMENT_GENERATION_FAILED"
     # Integrations - amirul 
     INTEGRATION_CONNECTED = "INTEGRATION_CONNECTED"
@@ -158,6 +160,8 @@ EVENT_TYPES: Mapping[AuditAction, AuditEventTypeEnum] = {
     A.DOCUMENT_TEMPLATE_UPLOADED: T.USER_ACTION,
     A.DOCUMENT_TEMPLATE_DELETED: T.USER_ACTION,
     A.DOCUMENT_DOWNLOADED: T.USER_ACTION,
+    A.DOCUMENT_DELETED: T.USER_ACTION,
+    A.DOCUMENT_PREVIEWED: T.USER_ACTION,
     A.DOCUMENT_GENERATION_FAILED: T.SYSTEM_ACTION,
     A.INTEGRATION_CONNECTED: T.USER_ACTION,
     A.INTEGRATION_DISCONNECTED: T.USER_ACTION,
@@ -490,6 +494,21 @@ class DocumentDownloadedDetails(_Details):
     size_bytes: Count
 
 
+# One generated document removed by a person. The file name may hold a request
+# subject, so it is never part of the details.
+class DocumentDeletedDetails(_Details):
+    document_id: Id
+    template_id: Optional[Id]  # required key; null when the document had no template
+    scope: Label
+    format: Label
+    size_bytes: Count
+
+
+# Same safe metadata as delete. The preview text and file name are never logged.
+class DocumentPreviewedDetails(DocumentDeletedDetails):
+    pass
+
+
 class DocumentGenerationFailedDetails(_Details):
     template_id: Id
     error_code: Code
@@ -554,6 +573,8 @@ REQUIRED_DETAILS: Mapping[AuditAction, type[BaseModel]] = {
     A.DOCUMENT_TEMPLATE_DELETED: DocumentTemplateDeletedDetails,
     A.DOCUMENT_TEMPLATE_UPLOADED: DocumentTemplateUploadedDetails,
     A.DOCUMENT_DOWNLOADED: DocumentDownloadedDetails,
+    A.DOCUMENT_DELETED: DocumentDeletedDetails,
+    A.DOCUMENT_PREVIEWED: DocumentPreviewedDetails,
     A.DOCUMENT_GENERATION_FAILED: DocumentGenerationFailedDetails,
     A.AUDIT_INTEGRITY_VERIFIED: AuditIntegrityVerifiedDetails,
     A.AUDIT_INTEGRITY_FAILED: AuditIntegrityFailedDetails,
