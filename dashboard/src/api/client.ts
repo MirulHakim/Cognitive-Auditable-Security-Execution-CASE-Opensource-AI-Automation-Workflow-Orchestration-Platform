@@ -678,7 +678,12 @@ export function startInstance(body: {
 
 export function respondInstance(
   id: string,
-  body: { approved: boolean; comments?: string },
+  body: {
+    approved: boolean;
+    comments?: string;
+    /** Gate 2 only: step id -> the whitelisted recipient the reviewer chose. */
+    deliveries?: Record<string, string>;
+  },
 ): Promise<InstanceDetail> {
   return request<InstanceDetail>(`/api/instances/${id}/respond`, {
     method: "POST",

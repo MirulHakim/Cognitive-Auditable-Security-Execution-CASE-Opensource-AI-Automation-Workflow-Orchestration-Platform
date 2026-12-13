@@ -23,15 +23,18 @@ import {
   cancelInstance,
   errorMessage,
   getInstance,
+  listWhitelist,
   openInstanceDocument,
   respondInstance,
   uploadIntake,
 } from "../../api/client";
 import type {
   AiDecision,
+  DeliveryPreview,
   InstanceDetail,
   StepRunStatus,
   StepType,
+  WhitelistEntry,
   WorkflowProvenance,
 } from "../../api/types";
 import { formatDateTime } from "../../lib/format";
@@ -95,6 +98,61 @@ const STEP_ICON: Partial<Record<StepType, React.ComponentType<{ className?: stri
 };
 
 const TERMINAL = ["COMPLETED", "REJECTED", "CANCELLED", "FAILED"];
+
+/**
+ * The ingress layer names a Telegram sender "tg:<id>", so an AI answer can
+ * carry that form. The whitelist and the Bot API use the bare id, so drop
+ * the prefix before showing, matching or sending a Telegram destination.
+ */
+function cleanRecipient(channel: string, value: string): string {
+  const text = (value ?? "").trim();
+  if (channel === "TELEGRAM" && text.toLowerCase().startsWith("tg:")) {
+    return text.slice(3).trim().replace(/^@/, "");
+  }
+  return text;
+}
+
+/**
+ * Gate 2 destinations the reviewer can pick. Exact whitelist entries come
+ * first in list order, and the AI's suggestion is put before them so the top
+ * option is always the recommendation. A domain rule is not an address, so it
+ * never becomes an option of its own.
+ */
+function recipientOptions(
+  delivery: DeliveryPreview,
+  entries: WhitelistEntry[],
+): string[] {
+  const allowed = entries
+    .filter((entry) => entry.channel === delivery.channel && entry.matchType === "EXACT")
+    .map((entry) => entry.identifier);
+  const suggested = cleanRecipient(
+    delivery.channel,
+    delivery.suggestedRecipient ?? delivery.recipient ?? "",
+  );
+  const ordered = suggested
+    ? [
+        suggested,
+        ...allowed.filter((value) => value.toLowerCase() !== suggested.toLowerCase()),
+      ]
+    : allowed;
+  return Array.from(new Set(ordered));
+}
+
+/** True when a value matches an EXACT rule, or a Gmail domain rule. */
+function isWhitelistedRecipient(
+  delivery: DeliveryPreview,
+  entries: WhitelistEntry[],
+  value: string,
+): boolean {
+  const candidate = cleanRecipient(delivery.channel, value).toLowerCase();
+  if (!candidate) return false;
+  return entries.some((entry) => {
+    if (entry.channel !== delivery.channel) return false;
+    const identifier = entry.identifier.trim().toLowerCase();
+    if (entry.matchType === "EXACT") return identifier === candidate;
+    return delivery.channel === "GMAIL" && candidate.endsWith(identifier);
+  });
+}
 
 /** "0.87" -> 87. Anything unreadable counts as 0. */
 function confidencePercent(confidence: string): number {
@@ -221,6 +279,12 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [uploading, setUploading] = useState(false);
   // Gate 1 only: the canvas editor, editing this run's steps (not its template).
   const [editingSteps, setEditingSteps] = useState(false);
+  // Gate 2 only: the whitelist the dropdown offers, and the reviewer's choice
+  // per terminal step. No choice means the AI or configured destination.
+  const [whitelist, setWhitelist] = useState<WhitelistEntry[]>([]);
+  const [choices, setChoices] = useState<
+    Record<string, { mode: "ai" | "manual"; value?: string }>
+  >({});
 
   const refresh = useCallback(() => {
     setError(null);
@@ -234,6 +298,56 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     refresh();
   }, [refresh]);
 
+  const previewKey =
+    detail?.pendingApproval && detail.pendingApproval.kind === "approval"
+      ? (detail.pendingApproval.deliveries ?? [])
+          .map((item) => item.stepId ?? item.channel)
+          .join("|")
+      : "";
+
+  useEffect(() => {
+    if (!previewKey) {
+      setWhitelist([]);
+      return;
+    }
+    let cancelled = false;
+    listWhitelist()
+      .then((result) => {
+        if (!cancelled) {
+          setWhitelist([...result.workspaceEntries, ...result.personalEntries]);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setWhitelist([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [previewKey]);
+
+  /** Only the steps the reviewer switched to a manual destination. */
+  const chosenDeliveries = (): Record<string, string> => {
+    const pending = detail?.pendingApproval;
+    if (!pending || pending.kind !== "approval" || !pending.deliveries) return {};
+    const result: Record<string, string> = {};
+    pending.deliveries.forEach((delivery) => {
+      if (!delivery.stepId) return;
+      const options = recipientOptions(delivery, whitelist);
+      const mode =
+        choices[delivery.stepId]?.mode ?? (delivery.mode === "ai" ? "ai" : "manual");
+      if (mode !== "manual") return;
+      const value = cleanRecipient(
+        delivery.channel,
+        choices[delivery.stepId]?.value ??
+          options[0] ??
+          delivery.recipient ??
+          "",
+      );
+      if (value) result[delivery.stepId] = value;
+    });
+    return result;
+  };
+
   const respond = async (approved: boolean) => {
     if (!approved && !comments.trim()) {
       setError("A rejection needs a reason.");
@@ -242,9 +356,11 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     setBusy(true);
     setError(null);
     try {
+      const deliveries = approved ? chosenDeliveries() : {};
       const updated = await respondInstance(instanceId, {
         approved,
         comments: comments.trim() || undefined,
+        ...(Object.keys(deliveries).length > 0 ? { deliveries } : {}),
       });
       setDetail(updated);
       setComments("");
@@ -572,52 +688,172 @@ export const RunDetail: React.FC<RunDetailProps> = ({
 
           {pendingApproval.deliveries && pendingApproval.deliveries.length > 0 && (
             <div className="mt-3 space-y-2">
-              {pendingApproval.deliveries.map((delivery, index) => (
-                <div
-                  key={`${delivery.channel}-${index}`}
-                  className="rounded-lg border border-warning/30 bg-surface p-3"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[10px] uppercase tracking-wider text-faint">
-                      Will be sent
-                    </span>
-                    <span className="rounded-full border border-subtle px-2 py-0.5 text-[10px] text-muted">
-                      {delivery.channel} · {delivery.mode === "ai" ? "AI-chosen" : "chosen by you"}
-                    </span>
-                  </div>
-                  {delivery.resolved ? (
-                    <>
-                      <p className="mt-1.5 break-all text-xs font-medium text-primary">
-                        {delivery.recipient}
-                      </p>
-                      {delivery.subject && (
-                        <p className="mt-0.5 text-[11px] text-muted">
-                          Subject: {delivery.subject}
-                        </p>
-                      )}
-                      {delivery.bodyPreview && (
-                        <pre className="mt-1.5 max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-subtle bg-surface-sunken/40 p-2 font-mono text-[10px] text-secondary">
-                          {delivery.bodyPreview}
-                        </pre>
-                      )}
-                      {delivery.attachments && delivery.attachments.length > 0 && (
+              {pendingApproval.deliveries.map((delivery, index) => {
+                const key = delivery.stepId ?? `${delivery.channel}-${index}`;
+                const options = recipientOptions(delivery, whitelist);
+                const saved = choices[key];
+                const mode = saved?.mode ?? (delivery.mode === "ai" ? "ai" : "manual");
+                const value = cleanRecipient(
+                  delivery.channel,
+                  saved?.value ?? options[0] ?? delivery.recipient ?? "",
+                );
+                const selectedListed = isWhitelistedRecipient(delivery, whitelist, value);
+                const suggestion = cleanRecipient(
+                  delivery.channel,
+                  delivery.suggestedRecipient ?? delivery.recipient ?? "",
+                );
+                const suggestionListed = isWhitelistedRecipient(
+                  delivery,
+                  whitelist,
+                  suggestion,
+                );
+                const channelLabel =
+                  delivery.channel === "GMAIL" ? "email address" : "Telegram chat id";
+                return (
+                  <div key={key} className="rounded-lg border border-warning/30 bg-surface p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[10px] uppercase tracking-wider text-faint">
+                        Will be sent
+                      </span>
+                      <span className="rounded-full border border-subtle px-2 py-0.5 text-[10px] text-muted">
+                        {delivery.channel} · {mode === "manual" ? "chosen by you" : "AI-chosen"}
+                      </span>
+                    </div>
+
+                    {delivery.resolved ? (
+                      <>
                         <p className="mt-1.5 text-[11px] text-muted">
-                          Uploaded attachments: {delivery.attachments.join(", ")}
+                          {delivery.mode === "ai"
+                            ? "AI suggested recipient"
+                            : "Recipient set in the workflow"}
+                          :{" "}
+                          <span
+                            data-testid={`suggested-${key}`}
+                            className="font-medium text-primary break-all"
+                          >
+                            {cleanRecipient(delivery.channel, delivery.recipient ?? "")}
+                          </span>
                         </p>
-                      )}
-                      {delivery.workflowDeliverables && delivery.workflowDeliverables.length > 0 && (
-                        <p className="mt-1.5 text-[11px] font-medium text-success">
-                          Generated document: {delivery.workflowDeliverables.join(", ")}
-                        </p>
-                      )}
-                    </>
-                  ) : (
-                    <p className="mt-1.5 text-[11px] text-danger">
-                      {delivery.error ?? "The destination could not be resolved."}
-                    </p>
-                  )}
-                </div>
-              ))}
+                        {delivery.subject && (
+                          <p className="mt-0.5 text-[11px] text-muted">
+                            Subject: {delivery.subject}
+                          </p>
+                        )}
+                        {delivery.bodyPreview && (
+                          <pre className="mt-1.5 max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-subtle bg-surface-sunken/40 p-2 font-mono text-[10px] text-secondary">
+                            {delivery.bodyPreview}
+                          </pre>
+                        )}
+                        {delivery.attachments && delivery.attachments.length > 0 && (
+                          <p className="mt-1.5 text-[11px] text-muted">
+                            Uploaded attachments: {delivery.attachments.join(", ")}
+                          </p>
+                        )}
+                        {delivery.workflowDeliverables && delivery.workflowDeliverables.length > 0 && (
+                          <p className="mt-1.5 text-[11px] font-medium text-success">
+                            Generated document: {delivery.workflowDeliverables.join(", ")}
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      <p className="mt-1.5 text-[11px] text-danger">
+                        {delivery.error ?? "The destination could not be resolved."}
+                      </p>
+                    )}
+
+                    {canRespond && delivery.resolved && (
+                      <div className="mt-2.5 rounded-lg border border-subtle bg-surface-sunken/40 p-2.5">
+                        <div
+                          role="group"
+                          aria-label={`Destination mode for ${delivery.channel}`}
+                          className="flex flex-wrap gap-1.5"
+                        >
+                          <button
+                            type="button"
+                            aria-pressed={mode !== "manual"}
+                            onClick={() =>
+                              setChoices((prev) => ({ ...prev, [key]: { mode: "ai" } }))
+                            }
+                            className={`min-h-8 rounded-lg border px-2.5 py-1 text-[11px] font-medium ${
+                              mode !== "manual"
+                                ? "border-accent-primary/50 bg-accent-primary/10 text-accent-primary"
+                                : "border-strong text-secondary hover:bg-surface-hover"
+                            }`}
+                          >
+                            {delivery.mode === "ai" ? "AI / Auto" : "Workflow default"}
+                          </button>
+                          <button
+                            type="button"
+                            aria-pressed={mode === "manual"}
+                            onClick={() =>
+                              setChoices((prev) => ({
+                                ...prev,
+                                [key]: { mode: "manual" },
+                              }))
+                            }
+                            className={`min-h-8 rounded-lg border px-2.5 py-1 text-[11px] font-medium ${
+                              mode === "manual"
+                                ? "border-accent-primary/50 bg-accent-primary/10 text-accent-primary"
+                                : "border-strong text-secondary hover:bg-surface-hover"
+                            }`}
+                          >
+                            Choose recipient
+                          </button>
+                        </div>
+
+                        <label className="mt-2 block text-[11px] text-muted">
+                          Send to a whitelisted {channelLabel}
+                          <select
+                            value={value}
+                            disabled={mode !== "manual"}
+                            onChange={(event) =>
+                              setChoices((prev) => ({
+                                ...prev,
+                                [key]: { mode: "manual", value: event.target.value },
+                              }))
+                            }
+                            className="mt-1 w-full rounded-lg border border-strong bg-background px-2 py-1.5 text-xs text-primary [color-scheme:dark] focus:outline-none focus:border-accent-primary disabled:opacity-60"
+                          >
+                            {options.length === 0 && (
+                              <option value="" className="bg-surface text-primary">
+                                No whitelisted destinations yet
+                              </option>
+                            )}
+                            {options.map((option, optionIndex) => (
+                              <option
+                                key={option}
+                                value={option}
+                                className="bg-surface text-primary"
+                              >
+                                {optionIndex === 0 ? `Recommended — ${option}` : option}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        {mode !== "manual" && (
+                          <p className="mt-1.5 text-[11px] text-faint">
+                            The AI or workflow choice is used. Switch to Choose recipient to
+                            send somewhere else.
+                          </p>
+                        )}
+
+                        {mode === "manual" && value && !selectedListed && (
+                          <p className="mt-1.5 text-[11px] text-warning">
+                            This destination is not on the workspace or personal whitelist.
+                            Approving will be refused. Pick a whitelisted one.
+                          </p>
+                        )}
+                        {delivery.mode === "ai" && !suggestionListed && (
+                          <p className="mt-1.5 text-[11px] text-demo">
+                            The AI chose a destination that is not on the whitelist. Pick a
+                            whitelisted one before you approve.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
 

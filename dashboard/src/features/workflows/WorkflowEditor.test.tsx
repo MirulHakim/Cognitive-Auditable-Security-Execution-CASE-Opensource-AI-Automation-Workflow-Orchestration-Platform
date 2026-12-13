@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Template } from "../../api/types";
+import type { Template, WorkflowStep } from "../../api/types";
 import NodeSettingsModal from "./components/editor/NodeSettingsModal";
 import type { CanvasNodeData } from "./components/editor/nodes/TriggerNode";
 import {
@@ -654,8 +654,15 @@ describe("File Intake sample documents", () => {
 
 describe("WorkflowEditor working copy (Gate 1)", () => {
   type SavedStep = { id: string; config: { __outgoing?: Array<Record<string, string>> } };
+  type DraftStep = {
+    id: string;
+    name: string;
+    type: WorkflowStep["type"];
+    description: string;
+    config: Record<string, unknown>;
+  };
 
-  const aiDraft = [
+  const aiDraft: DraftStep[] = [
     { id: "step-1", name: "Review", type: "review" as const, description: "", config: {} },
     {
       id: "step-2",
@@ -673,7 +680,7 @@ describe("WorkflowEditor working copy (Gate 1)", () => {
     },
   ];
 
-  function renderRun(steps = aiDraft, onSaved = vi.fn()) {
+  function renderRun(steps: DraftStep[] = aiDraft, onSaved = vi.fn()) {
     render(
       <WorkflowEditor
         onBack={vi.fn()}
@@ -727,7 +734,7 @@ describe("WorkflowEditor working copy (Gate 1)", () => {
       aiDraft[0],
       aiDraft[1],
       aiDraft[2],
-      { id: "step-4", name: "Report", type: "document" as const, description: "", config: { title: "Report" } },
+      { id: "step-4", name: "Report", type: "document", description: "", config: { title: "Report" } },
     ]);
 
     const saved = await saveRun();

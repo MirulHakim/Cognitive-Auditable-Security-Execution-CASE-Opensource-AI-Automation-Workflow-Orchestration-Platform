@@ -143,6 +143,8 @@ def normalize_identifier(channel: str, match_type: str, identifier: str) -> str:
             "DOMAIN_NOT_SUPPORTED", "Domain rules are only available for Gmail."
         )
     value = _clean(raw).lstrip("@")
+    if value.startswith("tg:"):
+        value = value[3:].strip().lstrip("@")
     if not (_TELEGRAM_CHAT_ID_RE.match(value) or _TELEGRAM_HANDLE_RE.match(value)):
         raise WhitelistValidationError(
             "INVALID_TELEGRAM_ID", "Enter a numeric chat id or a username (3-32 characters)."
@@ -164,7 +166,13 @@ def normalize_sender(channel: str, sender_identifier: str) -> tuple[str, Optiona
             value = value[value.rfind("<") + 1 : value.rfind(">")].strip()
         domain = f"@{value.rsplit('@', 1)[1]}" if "@" in value else None
         return value, domain
-    return _clean(raw).lstrip("@"), None
+    value = _clean(raw).lstrip("@")
+    # The standardisation layer names a Telegram sender "tg:<id>" and an AI
+    # answer can copy that form. The whitelist stores the bare id or handle, so
+    # drop the channel prefix before comparing.
+    if value.startswith("tg:"):
+        value = value[3:].strip().lstrip("@")
+    return value, None
 
 
 def identifier_hash(channel: str, sender_identifier: str) -> str:

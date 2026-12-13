@@ -389,9 +389,13 @@ export interface WorkflowAttachment {
 
 /** Gate 2: where each terminal step will send once the reviewer approves. */
 export interface DeliveryPreview {
+  /** The terminal step this delivery belongs to; the reviewer's choice is sent back under it. */
+  stepId?: string;
   channel: "GMAIL" | "TELEGRAM";
   mode: "manual" | "ai";
   resolved: boolean;
+  /** What the send will use if the reviewer keeps the AI or configured choice. */
+  suggestedRecipient?: string;
   recipient?: string;
   subject?: string;
   bodyPreview?: string;

@@ -50,28 +50,40 @@ async def send_telegram(
     if not target:
         raise DeliveryError("TELEGRAM_CHAT_MISSING", "This Telegram step needs a chat id.")
 
+    # Telegram refuses sendMessage when the text is empty. A step that only
+    # sends a generated document is valid, so skip the empty text and send the
+    # files. A step with no text and no file has nothing to send: report that
+    # before any network call.
+    has_text = bool((text or "").strip())
+    if not has_text and not attachments:
+        raise DeliveryError(
+            "TELEGRAM_MESSAGE_EMPTY",
+            "This Telegram step has no message text and no file to send.",
+        )
+
     async with httpx.AsyncClient(timeout=DELIVERY_TIMEOUT_SECONDS) as client:
-        try:
-            response = await client.post(
-                f"{TELEGRAM_API_ROOT}/bot{token}/sendMessage",
-                json={"chat_id": target, "text": text or ""},
-            )
-        except httpx.ConnectError:
-            # No connection was made, so the bot never received the message.
-            raise DeliveryError(
-                "TELEGRAM_DELIVERY_FAILED",
-                "Telegram could not be reached, so the message was not sent.",
-                retryable=True,
-            ) from None
-        except Exception:
-            # A timeout after the request left the machine may still be accepted.
-            raise DeliveryError(
-                "TELEGRAM_DELIVERY_FAILED",
-                "Telegram may have accepted the message, but it was not confirmed.",
-                retryable=True,
-                may_have_sent=True,
-            ) from None
-        await _telegram_ok(response)
+        if has_text:
+            try:
+                response = await client.post(
+                    f"{TELEGRAM_API_ROOT}/bot{token}/sendMessage",
+                    json={"chat_id": target, "text": text},
+                )
+            except httpx.ConnectError:
+                # No connection was made, so the bot never received the message.
+                raise DeliveryError(
+                    "TELEGRAM_DELIVERY_FAILED",
+                    "Telegram could not be reached, so the message was not sent.",
+                    retryable=True,
+                ) from None
+            except Exception:
+                # A timeout after the request left the machine may still be accepted.
+                raise DeliveryError(
+                    "TELEGRAM_DELIVERY_FAILED",
+                    "Telegram may have accepted the message, but it was not confirmed.",
+                    retryable=True,
+                    may_have_sent=True,
+                ) from None
+            await _telegram_ok(response)
         for name, mime_type, data in attachments:
             try:
                 response = await client.post(

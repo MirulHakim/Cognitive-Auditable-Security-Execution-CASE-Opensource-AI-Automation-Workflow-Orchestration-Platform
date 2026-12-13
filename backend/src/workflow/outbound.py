@@ -69,6 +69,12 @@ class DeliveryPlan:
     attachments: tuple[StoredAttachment, ...]
     # (path, file name, media type, attachment id) for generated documents.
     deliverables: tuple[tuple[Path, str, str, str], ...]
+    # Who chose the destination: the workflow or the AI (AI_DECIDED), or a
+    # reviewer who picked at Gate 2 (MANUAL). `recipient_changed_by_human` is
+    # true only when that person replaced the AI's suggestion with a different
+    # value.
+    destination_mode: str = "MANUAL"
+    recipient_changed_by_human: bool = False
 
 
 def render(template: str, case_input: dict[str, Any]) -> str:
@@ -122,6 +128,18 @@ def _pick(payload: dict[str, Any], *keys: str) -> str:
     return ""
 
 
+def _telegram_recipient(value: str) -> str:
+    """Drop the standardisation prefix "tg:" from a chat id.
+
+    The ingress layer names a Telegram sender "tg:<id>", so an AI answer can
+    copy that form. The Bot API and the whitelist use the bare numeric id.
+    """
+    text = str(value or "").strip()
+    if text.lower().startswith("tg:"):
+        text = text[3:].strip().lstrip("@")
+    return text
+
+
 def _mode(config: dict[str, Any]) -> str:
     chosen = str(config.get("recipientMode") or "manual").strip().lower()
     return chosen if chosen in {"manual", "ai"} else "manual"
@@ -173,8 +191,16 @@ def resolve_plan(
     case_input: dict[str, Any],
     ai_text: str,
     prior_events: Sequence[dict[str, Any]] | None = None,
+    recipient_choice: str | None = None,
 ) -> DeliveryPlan:
-    """Work out the destination and message for one terminal step."""
+    """Work out the destination and message for one terminal step.
+
+    `recipient_choice` is the destination a reviewer picked at Gate 2. When it
+    is set it wins over both the configured and the AI-resolved recipient, the
+    destination counts as MANUAL, and an AI answer without a recipient is no
+    longer an error. The choice is checked against the whitelist before this
+    call, so a person can never send to an unlisted destination.
+    """
     provider = "gmail" if str(step.get("type")) == "gmail" else "telegram"
     config = dict(step.get("config") or {})
     mode = _mode(config)
@@ -214,22 +240,45 @@ def resolve_plan(
         else:
             recipient = _pick(payload, "chat_id", "chatid", "chat", "to", "recipient")
             body = _pick(payload, "text", "body", "message") or body
-        if not recipient:
+        if not recipient and not str(recipient_choice or "").strip():
             raise DeliveryError(
                 "AI_RECIPIENT_MISSING",
                 "The AI step did not name a recipient. Ask it to answer with JSON "
                 f"such as {AI_JSON_HELP[provider]}.",
             )
 
+    if provider == "telegram":
+        recipient = _telegram_recipient(recipient)
+
+    override = str(recipient_choice or "").strip()
+    if provider == "telegram":
+        override = _telegram_recipient(override)
+    suggested = recipient.strip()
+    if override:
+        same = (
+            override.lower() == suggested.lower()
+            if provider == "gmail"
+            else override == suggested
+        )
+        recipient = override
+        destination_mode = "MANUAL"
+        recipient_changed = (not suggested) or (not same)
+    else:
+        recipient = suggested
+        destination_mode = "AI_DECIDED" if mode == "ai" else "MANUAL"
+        recipient_changed = False
+
     return DeliveryPlan(
         provider=provider,
         channel=provider.upper(),
         mode=mode,
-        recipient=recipient.strip(),
+        recipient=recipient,
         subject=subject,
         body=body,
         attachments=attachments,
         deliverables=deliverables,
+        destination_mode=destination_mode,
+        recipient_changed_by_human=recipient_changed,
     )
 
 
@@ -266,6 +315,8 @@ def _simulated_result(plan: DeliveryPlan, attachment_ids: list[str]) -> dict[str
         "delivered": False,
         "mode": "simulated",
         "recipientMode": plan.mode,
+        "destinationMode": plan.destination_mode,
+        "recipientChangedByHuman": plan.recipient_changed_by_human,
         "credentialLoaded": False,
         "attachmentCount": len(attachment_ids),
         "attachmentIds": attachment_ids,
@@ -286,6 +337,8 @@ def _live_result(
         "delivered": True,
         "mode": "live",
         "recipientMode": plan.mode,
+        "destinationMode": plan.destination_mode,
+        "recipientChangedByHuman": plan.recipient_changed_by_human,
         "credentialLoaded": True,
         "attachmentCount": len(attachment_ids),
         "attachmentIds": attachment_ids,
@@ -345,8 +398,12 @@ async def deliver_terminal(
     vault: Any = None,
     delivery: DeliveryService | None = None,
     outbox: Any = None,
+    recipient_choice: str | None = None,
 ) -> dict[str, Any]:
     """Resolve one terminal step and deliver it through `DeliveryService`.
+
+    `recipient_choice` is the Gate 2 reviewer's destination, if they picked one;
+    it is validated against the whitelist before the graph resumes.
 
     Without a configured vault the step stays simulated (development and unit
     tests): nothing is sent and no ledger row is created, so the simulated
@@ -364,6 +421,7 @@ async def deliver_terminal(
         case_input=dict(state.get("input") or {}),
         ai_text=latest_ai_text(state.get("events")),
         prior_events=state.get("events"),
+        recipient_choice=recipient_choice,
     )
 
     attachment_ids = _attachment_ids(plan)

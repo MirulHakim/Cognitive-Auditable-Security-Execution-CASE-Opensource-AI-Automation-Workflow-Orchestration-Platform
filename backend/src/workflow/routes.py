@@ -404,7 +404,11 @@ async def respond_instance(
     context: WorkflowContext = Depends(get_workflow_context),
 ):
     detail = await context.instance_service.respond(
-        instance_id, approved=body.approved, comments=body.comments, user=user
+        instance_id,
+        approved=body.approved,
+        comments=body.comments,
+        deliveries=body.deliveries,
+        user=user,
     )
     return _payload(detail)
 
