@@ -9,6 +9,7 @@ revocation takes effect immediately, not when the token expires.
 from __future__ import annotations
 
 import logging
+import time
 from typing import Callable
 from urllib.parse import urlparse
 
@@ -20,9 +21,30 @@ from ..storage.database import Database
 from .config import SecuritySettings, get_settings
 from .models import CurrentUser, Role, has_permission
 from .store import SecurityStore
-from .tokens import TokenError, verify_session
+from .tokens import TokenError, sha256_hex, verify_session
 
 logger = logging.getLogger(__name__)
+
+# One page load fires several protected calls, and React StrictMode runs each
+# effect twice. With the same bad cookie they all fail for the same reason, so
+# one AUTH_FAILED per credential per window is enough for the trail.
+_AUTH_FAILED_DEDUPE_SECONDS = 10.0
+_auth_failed_seen: dict[tuple[str, str, str], float] = {}
+
+
+def _first_in_burst(reason_code: str, actor: str, token: str | None) -> bool:
+    now = time.monotonic()
+    if len(_auth_failed_seen) > 512:
+        for key, seen_at in list(_auth_failed_seen.items()):
+            if now - seen_at >= _AUTH_FAILED_DEDUPE_SECONDS:
+                del _auth_failed_seen[key]
+    # Only a digest of the token is kept, never the token itself.
+    key = (reason_code, actor, sha256_hex(token) if token else "")
+    last = _auth_failed_seen.get(key)
+    if last is not None and now - last < _AUTH_FAILED_DEDUPE_SECONDS:
+        return False
+    _auth_failed_seen[key] = now
+    return True
 
 
 class SecurityError(Exception):
@@ -81,8 +103,17 @@ def _token_from(request: Request, settings: SecuritySettings) -> str | None:
 
 
 async def _audit_auth_failed(
-    request: Request, settings: SecuritySettings, reason_code: str, *, actor: str = "anonymous"
+    request: Request,
+    settings: SecuritySettings,
+    reason_code: str,
+    *,
+    actor: str = "anonymous",
+    token: str | None = None,
 ) -> None:
+    # A signed-out browser is not a failed sign-in: without this, every
+    # protected call from the login screen writes its own AUTH_FAILED row.
+    if reason_code == "SESSION_MISSING" or not _first_in_burst(reason_code, actor, token):
+        return
     audit = get_audit(request)
     try:
         await audit.log_event(
@@ -109,25 +140,33 @@ async def get_current_user(
     try:
         claims = verify_session(settings, token)
     except TokenError as exc:
-        await _audit_auth_failed(request, settings, exc.reason_code)
+        await _audit_auth_failed(request, settings, exc.reason_code, token=token)
         raise SecurityError(401, exc.reason_code, "Your session is not valid") from None
 
     if claims["workspace_id"] != str(settings.workspace_id):
-        await _audit_auth_failed(request, settings, "WORKSPACE_MISMATCH", actor=claims["sub"])
+        await _audit_auth_failed(
+            request, settings, "WORKSPACE_MISMATCH", actor=claims["sub"], token=token
+        )
         raise SecurityError(401, "WORKSPACE_MISMATCH", "Your session is not valid for this workspace")
 
     operator = await store.get_operator(claims["sub"])
     if operator is None:
-        await _audit_auth_failed(request, settings, "OPERATOR_NOT_FOUND", actor=claims["sub"])
+        await _audit_auth_failed(
+            request, settings, "OPERATOR_NOT_FOUND", actor=claims["sub"], token=token
+        )
         raise SecurityError(401, "OPERATOR_NOT_FOUND", "Your account no longer exists")
     if operator.get("revoked_at") is not None:
-        await _audit_auth_failed(request, settings, "ACCESS_REVOKED", actor=claims["sub"])
+        await _audit_auth_failed(
+            request, settings, "ACCESS_REVOKED", actor=claims["sub"], token=token
+        )
         raise SecurityError(403, "ACCESS_REVOKED", "Your access has been revoked")
 
     try:
         role = Role.from_db(operator["role"])
     except ValueError:
-        await _audit_auth_failed(request, settings, "ROLE_INVALID", actor=claims["sub"])
+        await _audit_auth_failed(
+            request, settings, "ROLE_INVALID", actor=claims["sub"], token=token
+        )
         raise SecurityError(403, "ROLE_INVALID", "Your account has an invalid role") from None
 
     # Heartbeat on activity; the store throttles the write to once per 30s.

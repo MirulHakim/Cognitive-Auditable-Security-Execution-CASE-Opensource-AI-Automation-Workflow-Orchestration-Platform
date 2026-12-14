@@ -121,8 +121,9 @@ in [`../audit/README.md`](../audit/README.md).
 | Whitelist | `WHITELIST_ADDED`, `WHITELIST_REMOVED`, `INGRESS_REJECTED_NOT_WHITELISTED` |
 | Workspace setup | `WORKSPACE_SETTINGS_UPDATED` (same transaction as the settings write; setting names only) |
 
-A refresh request with no cookie is not audited: it is a signed-out visitor, and
-the same request is already recorded as `SESSION_MISSING`.
+A request with no session or refresh cookie is not audited: it is a signed-out
+visitor, not a failed sign-in. One `AUTH_FAILED` is written per bad credential,
+so several protected calls from one page load do not each add a row.
 
 Never put email addresses, tokens, passwords or raw prompts in audit `details`.
 

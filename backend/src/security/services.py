@@ -305,9 +305,8 @@ class AuthService:
     async def refresh(self, refresh_token: str | None) -> tuple[dict[str, Any], SessionTokens]:
         if not refresh_token:
             # Not audited: a signed-out dashboard calls refresh with no cookie
-            # on every visit, and the same request is already recorded as
-            # SESSION_MISSING by get_current_user. It is "not signed in", not
-            # an attempt with a bad credential.
+            # on every visit. It is "not signed in", not an attempt with a bad
+            # credential, so no AUTH_FAILED row is written.
             raise AuthFailure("REFRESH_MISSING")
         new_refresh = new_opaque_token()
         result = await self.store.rotate_refresh_token(

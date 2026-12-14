@@ -444,8 +444,10 @@ def intake_payload(state: dict[str, Any], step: dict[str, Any]) -> dict[str, Any
     return {
         "kind": "intake",
         "instanceId": state["instanceId"],
-        "stepNumber": state["cursor"] + 1,
-        "totalSteps": len(state["steps"]),
+        # Gate 1 is step 1, so a template step at cursor n is step n + 2, and
+        # the total counts both gates.
+        "stepNumber": state["cursor"] + 2,
+        "totalSteps": len(state["steps"]) + 2,
         "step": step,
         "acceptedFileTypes": step.get("acceptedFileTypes")
         or config.get("acceptedFileTypes")

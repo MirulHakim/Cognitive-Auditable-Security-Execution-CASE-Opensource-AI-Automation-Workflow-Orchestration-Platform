@@ -117,8 +117,15 @@ export const RunsView: React.FC<RunsViewProps> = ({
 
   const waitingLabel = useMemo(
     () => (instance: WorkflowInstance) => {
+      // The two gates take a step position, so a template step at cursor n is
+      // step n + 2 and the total counts both gates.
+      const total = instance.steps.length + 2;
+      if (instance.currentStep === "gate_1") return "Approval gate 1";
+      if (instance.currentStep === "gate_2") return "Approval gate 2";
       const step = instance.steps.find((entry) => entry.id === instance.currentStep);
-      return step ? `Step ${instance.cursorIndex + 1}: ${step.name}` : "—";
+      return step
+        ? `Step ${instance.cursorIndex + 2} of ${total}: ${step.name}`
+        : "—";
     },
     [],
   );

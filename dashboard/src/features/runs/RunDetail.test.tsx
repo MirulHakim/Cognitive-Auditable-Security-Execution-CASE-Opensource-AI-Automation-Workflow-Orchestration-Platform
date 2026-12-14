@@ -307,6 +307,38 @@ describe("RunDetail", () => {
     expect(screen.queryByText(/Approval gate/)).not.toBeInTheDocument();
   });
 
+  it("counts the timeline steps once, without the gate runs", async () => {
+    const gate: StepRun = {
+      runId: "r-gate",
+      instanceId: "i-1",
+      stepId: "gate_1",
+      stepType: "approval",
+      status: "APPROVED",
+      performedBy: "u-operator",
+      result: {},
+      startedAt: "2026-12-04T10:05:00Z",
+      finishedAt: "2026-12-04T10:05:01Z",
+    };
+    const review: StepRun = {
+      runId: "r-review",
+      instanceId: "i-1",
+      stepId: "review-1",
+      stepType: "review",
+      status: "COMPLETED",
+      performedBy: null,
+      result: {},
+      startedAt: "2026-12-04T10:05:02Z",
+      finishedAt: "2026-12-04T10:05:03Z",
+    };
+    renderDetail(withRuns([gate, review]));
+
+    await screen.findByText("Refund case");
+    // Two template steps; the gate run is shown in the gate card, not the timeline.
+    expect(
+      screen.getByText("Execution timeline (1 of 2 steps run)"),
+    ).toBeInTheDocument();
+  });
+
   it("keeps an auditor read-only at the gates", async () => {
     renderDetail(withRuns([]), false);
 

@@ -88,7 +88,7 @@ async def test_a_revoked_operator_on_refresh_is_audited_with_an_email_hash_only(
 
 
 async def test_no_refresh_cookie_is_not_audited():
-    # A signed-out visitor: get_current_user already records SESSION_MISSING.
+    # A signed-out visitor: no credential was presented, so nothing is audited.
     store = _Store("missing")
     auth, repository = _auth(store)
 
