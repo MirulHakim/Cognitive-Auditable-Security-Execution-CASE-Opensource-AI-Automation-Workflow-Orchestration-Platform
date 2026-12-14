@@ -115,6 +115,10 @@ UNGROUNDED_EXPLANATION = (
 )
 _CONFIDENCE = re.compile(r"^\d(?:\.\d{1,4})?$")
 _REASON = re.compile(r"[^A-Z0-9_]")
+# Audit's `Code` contract for a details reason code. A model answer that fails it
+# would make Audit refuse the whole refusal event, so it is checked here.
+_AUDIT_CODE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+MODEL_REASON_PREFIX = "MODEL_"
 
 # Prompt controls. These are character limits, not step-count limits: every step
 # is always represented. The whole catalogue is shortened in fixed stages when it
@@ -337,7 +341,8 @@ def _content_signature(template: dict[str, Any]) -> str:
     return json.dumps(
         {
             "name": template.get("name"),
-            "purpose": template.get("purpose") or template.get("purpose_text"),
+            # An empty purpose and a missing purpose mean the same thing.
+            "purpose": template.get("purpose") or template.get("purpose_text") or None,
             "steps": template.get("steps") or [],
         },
         sort_keys=True,
@@ -455,8 +460,19 @@ def _confidence_string(value: Any, fallback: str) -> str:
 
 
 def _reason_code(value: Any) -> str:
+    """A short code that also satisfies Audit's `Code` details contract.
+
+    Characters, case and length are sanitised, then the first character is made a
+    letter: a digit-led answer such as "404 not found" becomes
+    "MODEL_404_NOT_FOUND". Empty or unusable input becomes a known code, so a
+    refusal can always be recorded.
+    """
     code = _REASON.sub("_", str(value or "").upper())[:40].strip("_")
-    return code or "NO_CONFIDENT_MATCH"
+    if not code:
+        return "NO_CONFIDENT_MATCH"
+    if code[0].isdigit():
+        code = f"{MODEL_REASON_PREFIX}{code}"[:63]
+    return code if _AUDIT_CODE.match(code) else "NO_CONFIDENT_MATCH"
 
 
 def _ranked(
@@ -831,7 +847,10 @@ async def match_template(
     # C4.4: the model must not break an arbitrary tie between two workflows with
     # the same content. A person must choose. Lexical near-ties are not enough
     # evidence to override the model, because different workflows can share words.
-    # The contract stays NO_MATCH with AMBIGUOUS_MATCH; no new status.
+    # A wider similarity rule was investigated and rejected: it changed no dev or
+    # validation case, and it refused a valid pair of workflows that differ only
+    # by a selection condition. The contract stays NO_MATCH with
+    # AMBIGUOUS_MATCH; no new status.
     chosen_content = _content_signature(chosen)
     duplicated = any(
         _template_id(item) != _template_id(chosen)

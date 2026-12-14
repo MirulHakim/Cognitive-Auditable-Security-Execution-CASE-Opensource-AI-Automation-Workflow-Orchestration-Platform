@@ -10,6 +10,7 @@ import {
 } from "react-icons/fi";
 import type { IngressRequest, IngressRequestStage } from "../../api/types";
 import { formatDateTime, timeAgo } from "../../lib/format";
+import { reasonText } from "./reasonCodes";
 import { BLOCK_LABEL } from "./useIncomingRequests";
 
 interface IncomingRequestsProps {
@@ -78,11 +79,19 @@ const Outcome: React.FC<{
   }
 
   if (item.status === "COMPLETED" && item.outcome === "NO_MATCH") {
+    // The backend decides the reason; this list only explains the code.
+    const why = reasonText(
+      item.reasonCode,
+      "No approved workflow matched this request.",
+    );
     return (
-      <span className="flex items-center gap-1.5 text-warning">
-        <FiAlertTriangle className="h-3.5 w-3.5 shrink-0" />
-        No template matched and the AI could not draft one. Draft it by hand on
-        the Workflows page.
+      <span className="flex items-start gap-1.5 text-warning">
+        <FiAlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <span>
+          No template matched and the AI could not draft one. Draft it by hand on
+          the Workflows page.
+          {why && <span className="mt-0.5 block text-muted">{why}</span>}
+        </span>
       </span>
     );
   }

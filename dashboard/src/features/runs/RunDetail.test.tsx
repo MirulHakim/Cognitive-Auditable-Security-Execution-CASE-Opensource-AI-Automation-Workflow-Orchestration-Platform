@@ -666,6 +666,51 @@ describe("RunDetail Gate 1 AI decision", () => {
     );
   });
 
+  it("hides an unknown reason code instead of printing it", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.95",
+            explanation: "The steps review the permit request.",
+            intentLabel: "permit application",
+            method: "LLM",
+            drafted: true,
+            draftName: "Beekeeping permit",
+            reasonCode: "SOMETHING_NEW",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).not.toHaveTextContent("SOMETHING_NEW");
+    expect(card).not.toHaveTextContent("Why no automatic match");
+  });
+
+  it("renders a record with no reason code, as an older run has none", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.95",
+            explanation: "The steps review the permit request.",
+            intentLabel: "permit application",
+            method: "LLM",
+            drafted: true,
+            draftName: "Beekeeping permit",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Beekeeping permit");
+    expect(card).not.toHaveTextContent("Why no automatic match");
+  });
+
   it("warns the approver about details the AI thinks are missing", async () => {
     renderDetail(
       withRuns([], {

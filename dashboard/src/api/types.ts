@@ -724,6 +724,11 @@ export interface IngressRequest {
   error: string | null;
   executionIds: string[];
   intentLabel: string | null;
+  /**
+   * Why matching refused: NO_CONFIDENT_MATCH, BELOW_THRESHOLD,
+   * NO_TOKEN_GROUNDING or AMBIGUOUS_MATCH. Null on an old claim or a match.
+   */
+  reasonCode?: string | null;
   receivedAt: string;
   updatedAt: string;
   completedAt: string | null;
