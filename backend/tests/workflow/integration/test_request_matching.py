@@ -111,7 +111,7 @@ async def _run(stack, user, text: str, *, run_id: str) -> dict:
 
 @pytest.mark.anyio
 async def test_an_active_approved_template_is_matched_and_run(
-    custom_stack, user, audit_actions, db
+    custom_stack, user, audit_actions, db, fresh_candidates
 ) -> None:
     stack = custom_stack(_ModelLlm())
     name = "Quarantine permit beekeeping hives"
@@ -158,7 +158,7 @@ async def test_an_active_approved_template_is_matched_and_run(
 
 @pytest.mark.anyio
 async def test_an_inactive_template_is_never_selected_even_when_the_model_names_it(
-    custom_stack, user, audit_actions
+    custom_stack, user, audit_actions, fresh_candidates
 ) -> None:
     stack = custom_stack(_ModelLlm())
     name = "Zebra beekeeping licence renewal"
@@ -190,7 +190,7 @@ async def test_an_inactive_template_is_never_selected_even_when_the_model_names_
 
 @pytest.mark.anyio
 async def test_the_token_score_still_matches_when_the_model_is_unreachable(
-    custom_stack, user, audit_actions
+    custom_stack, user, audit_actions, fresh_candidates
 ) -> None:
     stack = custom_stack(_OfflineLlm())
     name = "Hive relocation permit for a rooftop garden"

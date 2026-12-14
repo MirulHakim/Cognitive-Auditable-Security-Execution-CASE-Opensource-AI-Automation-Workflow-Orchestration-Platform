@@ -339,6 +339,14 @@ class MatchResult:
     method: str = TOKEN_METHOD
     # One or two sentences for the operator: why this template, or why none.
     explanation: str | None = None
+    # The two scores are never merged. `confidence` is the score of the path
+    # that decided (the model's own estimate for an LLM decision, the weighted
+    # similarity for the keyword path). These fields keep the evidence apart so
+    # the UI can label each one honestly.
+    model_confidence: str | None = None
+    similarity: str | None = None
+    matched_terms: int | None = None
+    ambiguous: bool = False
 
     @property
     def matched(self) -> bool:
@@ -576,6 +584,7 @@ def _no_match_from_ranking(
     confidence: float,
     reason_code: str,
     explanation: str,
+    matched_terms: int | None = None,
 ) -> MatchResult:
     return MatchResult(
         status=NO_MATCH,
@@ -587,6 +596,11 @@ def _no_match_from_ranking(
         reason_code=reason_code,
         method=TOKEN_METHOD,
         explanation=explanation,
+        # The keyword path has one score, and it is a similarity, not a
+        # probability. There is no model estimate on this path.
+        similarity=f"{confidence:.2f}",
+        matched_terms=matched_terms,
+        ambiguous=reason_code == AMBIGUOUS_MATCH,
     )
 
 
@@ -674,6 +688,7 @@ def match_tokens(request_text: str, templates: Iterable[dict[str, Any]]) -> Matc
             confidence=score,
             reason_code=AMBIGUOUS_MATCH,
             explanation=AMBIGUOUS_EXPLANATION,
+            matched_terms=len(shared),
         )
 
     return MatchResult(
@@ -687,6 +702,8 @@ def match_tokens(request_text: str, templates: Iterable[dict[str, Any]]) -> Matc
         candidates_checked=len(candidates),
         method=TOKEN_METHOD,
         explanation=TOKEN_MATCH_EXPLANATION,
+        similarity=f"{score:.2f}",
+        matched_terms=len(shared),
     )
 
 
@@ -867,18 +884,27 @@ async def match_template(
     explanation = _explanation(raw.get("reason"))
     chosen_id = raw.get("templateId", raw.get("template_id"))
 
+    model_confidence = _confidence_string(raw.get("confidence"), baseline.confidence)
+    # The evidence stays apart from the deciding score. The model's estimate and
+    # the keyword overlap are both shown, never merged into one number.
+    evidence = {
+        "model_confidence": model_confidence,
+        "similarity": baseline.similarity,
+        "matched_terms": baseline.matched_terms,
+    }
     if chosen_id in (None, "", "null"):
         return MatchResult(
             status=NO_MATCH,
             template_id=None,
             template_version=None,
             source_template_hash=None,
-            confidence=_confidence_string(raw.get("confidence"), baseline.confidence),
+            confidence=model_confidence,
             candidates_checked=len(candidates),
             reason_code=_reason_code(raw.get("reasonCode") or raw.get("reason_code")),
             intent_label=intent_label,
             method=LLM_METHOD,
             explanation=explanation or MODEL_NO_MATCH_EXPLANATION,
+            **evidence,
         )
 
     chosen = next((item for item in candidates if _template_id(item) == str(chosen_id)), None)
@@ -887,9 +913,8 @@ async def match_template(
         logger.warning("template.match.unknown_id fallback=TOKENS")
         return baseline
 
-    confidence = _confidence_string(raw.get("confidence"), baseline.confidence)
     # The model's own confidence, not the lexical score: its floor is separate.
-    if float(confidence) < MODEL_CONFIDENCE_THRESHOLD:
+    if float(model_confidence) < MODEL_CONFIDENCE_THRESHOLD:
         # The model named one, but weakly: an ambiguous request is NO_MATCH, not
         # the least bad template.
         return MatchResult(
@@ -897,7 +922,7 @@ async def match_template(
             template_id=None,
             template_version=None,
             source_template_hash=None,
-            confidence=confidence,
+            confidence=model_confidence,
             candidates_checked=len(candidates),
             reason_code="BELOW_THRESHOLD",
             intent_label=intent_label,
@@ -905,6 +930,7 @@ async def match_template(
             # The model's reason argued for a template it was unsure of, so the
             # operator is told the guess was too weak instead.
             explanation=BELOW_THRESHOLD_EXPLANATION,
+            **evidence,
         )
 
     # F7, strengthened: a confident choice is only evidence of intent when
@@ -915,6 +941,7 @@ async def match_template(
     # content must share the request, or the deterministic fallback decides.
     weighted = _weighted_template(chosen, include_purpose=False)
     shared, strongest = _grounding(request_tokens, weighted)
+    evidence["matched_terms"] = shared
     if shared < 2 and strongest < _FIELD_WEIGHTS["instruction"]:
         logger.warning("template.match.ungrounded fallback=TOKENS")
         if baseline.matched:
@@ -924,12 +951,13 @@ async def match_template(
             template_id=None,
             template_version=None,
             source_template_hash=None,
-            confidence=confidence,
+            confidence=model_confidence,
             candidates_checked=len(candidates),
             reason_code="NO_TOKEN_GROUNDING",
             intent_label=intent_label,
             method=LLM_METHOD,
             explanation=UNGROUNDED_EXPLANATION,
+            **evidence,
         )
 
     # C4.4: the model must not break an arbitrary tie between two workflows with
@@ -952,12 +980,14 @@ async def match_template(
             template_id=None,
             template_version=None,
             source_template_hash=None,
-            confidence=confidence,
+            confidence=model_confidence,
             candidates_checked=len(candidates),
             reason_code=AMBIGUOUS_MATCH,
             intent_label=intent_label,
             method=LLM_METHOD,
             explanation=AMBIGUOUS_EXPLANATION,
+            **evidence,
+            ambiguous=True,
         )
 
     return MatchResult(
@@ -967,11 +997,12 @@ async def match_template(
         source_template_hash=str(
             chosen.get("templateHash") or chosen.get("template_hash") or ""
         ),
-        confidence=confidence,
+        confidence=model_confidence,
         candidates_checked=len(candidates),
         intent_label=intent_label,
         method=LLM_METHOD,
         explanation=explanation or MODEL_MATCH_EXPLANATION,
+        **evidence,
     )
 
 

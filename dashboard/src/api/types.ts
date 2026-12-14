@@ -436,6 +436,17 @@ export interface AiDecision {
   /** "LLM" when the model chose; "TOKENS" for the keyword fallback. */
   method: string | null;
   /**
+   * Which score `confidence` is. "MODEL_ESTIMATE" is the model's own answer and
+   * is not calibrated. "LEXICAL_SIMILARITY" is word overlap with the template,
+   * also not a probability. Older runs have no basis; the method decides.
+   */
+  confidenceBasis?: "MODEL_ESTIMATE" | "LEXICAL_SIMILARITY" | null;
+  modelConfidence?: string | null;
+  lexicalSimilarity?: string | null;
+  /** How many request terms also occur in the template's own steps/settings. */
+  matchedTerms?: number | null;
+  ambiguous?: boolean;
+  /**
    * Why matching refused: NO_CONFIDENT_MATCH, BELOW_THRESHOLD,
    * NO_TOKEN_GROUNDING or AMBIGUOUS_MATCH. Null for an accepted match.
    */

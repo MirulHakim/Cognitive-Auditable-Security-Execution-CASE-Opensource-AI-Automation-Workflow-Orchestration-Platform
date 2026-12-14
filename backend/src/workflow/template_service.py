@@ -26,6 +26,7 @@ from ..ai_intent.drafter import (
 )
 from ..ai_intent.llm import LlmClient, LlmUnavailable
 from ..ai_intent.matcher import (
+    LLM_METHOD,
     NO_MATCH,
     TOKEN_METHOD,
     MatchResult,
@@ -123,6 +124,24 @@ def _request_purpose(value: str | None) -> str | None:
 
 def _hash_comment(comments: str | None) -> str | None:
     return sha256_hex(comments.strip()) if comments and comments.strip() else None
+
+
+def _score_fields(match: MatchResult) -> dict[str, Any]:
+    """Keep the evidence apart instead of presenting one invented probability.
+
+    `confidence` stays the deciding score for existing callers and the audit
+    contract. These fields say where that score came from, and carry the other
+    evidence beside it. A missing value stays null; nothing is filled in.
+    """
+    return {
+        "confidenceBasis": (
+            "MODEL_ESTIMATE" if match.method == LLM_METHOD else "LEXICAL_SIMILARITY"
+        ),
+        "modelConfidence": match.model_confidence,
+        "lexicalSimilarity": match.similarity,
+        "matchedTerms": match.matched_terms,
+        "ambiguous": match.ambiguous,
+    }
 
 
 def _grounded_draft_purpose(draft: dict[str, Any], prompt: str) -> dict[str, Any]:
@@ -486,6 +505,7 @@ class TemplateService:
             "intentLabel": match.intent_label,
             "confidence": match.confidence_string(),
             "explanation": match.explanation,
+            **_score_fields(match),
         }
 
     @staticmethod
@@ -499,6 +519,7 @@ class TemplateService:
             "method": match.method,
             "intentLabel": match.intent_label,
             "explanation": match.explanation,
+            **_score_fields(match),
         }
 
     async def _candidates(self) -> list[dict[str, Any]]:

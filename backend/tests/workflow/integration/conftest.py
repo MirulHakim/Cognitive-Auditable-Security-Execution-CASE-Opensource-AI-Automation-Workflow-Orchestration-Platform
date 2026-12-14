@@ -344,6 +344,21 @@ async def approved_template(stack: Stack, user: CurrentUser) -> dict[str, Any]:
 
 
 @pytest.fixture
+async def fresh_candidates(db: Database) -> None:
+    """Start a test with no other approved template switched on.
+
+    The session database is shared between test files, so earlier files leave
+    approved, active templates behind. The matcher sizes its prompt from that
+    catalogue and deliberately falls back to keywords when the prompt no longer
+    fits, which hides the model path these tests are about. Deactivating the
+    leftovers (never deleting them) isolates the candidate set without changing
+    production behaviour.
+    """
+    async with db.transaction() as tx:
+        await tx.execute("UPDATE workflow_templates SET is_active = FALSE WHERE is_active")
+
+
+@pytest.fixture
 def audit_actions(db: Database) -> Callable[[str], Any]:
     async def read(execution_id: str) -> list[str]:
         async with db.connection() as conn:
