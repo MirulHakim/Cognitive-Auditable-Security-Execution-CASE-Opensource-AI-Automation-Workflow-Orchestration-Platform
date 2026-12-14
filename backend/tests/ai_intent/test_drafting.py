@@ -314,15 +314,16 @@ async def test_a_draft_with_no_steps_is_rejected():
 
 @pytest.mark.anyio
 async def test_a_draft_that_breaks_a_workflow_rule_is_rejected_with_the_violation():
+    # Gmail before the document: a send must close the flow.
     steps = [
+        {"id": "s1", "name": "Send it", "type": "gmail", "description": "", "config": {}},
         {
-            "id": "s1",
+            "id": "s2",
             "name": "Generate the letter",
             "type": "document",
             "description": "",
             "config": {"title": "Letter"},
         },
-        {"id": "s2", "name": "Send it", "type": "gmail", "description": "", "config": {}},
     ]
     service, templates = _service(_StubLlm(json_value=_draft(steps)))
 
@@ -331,7 +332,7 @@ async def test_a_draft_that_breaks_a_workflow_rule_is_rejected_with_the_violatio
 
     assert refused.value.status_code == 422
     rules = {issue["rule"] for issue in refused.value.details["businessRules"]}
-    assert "review-first" in rules
+    assert "terminal-last" in rules
     assert templates.created == []
 
 

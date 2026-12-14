@@ -641,6 +641,31 @@ describe("RunDetail Gate 1 AI decision", () => {
     expect(screen.queryByTestId("ai-missing-details")).not.toBeInTheDocument();
   });
 
+  it("names the reason matching refused when the AI drafted instead", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.95",
+            explanation: "The steps review the permit request.",
+            intentLabel: "permit application",
+            method: "LLM",
+            drafted: true,
+            noMatchExplanation: "None of the templates handle permits.",
+            draftName: "Beekeeping permit",
+            reasonCode: "NO_TOKEN_GROUNDING",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent(
+      "Why no automatic match: The AI's choice was not supported by the request text.",
+    );
+  });
+
   it("warns the approver about details the AI thinks are missing", async () => {
     renderDetail(
       withRuns([], {

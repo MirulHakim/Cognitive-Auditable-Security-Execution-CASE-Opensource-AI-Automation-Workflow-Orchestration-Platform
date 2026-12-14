@@ -73,6 +73,9 @@ def ai_decision_of(decision: Mapping[str, Any]) -> dict[str, Any]:
         "explanation": decision.get("explanation"),
         "intentLabel": decision.get("intentLabel"),
         "method": decision.get("method"),
+        # C4.4: the reason the matcher refused, so the run view can name it.
+        # A matched decision has no reason, so the key stays null.
+        "reasonCode": decision.get("reason"),
     }
 
 

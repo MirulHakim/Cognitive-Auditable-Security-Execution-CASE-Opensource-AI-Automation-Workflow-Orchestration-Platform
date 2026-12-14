@@ -232,40 +232,18 @@ describe("File Intake run configuration", () => {
     expect(
       screen.getByText(/A document is required/),
     ).toBeInTheDocument();
-    expect(screen.getByText("Accepted file formats")).toBeInTheDocument();
+    expect(screen.getByText("Accepted files")).toBeInTheDocument();
   });
 
-  it("adds an accepted format to the step configuration", async () => {
-    const { onUpdateConfig } = renderModal(
-      intakeNode({ acceptedFileTypes: ["pdf"] }),
-    );
-    const user = userEvent.setup();
+  it("has no file-type choice: every readable format is accepted", () => {
+    // Even a step saved with only PDF shows no boxes to tick and no warning.
+    renderModal(intakeNode({ acceptedFileTypes: ["pdf"] }));
 
-    await user.click(screen.getByRole("checkbox", { name: "DOCX" }));
-
-    expect(onUpdateConfig).toHaveBeenCalledWith("intake-1", {
-      acceptedFileTypes: ["pdf", "docx"],
-    });
-  });
-
-  it("removes an accepted format from the step configuration", () => {
-    const { onUpdateConfig } = renderModal(
-      intakeNode({ acceptedFileTypes: ["pdf", "png"] }),
-    );
-
-    fireEvent.click(screen.getByRole("checkbox", { name: "PNG" }));
-
-    expect(onUpdateConfig).toHaveBeenCalledWith("intake-1", {
-      acceptedFileTypes: ["pdf"],
-    });
-  });
-
-  it("warns when no format is selected", () => {
-    renderModal(intakeNode({ acceptedFileTypes: [] }));
-
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "Choose at least one allowed file type.",
-    );
+    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      screen.getByText(/Any PDF, Word, Excel or image/),
+    ).toBeInTheDocument();
   });
 
   it("saves the instruction the AI reads the document with", () => {

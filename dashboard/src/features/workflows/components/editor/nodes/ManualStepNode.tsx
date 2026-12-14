@@ -26,6 +26,13 @@ interface ManualStepNodeProps {
     clientY: number,
   ) => { x: number; y: number };
   onOpenSettings?: (nodeId: string) => void;
+  /** File intake's top port: starts a wire, or detaches the newest one. */
+  onBiDiPortMouseDown?: (
+    e: React.MouseEvent,
+    nodeId: string,
+    portId: string,
+    color: string,
+  ) => void;
   onDragStart?: (nodeId: string) => void;
   onDragMove?: (clientX: number, clientY: number) => void;
   onDragEnd?: (nodeId: string, clientX: number, clientY: number) => void;
@@ -52,7 +59,7 @@ const META: Record<string, { badge: string; hint: string; color: string }> = {
   },
   intake: {
     badge: "UPLOAD",
-    hint: "Waits for a PDF, Word, Excel or image upload",
+    hint: "Waits for a file, then the AI reads it",
     color: "text-info bg-info/10 border-info/20",
   },
   notification: {
@@ -82,6 +89,7 @@ export const ManualStepNode: React.FC<ManualStepNodeProps> = ({
   onTargetPortMouseDown,
   toCanvasCoords,
   onOpenSettings,
+  onBiDiPortMouseDown,
   onDragStart,
   onDragMove,
   onDragEnd,
@@ -111,6 +119,7 @@ export const ManualStepNode: React.FC<ManualStepNodeProps> = ({
   const title = config.name || definition.title;
   const description = config.description || definition.description;
   const IconComponent = definition.icon ?? FiCheckSquare;
+  const isDataTool = node.type === "intake";
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (
@@ -235,26 +244,46 @@ export const ManualStepNode: React.FC<ManualStepNodeProps> = ({
         <span className="text-[10px] text-secondary truncate">{meta.hint}</span>
       </div>
 
-      <div
-        data-port-id={`${node.id}-input`}
-        onMouseDown={(e) => {
-          e.stopPropagation();
-          onTargetPortMouseDown?.(e, node.id, "input");
-        }}
-        onMouseUp={(e) => {
-          e.stopPropagation();
-          onConnectTarget?.(node.id, "input");
-        }}
-        title="Input port — drag out to detach the newest wire (LIFO)"
-        className="connection-handle absolute -left-2 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full bg-surface-sunken border-2 border-warning hover:scale-125 transition-transform cursor-pointer z-30 shadow-md shadow-warning/50"
-      />
+      {isDataTool ? (
+        // File intake hangs under an AI step's left (before) port and feeds
+        // it the uploaded document. Its only port is top-centre.
+        <div
+          data-port-id={`${node.id}-tool`}
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            onBiDiPortMouseDown?.(e, node.id, "tool", "var(--success)");
+          }}
+          onMouseUp={(e) => {
+            e.stopPropagation();
+            onConnectTarget?.(node.id, "tool");
+          }}
+          title="Connect to the left port under an AI step (LLM Reasoner)"
+          className="connection-handle absolute -top-2 left-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-surface-sunken border-2 border-success hover:scale-125 transition-transform cursor-pointer z-30 shadow-md shadow-success/50"
+        />
+      ) : (
+        <>
+          <div
+            data-port-id={`${node.id}-input`}
+            onMouseDown={(e) => {
+              e.stopPropagation();
+              onTargetPortMouseDown?.(e, node.id, "input");
+            }}
+            onMouseUp={(e) => {
+              e.stopPropagation();
+              onConnectTarget?.(node.id, "input");
+            }}
+            title="Input port — drag out to detach the newest wire (LIFO)"
+            className="connection-handle absolute -left-2 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full bg-surface-sunken border-2 border-warning hover:scale-125 transition-transform cursor-pointer z-30 shadow-md shadow-warning/50"
+          />
 
-      <div
-        data-port-id={`${node.id}-output`}
-        onMouseDown={handleOutputPortDown}
-        title="Output port — drag to the next step"
-        className="connection-handle absolute -right-2 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full bg-success border-2 border-background hover:scale-125 transition-transform cursor-crosshair z-30 shadow-md shadow-success/50"
-      />
+          <div
+            data-port-id={`${node.id}-output`}
+            onMouseDown={handleOutputPortDown}
+            title="Output port — drag to the next step"
+            className="connection-handle absolute -right-2 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full bg-success border-2 border-background hover:scale-125 transition-transform cursor-crosshair z-30 shadow-md shadow-success/50"
+          />
+        </>
+      )}
     </div>
   );
 };

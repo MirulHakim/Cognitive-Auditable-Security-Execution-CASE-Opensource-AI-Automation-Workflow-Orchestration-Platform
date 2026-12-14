@@ -183,6 +183,9 @@ export async function loadNodeCapabilities(): Promise<NodeCapabilities> {
 }
 
 /** Cards with one input and one output, rendered by ManualStepNode. */
+/** Every format the intake reader can read (schemas.py acceptedFileTypes). */
+const INTAKE_FILE_TYPES = ["pdf", "docx", "xlsx", "jpg", "jpeg", "png"] as const;
+
 const MANUAL_UI_TYPES = new Set([
   "review",
   "validation",
@@ -201,18 +204,9 @@ export function realNodes(nodes: CanvasNodeData[]): CanvasNodeData[] {
   return nodes.filter((node) => !isStartNode(node));
 }
 
-/**
- * The backend opens a plan with a starter, a review, or a selection condition
- * (rules.py `review-first`). Start must connect to one of those kinds, and the
- * editor must never reorder the canvas to make a different node fit.
- */
-export function canOpenPlan(node: CanvasNodeData): boolean {
-  if (node.type.startsWith("trigger-")) return true;
-  if (node.type === "review") return true;
-  return (
-    node.type === "logic-condition" &&
-    String((node.config ?? {}).mode ?? "").trim() === "selection"
-  );
+/** A starter (Email Received, Telegram Bot) must be the first step (rules.py `trigger-first`). */
+function isStarterNode(node: CanvasNodeData): boolean {
+  return node.type.startsWith("trigger-");
 }
 
 /** A fresh Start card for a new or empty canvas. */
@@ -245,8 +239,10 @@ export function startConnectionIssue(
   const targetId = edges.find((edge) => edge.fromNodeId === start.id)?.toNodeId;
   const target = real.find((node) => node.id === targetId);
   if (!target) return "Connect the Start card to the first step.";
-  if (!canOpenPlan(target)) {
-    return "Start must connect to a review step, a starter, or a selection condition.";
+  // Any step may come first, except that a starter, when there is one, must.
+  // (The two approval gates already stop every run for a person.)
+  if (!isStarterNode(target) && real.some(isStarterNode)) {
+    return "Connect Start to the starter (Email Received or Telegram Bot).";
   }
   return null;
 }
@@ -289,6 +285,10 @@ const AI_TOOL_NODE_TYPES = new Set([
   "connector-http",
 ]);
 
+// Canvas types whose top-centre `tool` port pairs with an AI agent's bottom
+// `data` port. They run before the AI step and feed it.
+const AI_DATA_NODE_TYPES = new Set(["intake"]);
+
 interface EdgeEnds {
   fromNodeId: string;
   fromPort: string;
@@ -315,6 +315,29 @@ function normaliseToolEdge(
   const toIsTool = AI_TOOL_NODE_TYPES.has(toType);
   const isToolPort = (port: string) => port === "tool";
   const isAiToolPort = (port: string) => port === "data" || port === "gen";
+
+  // A data tool (File intake) hangs under the AI step's left `data` port and
+  // feeds it, so the wire always runs data tool → AI, from either end.
+  const fromIsData = AI_DATA_NODE_TYPES.has(fromType);
+  const toIsData = AI_DATA_NODE_TYPES.has(toType);
+  if (fromIsData && toIsAi && isToolPort(edge.fromPort) && isAiToolPort(edge.toPort)) {
+    return {
+      fromNodeId: edge.fromNodeId,
+      fromPort: "tool",
+      toNodeId: edge.toNodeId,
+      toPort: "data",
+      color: "var(--success)",
+    };
+  }
+  if (fromIsAi && toIsData && isAiToolPort(edge.fromPort) && isToolPort(edge.toPort)) {
+    return {
+      fromNodeId: edge.toNodeId,
+      fromPort: "tool",
+      toNodeId: edge.fromNodeId,
+      toPort: "data",
+      color: "var(--success)",
+    };
+  }
 
   if (
     fromIsAi &&
@@ -395,8 +418,14 @@ function orderedNodes(
   // ordering between them, so emit starters first: the backend requires the
   // opening step to be a starter regardless of where the card sits.
   const isStarter = (node: CanvasNodeData) => node.type.startsWith("trigger-");
+  // Gmail/Telegram close the flow (backend `terminal-last`). When a Document
+  // Generator and a send are both ready after the AI step, the document must
+  // be made first, wherever the two cards sit on the canvas.
+  const isTerminal = (node: CanvasNodeData) =>
+    Boolean(NODE_REGISTRY.find((item) => item.type === node.type)?.isTerminal);
   const byPosition = (a: CanvasNodeData, b: CanvasNodeData) =>
     Number(isStarter(b)) - Number(isStarter(a)) ||
+    Number(isTerminal(a)) - Number(isTerminal(b)) ||
     a.position.x - b.position.x ||
     a.position.y - b.position.y;
   const ready = nodes
@@ -743,6 +772,9 @@ export function stepsFromGraph(
     if (typeof config.instruction === "string" && config.instruction) {
       step.instruction = config.instruction;
     }
+    // File intake has no format choice: it accepts every format the reader
+    // can read. The backend still requires the list, so it is always full.
+    if (node.type === "intake") config.acceptedFileTypes = [...INTAKE_FILE_TYPES];
     if (Array.isArray(config.acceptedFileTypes)) {
       const fileTypes = config.acceptedFileTypes.filter(
         (value): value is FileType =>
@@ -1309,12 +1341,17 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     const fromPort = activeWire.portType;
     const color = activeWire.color;
 
+    // A starter's input port takes only the Start wire: a starter is always
+    // the first step, so nothing else may run before it.
+    const targetNode = nodes.find((node) => node.id === targetNodeId);
+    if (targetNode && isStarterNode(targetNode) && fromNodeId !== START_NODE_ID) {
+      setIssues(["Only Start can connect into a starter. A starter is always the first step."]);
+      setActiveWire(null);
+      return;
+    }
+
     if (fromNodeId === START_NODE_ID) {
-      const target = nodes.find((node) => node.id === targetNodeId);
-      if (!target || !canOpenPlan(target)) {
-        setIssues([
-          "Start must connect to a review step, a starter, or a selection condition.",
-        ]);
+      if (!targetNode) {
         setActiveWire(null);
         return;
       }
@@ -1777,7 +1814,10 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     const measuredWidth = nodeSizes[nodeId]?.width || 240;
     const measuredHeight = nodeSizes[nodeId]?.height || 60;
     if (n.type.startsWith("trigger-"))
-      return { x: n.position.x + measuredWidth, y: n.position.y + 32 };
+      return {
+        x: portId === "input" ? n.position.x : n.position.x + measuredWidth,
+        y: n.position.y + 32,
+      };
     if (n.type.startsWith("agent-")) {
       // Compact card: input/output at vertical center; bottom edge hosts two
       // bi-directional ports — `data` at 30% (emerald) and `gen` at 70% (sky).
@@ -1819,6 +1859,9 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
       };
     }
     if (MANUAL_UI_TYPES.has(n.type)) {
+      // File intake's only port is top-centre, like the Document Generator.
+      if (portId === "tool")
+        return { x: n.position.x + measuredWidth / 2, y: n.position.y };
       return {
         x: portId === "output" ? n.position.x + measuredWidth : n.position.x,
         y: n.position.y + measuredHeight / 2,
@@ -2205,34 +2248,6 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
             )}
           </svg>
 
-          {/* Empty State — nothing on the canvas yet; Start is the first node. */}
-          {nodes.length === 0 && (
-            <div
-              className="absolute top-0 left-0 -translate-x-1/2 -translate-y-1/2 pointer-events-auto"
-              style={{ left: 520, top: 180 }}
-            >
-              <div className="border border-dashed border-subtle rounded-2xl p-6 sm:p-8 bg-surface/80 backdrop-blur-sm text-center w-[min(20rem,calc(100vw-2rem))] shadow-2xl">
-                <div className="h-10 w-10 rounded-xl bg-accent-primary/10 border border-accent-primary/20 text-accent-primary flex items-center justify-center mx-auto mb-3">
-                  <FiZap className="w-5 h-5" />
-                </div>
-                <h3 className="text-sm font-semibold text-primary">
-                  Empty Pipeline Canvas
-                </h3>
-                <p className="text-xs text-muted mt-1 mb-4 leading-relaxed">
-                  Add the Start node first. Every run begins there.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setIsCatalogOpen(true)}
-                  className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast font-semibold text-xs transition-colors shadow-md shadow-accent-primary/40"
-                >
-                  <FiPlus className="w-4 h-4 stroke-[2.5]" />
-                  <span>Add First Node</span>
-                </button>
-              </div>
-            </div>
-          )}
-
           {/* Placed Nodes Layer */}
           <div className="relative z-20 pointer-events-auto">
             {nodes.map((node) => {
@@ -2260,6 +2275,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
                   scale={scale}
                   onUpdatePosition={handleUpdateNodePosition}
                   onStartConnection={handleStartConnection}
+                  onConnectTarget={handleConnectTarget}
                   onUpdateSize={handleUpdateNodeSize}
                   onUpdateConfig={handleUpdateNodeConfig}
                   onOpenSettings={handleOpenSettings}
@@ -2361,6 +2377,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
                     onStartConnection={handleStartConnection}
                     onConnectTarget={handleConnectTarget}
                     onTargetPortMouseDown={handleTargetPortMouseDown}
+                    onBiDiPortMouseDown={handleBiDiPortMouseDown}
                     toCanvasCoords={screenToCanvasCoords}
                     onOpenSettings={handleOpenSettings}
                     onDragStart={handleNodeDragStart}
@@ -2376,6 +2393,33 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           {/* Wire-endpoint detachment now lives on the target ports themselves
               (LIFO grab) — see handleTargetPortMouseDown. */}
         </div>
+
+        {/* Empty State — nothing on the canvas yet; Start is the first node.
+            Outside the pan/zoom layer, so it stays centred in the visible
+            canvas whatever the pan, zoom or screen size. */}
+        {nodes.length === 0 && (
+          <div className="absolute inset-0 z-10 flex items-center justify-center p-4 pointer-events-none">
+            <div className="pointer-events-auto border border-dashed border-subtle rounded-2xl p-6 sm:p-8 bg-surface/80 backdrop-blur-sm text-center w-[min(20rem,100%)] shadow-2xl">
+              <div className="h-10 w-10 rounded-xl bg-accent-primary/10 border border-accent-primary/20 text-accent-primary flex items-center justify-center mx-auto mb-3">
+                <FiZap className="w-5 h-5" />
+              </div>
+              <h3 className="text-sm font-semibold text-primary">
+                Empty Pipeline Canvas
+              </h3>
+              <p className="text-xs text-muted mt-1 mb-4 leading-relaxed">
+                Add the Start node first. Every run begins there.
+              </p>
+              <button
+                type="button"
+                onClick={() => setIsCatalogOpen(true)}
+                className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast font-semibold text-xs transition-colors shadow-md shadow-accent-primary/40"
+              >
+                <FiPlus className="w-4 h-4 stroke-[2.5]" />
+                <span>Add First Node</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Floating Drop-To-Delete Trash Zone */}
         <div

@@ -183,6 +183,7 @@ async def test_a_matched_request_hands_the_decision_to_the_run():
         "explanation": REASON,
         "intentLabel": None,
         "method": "LLM",
+        "reasonCode": None,
     }
 
 

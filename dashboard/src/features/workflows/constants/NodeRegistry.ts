@@ -253,6 +253,9 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     type: "agent-tool-use",
     category: "ai",
     title: "AI agent",
+    // Runs the same single AI call as the LLM Reasoner, so it is no longer
+    // offered. Kept for workflows that already use it.
+    hidden: true,
     description:
       "The AI works through the case in steps, then answers.",
     icon: FiTerminal,
@@ -371,6 +374,9 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     type: "review",
     category: "logic",
     title: "Human Review",
+    // The engine's two approval gates already stop every run for a person, so
+    // this step is no longer offered. Kept for workflows that already use it.
+    hidden: true,
     description: "Someone looks at the case. The run keeps going.",
     icon: FiCheckSquare,
     color: "text-warning bg-warning/10 border-warning/20",
@@ -384,6 +390,8 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     type: "validation",
     category: "logic",
     title: "Check Information",
+    // No longer offered (see Human Review). Kept for existing workflows.
+    hidden: true,
     description: "Checks the case details before the run continues.",
     icon: FiCheckSquare,
     color: "text-demo bg-demo/10 border-demo/20",
@@ -395,16 +403,17 @@ export const NODE_REGISTRY: NodeDefinition[] = [
   },
   {
     type: "intake",
-    category: "tools",
-        title: "File intake",
-    description: "Pauses for a PDF, Word, Excel or image the AI should read.",
+    // Sits under an AI step's left (before) port, like a data source.
+    category: "database",
+    title: "File intake",
+    description: "Asks for a file, then the AI reads it. Connect under an AI step.",
     icon: FiUploadCloud,
     color: "text-info bg-info/10 border-info/20",
     badge: "UPLOAD",
     order: 67,
     defaultConfig: {
-      description: "Pauses for a PDF, Word, Excel or image the AI should read.",
-      acceptedFileTypes: ["pdf", "jpg", "jpeg", "png"],
+      description: "Asks for a file, then the AI reads it.",
+      acceptedFileTypes: ["pdf", "docx", "xlsx", "jpg", "jpeg", "png"],
       instruction: "Read the uploaded document and extract the key details.",
     },
   },
@@ -412,6 +421,9 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     type: "notification",
     category: "integrations",
     title: "Notification",
+    // Only simulates a send; Gmail and Telegram send for real. No longer
+    // offered. Kept for workflows that already use it.
+    hidden: true,
     description: "Sends a simulated message to email or Telegram.",
     icon: FiSend,
     color: "text-success bg-success/10 border-success/20",
