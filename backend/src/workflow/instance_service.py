@@ -30,7 +30,7 @@ from ..audit.catalogue import AuditAction
 from ..audit.port import AuditLogger, NullAuditLogger
 from ..security.models import CurrentUser
 from ..security.services import VaultService
-from ..security.whitelist import WhitelistStore, evaluate_ingress
+from ..security.whitelist import IngressDecision, WhitelistStore, evaluate_ingress
 from ..standardization.utils import sha256_hex
 from ..storage.database import Database
 from .config import get_workflow_settings
@@ -541,19 +541,37 @@ class InstanceService:
             )
         return previews
 
+    async def _destination_decision(
+        self, channel: str, destination: str, user: CurrentUser
+    ) -> IngressDecision:
+        """Ask the layered whitelist about one destination, as this person.
+
+        The Gate 2 preview and the approval use this one call, so they can never
+        disagree about who is asking or which rules apply.
+        """
+        return await evaluate_ingress(
+            store=self._whitelist,
+            workspace_id=str(self.settings.workspace_id),
+            operator_id=user.user_id,
+            channel=channel,
+            sender_identifier=destination,
+        )
+
     async def _review_delivery_choices(
         self,
         instance_id: str,
         requested: dict[str, str],
         user: CurrentUser,
     ) -> tuple[dict[str, str], dict[str, Any]]:
-        """Check the Gate 2 destinations a reviewer picked.
+        """Check every Gate 2 destination, chosen or already resolved.
 
-        A reviewer may only send to an address or chat id that the workspace or
-        their own whitelist already allows (the same layered evaluator as the
-        ingress gate). An unknown step, an empty value or an unlisted
-        destination is refused: the run never guesses a destination and never
-        silently drops the choice.
+        The send uses the reviewer's pick when there is one, otherwise the
+        destination the template configured or the AI answered. Both go through
+        the same layered whitelist as the ingress gate (workspace rules, then
+        the reviewer's own rules). An unknown step or an unlisted destination is
+        refused: the run never guesses a destination and never silently drops
+        the choice. An empty or unresolvable destination is not blocked here; the
+        delivery step reports its own precise failure code.
 
         Returns the cleaned choices and the audit summary of the modes.
         """
@@ -598,10 +616,6 @@ class InstanceService:
                 (step.get("config") or {}).get("recipientMode") or "manual"
             ).strip().lower()
             chosen = requested.get(step_id)
-            if chosen is None:
-                modes.append("AI_DECIDED" if configured == "ai" else "MANUAL")
-                continue
-
             channel = "GMAIL" if step.get("type") == "gmail" else "TELEGRAM"
             try:
                 suggestion = resolve_plan(
@@ -613,18 +627,22 @@ class InstanceService:
             except DeliveryError:
                 suggestion = ""
 
-            decided = await evaluate_ingress(
-                store=self._whitelist,
-                workspace_id=str(self.settings.workspace_id),
-                operator_id=user.user_id,
-                channel=channel,
-                sender_identifier=chosen,
-            )
-            if not decided.allowed:
-                raise unprocessable(
-                    "This recipient is not on the workspace or personal whitelist.",
-                    {"stepId": step_id, "reasonCode": decided.reason_code},
-                )
+            # The reviewer's pick wins; otherwise the configured or AI-resolved
+            # address goes out. Both are checked, so neither can bypass the list.
+            # An empty or unresolvable destination is never blocked here.
+            destination = chosen or suggestion
+            if destination:
+                decided = await self._destination_decision(channel, destination, user)
+                if not decided.allowed:
+                    source = "REVIEWER" if chosen else ("AI" if configured == "ai" else "TEMPLATE")
+                    raise unprocessable(
+                        "This recipient is not on the workspace or personal whitelist.",
+                        {"stepId": step_id, "reasonCode": decided.reason_code, "source": source},
+                    )
+
+            if chosen is None:
+                modes.append("AI_DECIDED" if configured == "ai" else "MANUAL")
+                continue
 
             same = (
                 chosen.lower() == suggestion.lower()

@@ -381,7 +381,9 @@ class _DraftLlm:
                 "name": "Send the decision",
                 "type": "gmail",
                 "description": "",
-                "config": {},
+                # The request states no address, so the draft lets the AI name
+                # the recipient at run time (Gate 2 still checks it).
+                "config": {"recipientMode": "ai"},
             },
         ],
     }

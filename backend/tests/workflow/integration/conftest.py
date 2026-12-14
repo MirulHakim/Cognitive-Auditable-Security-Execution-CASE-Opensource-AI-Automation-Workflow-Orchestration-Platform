@@ -32,6 +32,7 @@ from psycopg.conninfo import make_conninfo
 
 from src.audit.repository import PostgresAuditRepository
 from src.audit.service import AuditService
+from src.security.whitelist import identifier_hash
 from src.security.models import CurrentUser, Role
 from src.storage.database import Database
 from src.storage.migrate import apply_migrations
@@ -184,6 +185,44 @@ def anyio_backend():
 async def db(pg_urls: PgUrls) -> AsyncIterator[Database]:
     async with Database(pg_urls.app, max_size=10) as database:
         yield database
+
+
+GATE2_ALLOWED_RECIPIENTS = ("a@example.com", "ops@example.com")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def gate2_whitelist(pg_urls: PgUrls) -> None:
+    """Allow the recipients the shared test templates send to.
+
+    Gate 2 refuses a resolved Gmail/Telegram destination that is absent from the
+    layered whitelist, so the suite's own addresses must be listed once. The
+    rows are inserted directly: this is test setup, not an audited whitelist
+    change.
+
+    Only these two addresses are added, and every refusal test uses a different
+    address in the same run. So this seed cannot make an unlisted destination
+    pass without the check being proven to work.
+    """
+    workspace_id = str(get_workflow_settings().workspace_id)
+    with psycopg.connect(pg_urls.app, autocommit=True) as conn:
+        for address in GATE2_ALLOWED_RECIPIENTS:
+            conn.execute(
+                "INSERT INTO ingress_whitelist_entries "
+                "  (workspace_id, scope, channel, match_type, identifier_value, "
+                "   identifier_hash, created_by) "
+                "SELECT %s, 'WORKSPACE', 'GMAIL', 'EXACT', %s, %s, 'u-approver' "
+                " WHERE NOT EXISTS (SELECT 1 FROM ingress_whitelist_entries "
+                "   WHERE workspace_id = %s AND scope = 'WORKSPACE' "
+                "     AND channel = 'GMAIL' AND match_type = 'EXACT' "
+                "     AND identifier_value = %s)",
+                (
+                    workspace_id,
+                    address,
+                    identifier_hash("GMAIL", address),
+                    workspace_id,
+                    address,
+                ),
+            )
 
 
 @pytest.fixture
