@@ -652,11 +652,17 @@ class InstanceService:
             return None
         if current in GATE_STEPS:
             gate = 1 if current == "gate_1" else 2
+            # Both gates take a step position: gate 1 is step 1, then each
+            # template step, then gate 2 right after the cursor. Gate 2 is not
+            # always last, because a terminal step can come before a later
+            # non-terminal step.
             total = len(steps) + 2
             pending: dict[str, Any] = {
                 "kind": "approval",
                 "instanceId": instance["instanceId"],
-                "stepNumber": gate if gate == 1 else total - 1,
+                "stepNumber": (
+                    1 if gate == 1 else int(instance["cursorIndex"] or 0) + 2
+                ),
                 "totalSteps": total,
                 "step": {
                     "id": current,
@@ -685,8 +691,10 @@ class InstanceService:
             return {
                 "kind": "intake",
                 "instanceId": instance["instanceId"],
-                "stepNumber": int(instance["cursorIndex"]) + 1,
-                "totalSteps": len(steps),
+                # Gate 1 comes before step 1, so an intake pause at index n is
+                # step n + 2, and the total counts both gates.
+                "stepNumber": int(instance["cursorIndex"]) + 2,
+                "totalSteps": len(steps) + 2,
                 "step": step,
                 "acceptedFileTypes": payload["acceptedFileTypes"],
                 "instruction": payload["instruction"],

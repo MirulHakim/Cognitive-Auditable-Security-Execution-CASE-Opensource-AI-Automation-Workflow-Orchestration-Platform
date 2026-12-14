@@ -99,6 +99,37 @@ describe("RunsView tabs", () => {
     expect(within(screen.getByRole("tab", { name: /Requests/ })).getByTestId("requests-badge")).toBe(badge);
   });
 
+  it("names the approval gate a paused run waits at", async () => {
+    api.listIngressRequests.mockResolvedValue([]);
+    renderView();
+
+    await screen.findByText("Annual Leave");
+    expect(screen.getByText("Approval gate 1")).toBeInTheDocument();
+  });
+
+  it("counts gates in the step position of a paused intake", async () => {
+    api.listIngressRequests.mockResolvedValue([]);
+    api.listInstances.mockResolvedValue([
+      {
+        ...run,
+        currentStep: "intake-1",
+        cursorIndex: 1,
+        steps: [
+          { id: "review-1", name: "Review the case", type: "review", description: "" },
+          { id: "intake-1", name: "Upload the letter", type: "intake", description: "" },
+          { id: "send-1", name: "Send the outcome", type: "gmail", description: "" },
+        ],
+      },
+    ]);
+
+    renderView();
+
+    await screen.findByText("Annual Leave");
+    expect(
+      screen.getByText("Step 3 of 5: Upload the letter"),
+    ).toBeInTheDocument();
+  });
+
   it("shows no badge when every request started a run", async () => {
     api.listIngressRequests.mockResolvedValue([request({ executionIds: ["run-1-aaaaaaaa"] })]);
 

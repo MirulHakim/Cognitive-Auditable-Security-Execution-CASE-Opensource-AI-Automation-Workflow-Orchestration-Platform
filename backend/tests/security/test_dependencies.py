@@ -91,7 +91,7 @@ async def test_revocation_takes_effect_on_the_next_request():
 
 
 @pytest.mark.anyio
-async def test_missing_session_returns_401_and_logs_auth_failed():
+async def test_missing_session_returns_401_without_an_audit_row():
     settings = get_settings()
     repository = InMemoryAuditRepository()
     audit = AuditService(repository)
@@ -101,10 +101,28 @@ async def test_missing_session_returns_401_and_logs_auth_failed():
     with pytest.raises(SecurityError) as exc:
         await get_current_user(_request(app, None, settings), settings=settings, store=store)
     assert exc.value.status_code == 401
+    # Signed out is not a failed sign-in: no AUTH_FAILED row per page load.
+    assert len(await repository.list_events(WS)) == 0
+
+
+@pytest.mark.anyio
+async def test_one_bad_cookie_in_a_burst_writes_one_auth_failed():
+    settings = get_settings()
+    repository = InMemoryAuditRepository()
+    audit = AuditService(repository)
+    store = _FakeStore(_row())
+    app = _app(store, audit)
+
+    for _ in range(5):
+        with pytest.raises(SecurityError):
+            await get_current_user(
+                _request(app, "not-a-jwt", settings), settings=settings, store=store
+            )
+
     events = await repository.list_events(WS)
     assert [event.action for event in events] == ["AUTH_FAILED"]
-    assert events[0].actor_role.value == "SYSTEM"
-    assert events[0].details["reason_code"] == "SESSION_MISSING"
+    assert events[0].details["reason_code"] == "SESSION_INVALID"
+    assert "not-a-jwt" not in events[0].model_dump_json()
 
 
 @pytest.mark.anyio
