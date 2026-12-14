@@ -24,6 +24,7 @@ from .document_engine import DocumentError
 from .document_service import DocumentService
 from .documents import DocumentError as LegacyDocumentError
 from .documents import generate_document as generate_legacy_document
+from .schemas import FILE_TYPES
 
 QueryRunner = Callable[[str, str, str, int], Awaitable[list[dict[str, Any]]]]
 
@@ -451,12 +452,20 @@ def intake_payload(state: dict[str, Any], step: dict[str, Any]) -> dict[str, Any
         "step": step,
         "acceptedFileTypes": step.get("acceptedFileTypes")
         or config.get("acceptedFileTypes")
-        or ["pdf", "docx", "xlsx", "jpg", "jpeg", "png"],
+        or list(FILE_TYPES),
         "instruction": config.get("instruction") or step.get("instruction"),
     }
 
 
+# The step result keeps a bounded copy of the reading. The full text still
+# reaches the next step through the run input; this cap only limits what the
+# Runs window stores and shows, so it must be reported, never silent.
+TEXT_PREVIEW_CHARS = 4000
+
+
 def attachment_event(step: dict[str, Any], submission: dict[str, Any]) -> dict[str, Any]:
+    text = str(submission.get("text") or "")
+    preview = text[:TEXT_PREVIEW_CHARS]
     return _event(
         step,
         "COMPLETED",
@@ -466,7 +475,7 @@ def attachment_event(step: dict[str, Any], submission: dict[str, Any]) -> dict[s
             "bytes": submission.get("bytes", 0),
             "method": submission.get("method"),
             "chars": submission.get("chars", 0),
-            "text": submission.get("text", "")[:4000],
+            "text": preview,
             "aiSummary": submission.get("aiSummary"),
             "fileHash": submission.get("fileHash"),
             "factCount": int(submission.get("factCount") or 0),

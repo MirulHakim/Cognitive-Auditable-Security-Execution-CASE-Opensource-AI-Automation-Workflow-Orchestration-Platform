@@ -708,7 +708,7 @@ export function cancelInstance(id: string): Promise<InstanceDetail> {
 }
 
 /**
- * Uploads the PDF/JPG an intake step is waiting for. The server reads the file
+ * Uploads the one document an intake step is waiting for. The server reads it
  * and only then resumes the run, so a successful response means the file was
  * readable. The browser must not set content-type: multipart needs a boundary.
  */

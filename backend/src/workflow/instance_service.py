@@ -43,6 +43,7 @@ from .lease_repo import LeaseHeartbeat, LeaseRepo, LeaseToken
 from .outbound import DeliveryError, latest_ai_text, resolve_plan
 from .rules import validate_business_rules
 from .schemas import (
+    FILE_TYPES,
     QUERYABLE_TABLES,
     QUERY_COLUMNS,
     TERMINAL_TYPES,
@@ -1276,6 +1277,12 @@ class InstanceService:
         data: bytes,
         user: CurrentUser,
     ) -> dict[str, Any]:
+        """Read the one document an intake pause is waiting for.
+
+        The file is validated and read before anything is stored. If it fails,
+        the run stays paused, so the operator can retry and a partial reading is
+        never sent to the next step as if it were complete.
+        """
         instance = await self._instances.get(instance_id)
         if instance is None:
             raise not_found(f"Workflow instance {instance_id} not found.")
@@ -1291,10 +1298,11 @@ class InstanceService:
             raise conflict("This workflow is not waiting for a file.", {"instanceStatus": instance["status"]})
 
         gate = self.pending_gate(instance) or {}
-        accepted = gate.get("acceptedFileTypes") or ["pdf", "docx", "xlsx", "jpg", "jpeg", "png"]
+        accepted = gate.get("acceptedFileTypes") or list(FILE_TYPES)
         try:
-            # Reading a file is CPU work (unzip, OCR, image decode). It runs off
-            # the event loop so one large scan cannot stall every other request.
+            # Reading a file is CPU work (unzip, OCR, image decode). It runs
+            # off the event loop so one large scan cannot stall every other
+            # request.
             reading = await asyncio.to_thread(
                 read_upload,
                 file_name=file_name,
@@ -1304,39 +1312,36 @@ class InstanceService:
             )
         except FileReadError as exc:
             # Keep the reader's status: a bad upload is 4xx, while a missing
-            # PDF/OCR dependency is 503. The specific code stays on the
-            # envelope as well as in details for existing clients.
+            # PDF/OCR dependency is 503. No file is named in the audit trail.
             raise WorkflowError(
-                exc.status_code, exc.code, exc.message, {"code": exc.code}
+                exc.status_code,
+                exc.code,
+                exc.message,
+                {"code": exc.code},
             ) from None
-
         digest = file_hash(data)
+
         instruction = gate.get("instruction")
         ai_summary = None
         if instruction:
             try:
                 ai_summary = await self._llm.generate_text(
-                    f"Instruction: {instruction}\n\nDocument:\n"
-                    f"{wrap_document(reading['text'][:12_000])}\n\nAnswer:",
+                    f"Instruction: {instruction}\n\n"
+                    + wrap_document(str(reading["text"])[:12_000])
+                    + "\n\nAnswer:",
                     system=UNTRUSTED_DATA_SYSTEM,
                     temperature=0.2,
                 )
             except LlmUnavailable:
                 ai_summary = None
-        reading["aiSummary"] = ai_summary
-        reading["fileHash"] = digest
 
-        facts, extraction_status = await self._extract_facts(reading["text"])
+        facts, extraction_status = await self._extract_facts(str(reading["text"]))
 
-        # The whole reading record is kept: the operator sees how the text was
-        # read, how sure the engine was and whether it was cut short. These
-        # fields stay in the step result; the audit event is unchanged
-        # (hash, count and character total only).
         submission = {
             **reading,
             "by": user.user_id,
-            "aiSummary": ai_summary,
             "fileHash": digest,
+            "aiSummary": ai_summary,
             "facts": facts,
             "factCount": len(facts),
             "extractionStatus": extraction_status,
@@ -1371,7 +1376,7 @@ class InstanceService:
                 details={
                     "attachment_count": 1,
                     "file_hashes": [digest],
-                    "extracted_chars": int(reading["chars"]),
+                    "extracted_chars": int(reading.get("chars") or 0),
                 },
                 session=tx,
             )

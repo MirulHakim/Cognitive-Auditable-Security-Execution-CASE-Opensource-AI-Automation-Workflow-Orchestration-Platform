@@ -1,7 +1,11 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { InstanceDetail, PendingApproval, StepRun } from "../../api/types";
+import type {
+  InstanceDetail,
+  PendingApproval,
+  StepRun,
+} from "../../api/types";
 import { RunDetail } from "./RunDetail";
 
 const api = vi.hoisted(() => ({
@@ -612,7 +616,9 @@ describe("RunDetail Gate 1 AI decision", () => {
 
     const card = await screen.findByTestId("ai-decision");
     expect(card).toHaveTextContent("Refund case");
-    expect(card).toHaveTextContent("87% match");
+    expect(card).toHaveTextContent("AI self-rated confidence: 0.87");
+    expect(card).toHaveTextContent("not a probability");
+    expect(card).not.toHaveTextContent("87% match");
     expect(card).toHaveTextContent("Chosen by the AI");
     expect(card).toHaveTextContent("Request type: refund request");
     expect(card).toHaveTextContent(
@@ -637,7 +643,58 @@ describe("RunDetail Gate 1 AI decision", () => {
 
     const card = await screen.findByTestId("ai-decision");
     expect(card).toHaveTextContent("Chosen by keyword match");
-    expect(card).toHaveTextContent("25% match");
+    expect(card).toHaveTextContent("Keyword similarity: 0.25");
+    expect(card).toHaveTextContent("not a probability");
+  });
+
+  it("separates the model estimate from the word overlap, and shows the evidence", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.95",
+            confidenceBasis: "MODEL_ESTIMATE",
+            modelConfidence: "0.95",
+            lexicalSimilarity: "0.34",
+            matchedTerms: 5,
+            explanation: "The steps review the refund request.",
+            intentLabel: "refund request",
+            method: "LLM",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("AI self-rated confidence: 0.95");
+    expect(card).toHaveTextContent("Word overlap with this workflow: 0.34");
+    expect(card).toHaveTextContent("5 request terms also occur in this workflow's steps");
+    expect(card).toHaveTextContent("Match accepted");
+  });
+
+  it("shows the keyword score only when the model gave no estimate", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.31",
+            confidenceBasis: "LEXICAL_SIMILARITY",
+            modelConfidence: null,
+            lexicalSimilarity: "0.31",
+            matchedTerms: 3,
+            explanation: "Chosen by keyword overlap.",
+            intentLabel: null,
+            method: "TOKENS",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Keyword similarity: 0.31");
+    expect(card).not.toHaveTextContent("self-rated");
   });
 
   it("explains a template the AI drafted because nothing matched", async () => {
@@ -794,7 +851,9 @@ describe("RunDetail Gate 1 AI decision", () => {
               fileName: "aduan.png",
               method: "ocr",
               text: "Aduan kerosakan penghawa dingin",
-              language: "eng+msa",
+              language: "msa",
+              languagesRequested: "eng+msa",
+              languageFallback: true,
               confidence: 91.5,
               lowConfidence: false,
               truncated: true,
@@ -819,7 +878,11 @@ describe("RunDetail Gate 1 AI decision", () => {
     );
 
     await screen.findByText("Upload the scan");
-    expect(screen.getByText("Language: eng+msa")).toBeInTheDocument();
+    expect(screen.getByText("Language: msa")).toBeInTheDocument();
+    // A requested language that was not installed is shown, not hidden.
+    expect(
+      screen.getByText("Requested eng+msa; read with msa"),
+    ).toBeInTheDocument();
     expect(screen.getByText("Confidence: 91.5%")).toBeInTheDocument();
     expect(
       screen.getByText(
@@ -868,7 +931,7 @@ describe("RunDetail Gate 1 AI decision", () => {
     const card = await screen.findByTestId("intake-step");
     expect(card).toHaveTextContent("Upload the signed form");
     expect(card).toHaveTextContent("Attach the form for this case.");
-    expect(card).toHaveTextContent("A document is required to continue.");
+    expect(card).toHaveTextContent("Choose one document to continue.");
     expect(card).toHaveTextContent("Accepts pdf / docx");
     expect(card).toHaveTextContent("AI will read: Read the signed form.");
     // The upload interface belongs to this step, not to a gate.
@@ -918,6 +981,173 @@ describe("RunDetail Gate 1 AI decision", () => {
     expect(api.uploadIntake).toHaveBeenCalledWith("i-1", file);
   });
 
+  it("replaces the chosen file and lets it be removed", async () => {
+    const intake = {
+      kind: "intake" as const,
+      instanceId: "i-1",
+      stepNumber: 2,
+      totalSteps: 4,
+      step: {
+        id: "intake-1",
+        name: "Upload the documents",
+        type: "intake" as const,
+        description: "",
+      },
+      acceptedFileTypes: ["pdf", "txt"],
+      instruction: null,
+    };
+    const detail = withRuns([], {
+      pendingApproval: intake,
+      instance: {
+        ...base.instance,
+        currentStep: "intake-1",
+        steps: [
+          ...base.instance.steps,
+          {
+            id: "intake-1",
+            name: "Upload the documents",
+            type: "intake",
+            description: "",
+          },
+        ],
+      },
+    });
+    api.uploadIntake.mockResolvedValue({
+      ...detail,
+      instance: { ...detail.instance, status: "COMPLETED", currentStep: null },
+      pendingApproval: null,
+    });
+    renderDetail(detail);
+    const user = userEvent.setup();
+    await screen.findByTestId("intake-step");
+
+    const letter = new File(["%PDF-1.4"], "letter.pdf", { type: "application/pdf" });
+    const notes = new File(["notes"], "notes.txt", { type: "text/plain" });
+    const input = screen.getByLabelText("Execution document");
+
+    // One pick shows one name; a second pick replaces the first.
+    await user.upload(input, [letter, notes]);
+    expect(screen.getByTestId("intake-file")).toHaveTextContent("letter.pdf");
+    expect(screen.getByTestId("intake-file")).not.toHaveTextContent("notes.txt");
+
+    await user.upload(input, notes);
+    expect(screen.getByTestId("intake-file")).toHaveTextContent("notes.txt");
+    expect(screen.getByTestId("intake-file")).not.toHaveTextContent("letter.pdf");
+
+    await user.click(screen.getByRole("button", { name: "Remove notes.txt" }));
+    expect(screen.queryByTestId("intake-file")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Upload & read file" }),
+    ).toBeDisabled();
+  });
+
+  it("shows the 422 message, resets the button and lets the operator retry", async () => {
+    const intake = {
+      kind: "intake" as const,
+      instanceId: "i-1",
+      stepNumber: 2,
+      totalSteps: 4,
+      step: {
+        id: "intake-1",
+        name: "Upload the document",
+        type: "intake" as const,
+        description: "",
+      },
+      acceptedFileTypes: ["pdf"],
+      instruction: null,
+    };
+    const detail = withRuns([], {
+      pendingApproval: intake,
+      instance: {
+        ...base.instance,
+        currentStep: "intake-1",
+        steps: [
+          ...base.instance.steps,
+          { id: "intake-1", name: "Upload the document", type: "intake", description: "" },
+        ],
+      },
+    });
+    api.uploadIntake
+      .mockRejectedValueOnce(new Error("The file must be 15 MB or smaller."))
+      .mockResolvedValueOnce({
+        ...detail,
+        instance: { ...detail.instance, status: "COMPLETED", currentStep: null },
+        pendingApproval: null,
+      });
+    renderDetail(detail);
+    const user = userEvent.setup();
+    await screen.findByTestId("intake-step");
+
+    const file = new File(["%PDF-1.4"], "letter.pdf", { type: "application/pdf" });
+    await user.upload(screen.getByLabelText("Execution document"), file);
+    await user.click(screen.getByRole("button", { name: "Upload & read file" }));
+
+    expect(await screen.findByText("The file must be 15 MB or smaller.")).toBeInTheDocument();
+    // The chosen file and the button are ready for a second try.
+    expect(screen.getByTestId("intake-file")).toHaveTextContent("letter.pdf");
+    const retry = screen.getByRole("button", { name: "Upload & read file" });
+    expect(retry).toBeEnabled();
+
+    await user.click(retry);
+    await waitFor(() =>
+      expect(api.uploadIntake).toHaveBeenCalledTimes(2),
+    );
+  });
+
+  it("prevents a second submission while the first upload runs", async () => {
+    const intake = {
+      kind: "intake" as const,
+      instanceId: "i-1",
+      stepNumber: 2,
+      totalSteps: 4,
+      step: {
+        id: "intake-1",
+        name: "Upload the document",
+        type: "intake" as const,
+        description: "",
+      },
+      acceptedFileTypes: ["pdf"],
+      instruction: null,
+    };
+    const detail = withRuns([], {
+      pendingApproval: intake,
+      instance: {
+        ...base.instance,
+        currentStep: "intake-1",
+        steps: [
+          ...base.instance.steps,
+          { id: "intake-1", name: "Upload the document", type: "intake", description: "" },
+        ],
+      },
+    });
+    let finish: ((value: InstanceDetail) => void) | undefined;
+    api.uploadIntake.mockReturnValue(
+      new Promise<InstanceDetail>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    renderDetail(detail);
+    const user = userEvent.setup();
+    await screen.findByTestId("intake-step");
+
+    const file = new File(["%PDF-1.4"], "letter.pdf", { type: "application/pdf" });
+    await user.upload(screen.getByLabelText("Execution document"), file);
+    const button = screen.getByRole("button", { name: "Upload & read file" });
+    await user.click(button);
+    await user.click(button);
+
+    expect(api.uploadIntake).toHaveBeenCalledTimes(1);
+    finish?.({
+      ...detail,
+      instance: { ...detail.instance, status: "COMPLETED", currentStep: null },
+      pendingApproval: null,
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId("intake-step")).toBeNull(),
+    );
+  });
+
+
   it("marks a low-confidence OCR reading as something to check", async () => {
     renderDetail(
       withRuns(
@@ -957,5 +1187,46 @@ describe("RunDetail Gate 1 AI decision", () => {
 
     await screen.findByText("Upload the scan");
     expect(screen.getByText(/Confidence: 24.5% \(low — check the text\)/)).toBeInTheDocument();
+  });
+
+  it("says when the timeline shows only the start of a long reading", async () => {
+    renderDetail(
+      withRuns(
+        [
+          {
+            runId: "r-3",
+            instanceId: "i-1",
+            stepId: "intake-1",
+            stepType: "intake",
+            status: "COMPLETED",
+            performedBy: "u-operator",
+            result: {
+              fileName: "long-letter.txt",
+              method: "text",
+              text: "x".repeat(4_000),
+              chars: 12_000,
+              totalChars: 12_000,
+              truncated: false,
+            },
+            startedAt: "2026-12-04T10:00:00Z",
+            finishedAt: "2026-12-04T10:01:00Z",
+          },
+        ],
+        {
+          instance: {
+            ...base.instance,
+            steps: [
+              ...base.instance.steps,
+              { id: "intake-1", name: "Upload the scan", type: "intake", description: "" },
+            ],
+          },
+        },
+      ),
+    );
+
+    await screen.findByText("Upload the scan");
+    expect(screen.getByTestId("reading-capped")).toHaveTextContent(
+      "Showing first 4,000 of 12,000 characters.",
+    );
   });
 });

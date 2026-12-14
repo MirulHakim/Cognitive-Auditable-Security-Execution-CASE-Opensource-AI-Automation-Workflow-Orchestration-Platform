@@ -219,7 +219,12 @@ def build_execution_graph(
             for key, value in (submission.get("facts") or {}).items():
                 if not str(updated_input.get(key) or "").strip():
                     updated_input[key] = value
-            updated_input[f"intake.{step['id']}"] = submission.get("aiSummary") or submission.get("text", "")[:4000]
+            # The whole reading is kept. The shared client's prompt budget
+            # refuses a prompt that cannot fit, so this must not cut the text
+            # first and then report success on a partial document.
+            updated_input[f"intake.{step['id']}"] = (
+                submission.get("aiSummary") or submission.get("text", "")
+            )
             return {
                 "cursor": plan.next_after(cursor),
                 "input": updated_input,
