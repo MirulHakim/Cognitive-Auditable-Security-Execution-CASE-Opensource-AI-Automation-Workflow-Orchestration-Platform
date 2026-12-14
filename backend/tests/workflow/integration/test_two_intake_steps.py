@@ -99,6 +99,9 @@ async def test_each_intake_step_takes_its_own_document(custom_stack, user) -> No
     assert first["pendingApproval"]["kind"] == "intake"
     assert first["pendingApproval"]["step"]["id"] == "intake-1"
     assert first["pendingApproval"]["acceptedFileTypes"] == ["pdf"]
+    # Step positions count both gates: gate 1, review-1, then intake-1.
+    assert first["pendingApproval"]["stepNumber"] == 3
+    assert first["pendingApproval"]["totalSteps"] == len(_steps()) + 2
 
     # The second step's format is refused here: an upload for one intake step
     # can never satisfy another one.
@@ -128,6 +131,8 @@ async def test_each_intake_step_takes_its_own_document(custom_stack, user) -> No
     assert second["pendingApproval"]["step"]["id"] == "intake-2"
     assert second["pendingApproval"]["acceptedFileTypes"] == ["docx"]
     assert second["pendingApproval"]["instruction"] == "Read the form."
+    assert second["pendingApproval"]["stepNumber"] == 4
+    assert second["pendingApproval"]["totalSteps"] == len(_steps()) + 2
     runs = {run["stepId"]: run for run in second["stepRuns"]}
     assert runs["intake-1"]["result"]["fileHash"] == sha256_hex(pdf)
     assert runs["intake-1"]["result"]["fileName"] == "letter.pdf"
@@ -144,6 +149,9 @@ async def test_each_intake_step_takes_its_own_document(custom_stack, user) -> No
         user=user,
     )
     assert final["pendingApproval"]["step"]["id"] == "gate_2"
+    # Gate 2 follows the last step, so it is the last position counted.
+    assert final["pendingApproval"]["stepNumber"] == len(_steps()) + 2
+    assert final["pendingApproval"]["totalSteps"] == len(_steps()) + 2
     runs = {run["stepId"]: run for run in final["stepRuns"]}
     assert runs["intake-1"]["result"]["fileHash"] == sha256_hex(pdf)
     assert runs["intake-2"]["result"]["fileHash"] == sha256_hex(docx)

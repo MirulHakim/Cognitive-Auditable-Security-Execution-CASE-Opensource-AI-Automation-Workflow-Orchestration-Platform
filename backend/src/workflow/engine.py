@@ -63,12 +63,17 @@ class ExecutionState(TypedDict, total=False):
 
 
 def _gate_payload(state: ExecutionState, gate: int) -> dict[str, Any]:
+    # The two gates count in the run's step positions: gate 1 is step 1, then
+    # each template step, then gate 2 after the steps that already ran. Gate 2
+    # sits right after the cursor, so it is not always the last position when a
+    # terminal step comes before a later non-terminal step.
     total = len(state.get("steps") or []) + 2
+    step_number = 1 if gate == 1 else int(state.get("cursor") or 0) + 2
     return {
         "kind": "approval",
         "gate": gate,
         "instanceId": state["instanceId"],
-        "stepNumber": gate if gate == 1 else total - 1,
+        "stepNumber": step_number,
         "totalSteps": total,
         "step": {
             "id": f"gate_{gate}",

@@ -153,6 +153,9 @@ async def _paused_intake(stack, user: CurrentUser) -> str:
     )
     detail = await stack.instance_service.detail(instance_id)
     assert detail["instance"]["currentStep"] == "intake-1"
+    # Gate 1 comes first, then review-1, so this pause is the third position.
+    assert detail["pendingApproval"]["stepNumber"] == 3
+    assert detail["pendingApproval"]["totalSteps"] == len(_intake_steps()) + 2
     return instance_id
 
 

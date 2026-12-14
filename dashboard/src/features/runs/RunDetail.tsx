@@ -500,6 +500,10 @@ export const RunDetail: React.FC<RunDetailProps> = ({
 
   const { instance, stepRuns, pendingApproval, provenance } = detail;
   const runsByStep = new Map(stepRuns.map((run) => [run.stepId, run]));
+  // Count only the steps the timeline lists. The step runs also hold the two
+  // gates ("gate_1"/"gate_2"), which are not template steps, so counting all
+  // step runs showed more steps than the template has.
+  const stepsRun = instance.steps.filter((step) => runsByStep.has(step.id)).length;
   // The newest generated file. Its Download button sits at the top of the page,
   // so a reviewer can read the file before Gate 2 sends it on.
   const documentRun = [...stepRuns]
@@ -1054,7 +1058,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         className="rounded-xl border border-subtle bg-surface p-5 shadow-sm"
       >
         <h2 className="text-sm font-semibold text-primary">
-          Execution timeline ({stepRuns.length} of {instance.steps.length} steps run)
+          Execution timeline ({stepsRun} of {instance.steps.length} steps run)
         </h2>
         <ol className="mt-3 space-y-3">
           {instance.steps.map((step, index) => {
