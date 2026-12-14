@@ -144,6 +144,44 @@ def _score_fields(match: MatchResult) -> dict[str, Any]:
     }
 
 
+# One actionable sentence per failure class. The stable reason code stays in
+# `details`, so the dashboard can branch on it without reading the sentence.
+GENERATION_FAILURE_MESSAGES = {
+    "OLLAMA_UNAVAILABLE": (
+        "The AI service is not reachable. Start Ollama, then try again."
+    ),
+    "OLLAMA_TIMEOUT": (
+        "The AI service took too long to answer. Check that the model is loaded, "
+        "then try again."
+    ),
+    "OLLAMA_SDK_MISSING": "The AI client is not installed on this server.",
+    "OLLAMA_TRUNCATED": (
+        "The AI answer was cut short, so no template was saved. Try again, or "
+        "shorten the request."
+    ),
+    "OLLAMA_PROMPT_TOO_LARGE": (
+        "That request is too long for the AI model. Shorten it and try again."
+    ),
+    "OLLAMA_INVALID_JSON": (
+        "The AI returned an answer that could not be read. No template was saved; "
+        "try again."
+    ),
+    "OLLAMA_BAD_RESPONSE": (
+        "The AI returned an incomplete answer. No template was saved; try again."
+    ),
+    "OLLAMA_EMPTY_RESPONSE": (
+        "The AI returned an empty answer. No template was saved; try again."
+    ),
+}
+
+
+def _generation_failure_message(reason_code: str) -> str:
+    """A clear, safe message for one drafting failure; never the raw engine text."""
+    return GENERATION_FAILURE_MESSAGES.get(
+        str(reason_code or "").upper(), "AI template generation failed. Try again."
+    )
+
+
 def _grounded_draft_purpose(draft: dict[str, Any], prompt: str) -> dict[str, Any]:
     """Keep a drafted purpose only when the request supports it.
 
@@ -359,7 +397,10 @@ class TemplateService:
         try:
             draft, question = await draft_template(prompt, catalogue, self._llm)
         except LlmUnavailable as exc:
-            raise upstream("AI template generation failed.", {"reason": exc.reason_code}) from None
+            raise upstream(
+                _generation_failure_message(exc.reason_code),
+                {"reason": exc.reason_code},
+            ) from None
         if question is not None:
             return {"needsClarification": True, "question": question}
 
