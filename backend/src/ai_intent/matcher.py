@@ -42,6 +42,12 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable
 
+from .budget import (
+    CATALOGUE_CHAR_MARGIN,
+    default_prompt_token_budget,
+    prompt_fits,
+    tokens_to_chars,
+)
 from .concepts import tokenise
 from .llm import LlmClient, LlmUnavailable
 from .untrusted import wrap_document
@@ -124,6 +130,12 @@ MODEL_REASON_PREFIX = "MODEL_"
 # is always represented. The whole catalogue is shortened in fixed stages when it
 # would otherwise grow without a bound.
 PROMPT_CATALOGUE_BUDGET = 24_000
+# A directly built prompt keeps the request at this size. `match_template` never
+# cuts the request: when the whole request cannot fit the configured window, the
+# deterministic lexical score decides instead, using the full text.
+REQUEST_PROMPT_LIMIT = 4_000
+# Space a usable catalogue needs before the request is given the rest.
+_MATCH_MIN_CATALOGUE_CHARS = 1_200
 _STEP_NAME_LIMIT = 120
 _DESCRIPTION_LIMIT = 240
 _INSTRUCTION_LIMIT = 360
@@ -280,13 +292,18 @@ def _catalogue(
     ]
 
 
-def _catalogue_text(templates: list[dict[str, Any]]) -> tuple[str, bool]:
+def _catalogue_text(
+    templates: list[dict[str, Any]],
+    *,
+    budget: int = PROMPT_CATALOGUE_BUDGET,
+) -> tuple[str, bool]:
     """Render the catalogue, shortening optional text before shortening steps.
 
     Every step is kept at every stage. The stages only remove detail; they never
     drop a step or a template. If even the smallest form exceeds the budget, it is
     returned with `compacted=True`, so the caller can tell the model that detail
-    was shortened instead of silently losing it.
+    was shortened instead of silently losing it. `budget` is characters, so a
+    small context window shortens optional text before anything is refused.
     """
     stages = (
         (_DESCRIPTION_LIMIT, _INSTRUCTION_LIMIT, _STEP_NAME_LIMIT),
@@ -302,7 +319,7 @@ def _catalogue_text(templates: list[dict[str, Any]]) -> tuple[str, bool]:
             step_name_limit=name_limit,
         )
         text = json.dumps(entries, indent=1, ensure_ascii=False)
-        if len(text) <= PROMPT_CATALOGUE_BUDGET:
+        if len(text) <= budget:
             return text, index > 0
     # The final stage is bounded by schema limits (50 steps, 50 templates is not
     # unbounded), but it may still be larger than the soft budget. Say so.
@@ -334,6 +351,29 @@ class MatchResult:
 
 def _template_id(template: dict[str, Any]) -> str:
     return str(template.get("templateId") or template.get("template_id") or "")
+
+
+def _prompt_budget(llm: Any) -> int:
+    """The configured prompt budget, or the shipped default for a stub client."""
+    budget = getattr(getattr(llm, "settings", None), "prompt_token_budget", None)
+    return budget if isinstance(budget, int) else default_prompt_token_budget()
+
+
+def _request_chars_left(budget: int) -> int:
+    """Characters a request may use while a usable catalogue still fits."""
+    return max(
+        0,
+        tokens_to_chars(budget)
+        - len(_match_prompt_head(""))
+        - len("\n\nRequest:\n")
+        - _MATCH_MIN_CATALOGUE_CHARS
+        - CATALOGUE_CHAR_MARGIN,
+    )
+
+
+def _request_fits_match(request_text: str, budget: int) -> bool:
+    """True when the full request can reach the model without any cut."""
+    return len((request_text or "").strip()) <= _request_chars_left(budget)
 
 
 def _content_signature(template: dict[str, Any]) -> str:
@@ -650,21 +690,7 @@ def match_tokens(request_text: str, templates: Iterable[dict[str, Any]]) -> Matc
     )
 
 
-def build_match_prompt(request_text: str, templates: list[dict[str, Any]]) -> str:
-    """The request may be Malay or English; the model answers in English.
-
-    The catalogue carries the workflow name, version and every step's name,
-    type, description, instruction and safe configuration. The 12-step cap is
-    gone. When the catalogue is too large, optional text is shortened in fixed
-    stages; no step or template is dropped.
-    """
-    catalogue, compacted = _catalogue_text(templates)
-    note = (
-        "Some optional template detail was shortened to fit the prompt. "
-        "Every step is still listed.\n"
-        if compacted
-        else ""
-    )
+def _match_prompt_head(note: str) -> str:
     return f"""Pick the one template that handles this request. The request may be written in
 English or Malay (Bahasa Melayu); understand either.
 Use the workflow purpose, name, step types, step descriptions, step instructions and
@@ -683,10 +709,50 @@ why none does. Write it in English. Never copy names, emails, phone numbers, amo
 or other personal data into it.
 
 {note}Templates:
-{catalogue}
+"""
 
-Request:
-{wrap_document((request_text or "").strip()[:4000])}"""
+
+def build_match_prompt(
+    request_text: str,
+    templates: list[dict[str, Any]],
+    *,
+    token_budget: int | None = None,
+) -> str:
+    """The request may be Malay or English; the model answers in English.
+
+    The catalogue carries the workflow name, version and every step's name,
+    type, description, instruction and safe configuration. The 12-step cap is
+    gone. When the catalogue is too large, optional text is shortened in fixed
+    stages; no step or template is dropped.
+
+    With `token_budget` (the configured prompt budget), the catalogue is sized
+    against it, so a smaller context window shortens optional template detail
+    rather than cutting the answer. The request itself is not cut by
+    `match_template`; this function's own cap only bounds a direct call.
+    """
+    request = (request_text or "").strip()
+    if len(request) > REQUEST_PROMPT_LIMIT:
+        request = request[:REQUEST_PROMPT_LIMIT].rstrip()
+    request_block = wrap_document(request)
+    if token_budget is None:
+        catalogue_budget = PROMPT_CATALOGUE_BUDGET
+    else:
+        fixed_chars = (
+            len(_match_prompt_head("")) + len("\n\nRequest:\n") + len(request_block)
+        )
+        catalogue_budget = min(
+            PROMPT_CATALOGUE_BUDGET,
+            tokens_to_chars(token_budget) - fixed_chars - CATALOGUE_CHAR_MARGIN,
+        )
+        catalogue_budget = max(_MATCH_MIN_CATALOGUE_CHARS, catalogue_budget)
+    catalogue, compacted = _catalogue_text(templates, budget=catalogue_budget)
+    note = (
+        "Some optional template detail was shortened to fit the prompt. "
+        "Every step is still listed.\n"
+        if compacted
+        else ""
+    )
+    return _match_prompt_head(note) + catalogue + "\n\nRequest:\n" + request_block
 
 
 def build_intent_prompt(request_text: str) -> str:
@@ -699,7 +765,7 @@ Use a plain noun phrase such as "leave application" or "pothole complaint".
 Never copy names, emails, phone numbers, amounts or other personal data.
 
 Request:
-{wrap_document((request_text or "").strip()[:4000])}"""
+{wrap_document((request_text or "").strip())}"""
 
 
 async def classify_intent(
@@ -762,9 +828,31 @@ async def match_template(
     if llm is None:
         return baseline
 
+    # The model only sees a request it can read whole. If the request alone
+    # cannot fit the configured window, the lexical score decides; no text is
+    # silently cut and no template is guessed from a partial complaint.
+    budget = _prompt_budget(llm)
+    prompt = (
+        build_match_prompt(request_text, candidates, token_budget=budget)
+        if _request_fits_match(request_text, budget)
+        else None
+    )
+    if prompt is None or not prompt_fits(
+        [
+            {"role": "system", "content": MATCH_SYSTEM},
+            {"role": "user", "content": prompt},
+        ],
+        budget,
+    ):
+        logger.info(
+            "template.match.fallback reason=OLLAMA_PROMPT_TOO_LARGE request_chars=%d",
+            len(request_text or ""),
+        )
+        return baseline
+
     try:
         raw = await llm.generate_json(
-            build_match_prompt(request_text, candidates),
+            prompt,
             system=MATCH_SYSTEM,
             temperature=0.0,
         )
@@ -908,4 +996,5 @@ __all__ = [
     "PURPOSE_CONTENT_SWING",
     "AMBIGUOUS_MATCH",
     "PROMPT_CATALOGUE_BUDGET",
+    "REQUEST_PROMPT_LIMIT",
 ]
