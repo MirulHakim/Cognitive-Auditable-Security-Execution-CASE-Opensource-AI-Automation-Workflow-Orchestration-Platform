@@ -383,7 +383,20 @@ async def test_ollama_unavailable_is_an_upstream_error_not_a_bad_draft():
     assert refused.value.status_code == 502
     assert refused.value.code == "UPSTREAM_UNAVAILABLE"
     assert refused.value.details["reason"] == "OLLAMA_UNAVAILABLE"
+    # The user is told what to do, not only that generation failed.
+    assert "Start Ollama" in refused.value.message
     assert templates.created == []
+
+
+def test_each_generation_failure_names_the_next_step():
+    from src.workflow.template_service import _generation_failure_message
+
+    assert "Start Ollama" in _generation_failure_message("OLLAMA_UNAVAILABLE")
+    assert "too long" in _generation_failure_message("OLLAMA_TIMEOUT")
+    assert "cut short" in _generation_failure_message("OLLAMA_TRUNCATED")
+    assert "too long" in _generation_failure_message("OLLAMA_PROMPT_TOO_LARGE")
+    assert "could not be read" in _generation_failure_message("OLLAMA_INVALID_JSON")
+    assert "try again" in _generation_failure_message("A_NEW_CODE").lower()
 
 
 @pytest.mark.anyio

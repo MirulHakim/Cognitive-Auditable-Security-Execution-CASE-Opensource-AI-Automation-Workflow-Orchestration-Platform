@@ -178,13 +178,20 @@ async def test_a_matched_request_hands_the_decision_to_the_run():
         execution_id=str(uuid4()),
     )
 
-    assert instances.calls[0]["ai_decision"] == {
+    decision = instances.calls[0]["ai_decision"]
+    assert {key: decision[key] for key in ("confidence", "explanation", "intentLabel", "method", "reasonCode")} == {
         "confidence": "0.87",
         "explanation": REASON,
         "intentLabel": None,
         "method": "LLM",
         "reasonCode": None,
     }
+    # The two scores travel together and stay distinguishable.
+    assert decision["confidenceBasis"] == "MODEL_ESTIMATE"
+    assert decision["modelConfidence"] == "0.87"
+    assert float(decision["lexicalSimilarity"]) > 0
+    assert decision["matchedTerms"] >= 2
+    assert decision["ambiguous"] is False
 
 
 @pytest.mark.anyio

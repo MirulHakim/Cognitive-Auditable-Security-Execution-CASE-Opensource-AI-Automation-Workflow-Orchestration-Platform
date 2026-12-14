@@ -7,11 +7,14 @@ runs, the audit trail and the checkpoint all have to agree after every decision.
 from __future__ import annotations
 
 import asyncio
+import json
+from typing import Any
 
 import pytest
 
 from src.audit.catalogue import AuditAction
 from src.workflow.errors import WorkflowError
+from src.workflow.schemas import WorkflowStep
 
 pytestmark = pytest.mark.integration
 
@@ -227,3 +230,435 @@ async def test_an_operator_chosen_template_is_recorded_as_a_manual_choice(
 
     actions = await audit_actions(instance_id)
     assert A.TEMPLATE_MANUALLY_SELECTED.value in actions
+
+
+class _JsonRecipientLlm:
+    """An AI step that answers with a delivery JSON object."""
+
+    model_name = "stub-model"
+
+    def __init__(self, address: str) -> None:
+        self.address = address
+
+    async def generate_text(self, *args: Any, **kwargs: Any) -> str:
+        return json.dumps({"to": self.address, "subject": "Result", "body": "Done."})
+
+    async def generate_json(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {}
+
+    async def health(self) -> dict[str, Any]:
+        return {"reachable": True, "models": [self.model_name]}
+
+
+@pytest.mark.anyio
+async def test_the_gate2_preview_says_when_a_recipient_is_not_allowed(
+    stack, user
+) -> None:
+    def steps(address: str) -> list[WorkflowStep]:
+        return [
+            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(
+                id="send-1",
+                name="Send the outcome",
+                type="gmail",
+                config={"emailRecipient": address},
+            ),
+        ]
+
+    blocked_id = await _start_at_gate2(stack, user, steps("outsider@not-listed.test"))
+    blocked = await stack.instance_service.detail(blocked_id, user=user)
+    delivery = blocked["pendingApproval"]["deliveries"][0]
+    assert delivery["allowed"] is False
+    assert delivery["reasonCode"] == "BLOCKED_NOT_WHITELISTED"
+
+    allowed_id = await _start_at_gate2(stack, user, steps("a@example.com"))
+    allowed = await stack.instance_service.detail(allowed_id, user=user)
+    preview = allowed["pendingApproval"]["deliveries"][0]
+    assert preview["allowed"] is True
+    assert preview["reasonCode"] is None
+
+    # Without a caller there is no whitelist answer to show.
+    anonymous = await stack.instance_service.detail(blocked_id)
+    assert "allowed" not in anonymous["pendingApproval"]["deliveries"][0]
+
+
+@pytest.mark.anyio
+async def test_gate2_is_not_blocked_when_no_destination_can_be_resolved(
+    stack, user
+) -> None:
+    # The AI answers with prose, so the Gmail step has no recipient to check.
+    # The whitelist must not become a second, guessed reason to refuse.
+    instance_id = await _start_at_gate2(
+        stack,
+        user,
+        [
+            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(
+                id="ai-1",
+                name="Write the answer",
+                type="llm_agent",
+                config={"instruction": "Write the result."},
+            ),
+            WorkflowStep(
+                id="send-1",
+                name="Send the outcome",
+                type="gmail",
+                config={"recipientMode": "ai", "emailRecipient": ""},
+            ),
+        ],
+    )
+
+    preview = (await stack.instance_service.detail(instance_id, user=user))[
+        "pendingApproval"
+    ]["deliveries"][0]
+    assert preview["resolved"] is False
+    assert "allowed" not in preview
+
+    detail = await stack.instance_service.respond(
+        instance_id, approved=True, comments="Send it.", user=user
+    )
+
+    # The approval goes through; the send fails on its own missing recipient.
+    assert detail["instance"]["status"] == "FAILED"
+    assert detail["instance"]["failureCode"] == "AI_RECIPIENT_MISSING"
+
+
+class _VaultWithoutGmail:
+    """No stored Gmail credential at all."""
+
+    configured = True
+
+    async def check_connection(self, operator_id: str, provider: str) -> str:
+        return "MISSING"
+
+
+class _VaultWithRejectedGmail:
+    """A stored credential the provider no longer accepts."""
+
+    configured = True
+
+    async def check_connection(self, operator_id: str, provider: str) -> str:
+        return "REJECTED"
+
+
+class _VaultWithUnreachableGmail:
+    """A stored credential the provider could not be asked about."""
+
+    configured = True
+
+    async def check_connection(self, operator_id: str, provider: str) -> str:
+        return "UNREACHABLE"
+
+
+class _VaultWithGmail:
+    """A stored credential the provider proved still works."""
+
+    configured = True
+
+    async def check_connection(self, operator_id: str, provider: str) -> str:
+        return "OK"
+
+
+async def _start_at_gate2(stack, user, steps: list[WorkflowStep]) -> str:
+    """Create, approve and run a template up to its Gate 2 pause."""
+    created = await stack.template_service.create("Send to an outside address", steps, user)
+    template = await stack.template_service.approve(
+        created["templateId"], user, "Approved for the test."
+    )
+    instance_id = await _start(stack, template, user)
+    await stack.instance_service.respond(
+        instance_id, approved=True, comments=None, user=user
+    )
+    return instance_id
+
+
+@pytest.mark.anyio
+async def test_gate2_refuses_a_configured_recipient_that_is_not_whitelisted(
+    stack, user, audit_actions
+) -> None:
+    instance_id = await _start_at_gate2(
+        stack,
+        user,
+        [
+            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(
+                id="send-1",
+                name="Send the outcome",
+                type="gmail",
+                config={"emailRecipient": "outsider@not-listed.test"},
+            ),
+        ],
+    )
+
+    with pytest.raises(WorkflowError) as refused:
+        await stack.instance_service.respond(
+            instance_id, approved=True, comments="Send it.", user=user
+        )
+
+    assert refused.value.status_code == 422
+    assert refused.value.details["stepId"] == "send-1"
+    assert refused.value.details["source"] == "TEMPLATE"
+
+    # The run is still waiting at Gate 2: nothing ran and nothing was sent.
+    detail = await stack.instance_service.detail(instance_id)
+    assert detail["instance"]["status"] == "PAUSED"
+    assert detail["pendingApproval"]["step"]["id"] == "gate_2"
+    actions = await audit_actions(instance_id)
+    assert A.GATE2_APPROVED.value not in actions
+    assert A.JOB_DELIVERED.value not in actions
+
+
+@pytest.mark.anyio
+async def test_gate2_refuses_an_ai_recipient_that_is_not_whitelisted(
+    custom_stack, user, audit_actions
+) -> None:
+    stack = custom_stack(_JsonRecipientLlm("ai.pick@not-listed.test"))
+    instance_id = await _start_at_gate2(
+        stack,
+        user,
+        [
+            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(
+                id="ai-1",
+                name="Write the answer",
+                type="llm_agent",
+                config={"instruction": "Write the result."},
+            ),
+            WorkflowStep(
+                id="send-1",
+                name="Send the outcome",
+                type="gmail",
+                config={"recipientMode": "ai", "emailRecipient": ""},
+            ),
+        ],
+    )
+
+    with pytest.raises(WorkflowError) as refused:
+        await stack.instance_service.respond(
+            instance_id, approved=True, comments="Send it.", user=user
+        )
+
+    assert refused.value.status_code == 422
+    assert refused.value.details["stepId"] == "send-1"
+    assert refused.value.details["source"] == "AI"
+
+    detail = await stack.instance_service.detail(instance_id)
+    assert detail["instance"]["status"] == "PAUSED"
+    actions = await audit_actions(instance_id)
+    assert A.GATE2_APPROVED.value not in actions
+    assert A.JOB_DELIVERED.value not in actions
+
+
+@pytest.mark.anyio
+async def test_gate2_lets_the_reviewer_replace_an_unlisted_recipient(
+    stack, user, audit_actions
+) -> None:
+    instance_id = await _start_at_gate2(
+        stack,
+        user,
+        [
+            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(
+                id="send-1",
+                name="Send the outcome",
+                type="gmail",
+                config={"emailRecipient": "outsider@not-listed.test"},
+            ),
+        ],
+    )
+
+    detail = await stack.instance_service.respond(
+        instance_id,
+        approved=True,
+        comments="Send it to the listed address.",
+        deliveries={"send-1": "a@example.com"},
+        user=user,
+    )
+
+    assert detail["instance"]["status"] == "COMPLETED"
+    actions = await audit_actions(instance_id)
+    assert A.GATE2_APPROVED.value in actions
+    assert A.JOB_DELIVERED.value in actions
+
+
+@pytest.mark.anyio
+async def test_gate2_refuses_approval_when_the_run_has_no_connected_gmail(
+    stack, user, audit_actions
+) -> None:
+    stack.instance_service._vault = _VaultWithoutGmail()
+    instance_id = await _start_at_gate2(
+        stack,
+        user,
+        [
+            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(
+                id="send-1",
+                name="Send the outcome",
+                type="gmail",
+                config={"emailRecipient": "a@example.com"},
+            ),
+        ],
+    )
+
+    with pytest.raises(WorkflowError) as refused:
+        await stack.instance_service.respond(
+            instance_id, approved=True, comments="Send it.", user=user
+        )
+
+    assert refused.value.status_code == 422
+    assert refused.value.details["channel"] == "GMAIL"
+    assert refused.value.details["reason"] == "NOT_CONNECTED"
+
+    detail = await stack.instance_service.detail(instance_id)
+    assert detail["instance"]["status"] == "PAUSED"
+    assert detail["pendingApproval"]["step"]["id"] == "gate_2"
+    actions = await audit_actions(instance_id)
+    assert A.GATE2_APPROVED.value not in actions
+    assert A.JOB_DELIVERED.value not in actions
+
+
+@pytest.mark.anyio
+async def test_gate2_refuses_approval_when_gmail_rejects_the_password(
+    stack, user, audit_actions
+) -> None:
+    stack.instance_service._vault = _VaultWithRejectedGmail()
+    instance_id = await _start_at_gate2(
+        stack,
+        user,
+        [
+            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(
+                id="send-1",
+                name="Send the outcome",
+                type="gmail",
+                config={"emailRecipient": "a@example.com"},
+            ),
+        ],
+    )
+
+    with pytest.raises(WorkflowError) as refused:
+        await stack.instance_service.respond(
+            instance_id, approved=True, comments="Send it.", user=user
+        )
+
+    assert refused.value.status_code == 422
+    assert refused.value.details["reason"] == "CREDENTIAL_REJECTED"
+    assert "Reconnect Gmail" in str(refused.value)
+
+    detail = await stack.instance_service.detail(instance_id)
+    assert detail["instance"]["status"] == "PAUSED"
+    actions = await audit_actions(instance_id)
+    assert A.GATE2_APPROVED.value not in actions
+    assert A.JOB_DELIVERED.value not in actions
+
+
+@pytest.mark.anyio
+async def test_gate2_refuses_approval_when_gmail_cannot_be_reached(
+    stack, user, audit_actions
+) -> None:
+    stack.instance_service._vault = _VaultWithUnreachableGmail()
+    instance_id = await _start_at_gate2(
+        stack,
+        user,
+        [
+            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(
+                id="send-1",
+                name="Send the outcome",
+                type="gmail",
+                config={"emailRecipient": "a@example.com"},
+            ),
+        ],
+    )
+
+    with pytest.raises(WorkflowError) as refused:
+        await stack.instance_service.respond(
+            instance_id, approved=True, comments="Send it.", user=user
+        )
+
+    assert refused.value.status_code == 422
+    assert refused.value.details["reason"] == "UNREACHABLE"
+    # An outage must not send the person to reconnect a working password.
+    assert "Reconnect" not in str(refused.value)
+    assert "Try again" in str(refused.value)
+
+    detail = await stack.instance_service.detail(instance_id)
+    assert detail["instance"]["status"] == "PAUSED"
+    actions = await audit_actions(instance_id)
+    assert A.GATE2_APPROVED.value not in actions
+    assert A.JOB_DELIVERED.value not in actions
+
+
+@pytest.mark.anyio
+async def test_the_gate2_preview_shows_the_gmail_account_state(stack, user) -> None:
+    stack.instance_service._vault = _VaultWithRejectedGmail()
+    instance_id = await _start_at_gate2(
+        stack,
+        user,
+        [
+            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(
+                id="send-1",
+                name="Send the outcome",
+                type="gmail",
+                config={"emailRecipient": "a@example.com"},
+            ),
+        ],
+    )
+
+    pending = (await stack.instance_service.detail(instance_id, user=user))["pendingApproval"]
+    assert pending["account"] == {"channel": "GMAIL", "state": "REJECTED"}
+
+    # Without a caller there is no account answer to show.
+    anonymous = await stack.instance_service.detail(instance_id)
+    assert "account" not in anonymous["pendingApproval"]
+
+
+@pytest.mark.anyio
+async def test_the_gate2_preview_shows_no_account_state_without_a_vault(stack, user) -> None:
+    stack.instance_service._vault = None
+    instance_id = await _start_at_gate2(
+        stack,
+        user,
+        [
+            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(
+                id="send-1",
+                name="Send the outcome",
+                type="gmail",
+                config={"emailRecipient": "a@example.com"},
+            ),
+        ],
+    )
+
+    pending = (await stack.instance_service.detail(instance_id, user=user))["pendingApproval"]
+    assert "account" not in pending
+
+
+@pytest.mark.anyio
+async def test_gate2_approves_when_the_run_has_a_connected_gmail(
+    stack, user, audit_actions
+) -> None:
+    stack.instance_service._vault = _VaultWithGmail()
+    instance_id = await _start_at_gate2(
+        stack,
+        user,
+        [
+            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(
+                id="send-1",
+                name="Send the outcome",
+                type="gmail",
+                config={"emailRecipient": "a@example.com"},
+            ),
+        ],
+    )
+
+    detail = await stack.instance_service.respond(
+        instance_id, approved=True, comments="Send it.", user=user
+    )
+
+    assert detail["instance"]["status"] == "COMPLETED"
+    actions = await audit_actions(instance_id)
+    assert A.GATE2_APPROVED.value in actions
+    assert A.JOB_DELIVERED.value in actions

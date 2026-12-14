@@ -10,6 +10,9 @@ Nothing here logs, returns or persists the credential. Only the safe label
 (bot @username or a masked address) leaves this module, and it travels to the
 audit `scope_label` / vault metadata, never the secret.
 
+A Gmail transport failure (timeout, DNS, reset) is reported as unreachable, not
+as a rejected password, so a short outage never tells a person to reconnect.
+
 The Gmail plaintext sealed in the vault is the JSON object
 ``{"email": ..., "app_password": ...}`` so a later mail node has both halves of
 the credential without a second lookup.
@@ -31,12 +34,16 @@ VERIFY_TIMEOUT_SECONDS = 10.0
 
 INVALID_TELEGRAM_TOKEN = "INVALID_TELEGRAM_TOKEN"
 INVALID_GMAIL_CREDENTIALS = "INVALID_GMAIL_CREDENTIALS"
+GMAIL_UNREACHABLE = "GMAIL_UNREACHABLE"
 
 INVALID_TELEGRAM_MESSAGE = (
     "Telegram rejected this bot token. Check the token from @BotFather and try again."
 )
 INVALID_GMAIL_MESSAGE = (
     "Could not authenticate with Gmail. Verify your email and 16-character Google App Password."
+)
+GMAIL_UNREACHABLE_MESSAGE = (
+    "Could not reach Gmail to check the app password. Check the network, then try again."
 )
 
 # Bot tokens are `<bot id>:<secret>`; the shape check also stops a crafted value
@@ -144,8 +151,13 @@ async def verify_gmail_app_password(email: str, app_password: str) -> VerifiedCr
     try:
         await client.connect()
         await client.login(address, password)
-    except Exception:
+    except aiosmtplib.SMTPAuthenticationError:
+        # Gmail answered and refused this address and password pair.
         raise CredentialVerificationError(INVALID_GMAIL_CREDENTIALS, INVALID_GMAIL_MESSAGE) from None
+    except Exception:
+        # A timeout, a DNS failure, a reset or a refused connection says nothing
+        # about the password, so it must not be reported as a rejection.
+        raise CredentialVerificationError(GMAIL_UNREACHABLE, GMAIL_UNREACHABLE_MESSAGE) from None
     finally:
         try:
             await client.quit()
@@ -168,6 +180,8 @@ async def verify_credential(
 __all__ = [
     "CredentialVerificationError",
     "VerifiedCredential",
+    "GMAIL_UNREACHABLE",
+    "GMAIL_UNREACHABLE_MESSAGE",
     "INVALID_GMAIL_CREDENTIALS",
     "INVALID_GMAIL_MESSAGE",
     "INVALID_TELEGRAM_MESSAGE",

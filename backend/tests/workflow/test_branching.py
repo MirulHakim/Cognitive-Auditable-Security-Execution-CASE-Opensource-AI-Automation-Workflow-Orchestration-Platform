@@ -52,7 +52,7 @@ def _steps() -> list[dict]:
         _step("decide", "logic_condition", config=copy.deepcopy(BRANCH_CONFIG)),
         _step("notify-urgent", "notification", config={"channel": "email", "message": "urgent"}),
         _step("notify-normal", "notification", config={"channel": "email", "message": "normal"}),
-        _step("send", "gmail", config={"recipientMode": "manual", "emailRecipient": "", "subject": "", "body": ""}),
+        _step("send", "gmail", config={"recipientMode": "manual", "emailRecipient": "ops@example.com", "subject": "", "body": ""}),
     ]
 
 
@@ -260,6 +260,6 @@ def test_a_workflow_without_a_condition_still_passes():
     steps = [
         _step("review-1", "review"),
         _step("notify-1", "notification", config={"channel": "email", "message": "hi"}),
-        _step("send", "gmail", config={"recipientMode": "manual"}),
+        _step("send", "gmail", config={"recipientMode": "manual", "emailRecipient": "ops@example.com"}),
     ]
     assert _rules(steps) == []

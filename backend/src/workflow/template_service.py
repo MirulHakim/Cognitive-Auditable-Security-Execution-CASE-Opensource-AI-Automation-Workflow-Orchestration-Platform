@@ -26,6 +26,7 @@ from ..ai_intent.drafter import (
 )
 from ..ai_intent.llm import LlmClient, LlmUnavailable
 from ..ai_intent.matcher import (
+    LLM_METHOD,
     NO_MATCH,
     TOKEN_METHOD,
     MatchResult,
@@ -123,6 +124,62 @@ def _request_purpose(value: str | None) -> str | None:
 
 def _hash_comment(comments: str | None) -> str | None:
     return sha256_hex(comments.strip()) if comments and comments.strip() else None
+
+
+def _score_fields(match: MatchResult) -> dict[str, Any]:
+    """Keep the evidence apart instead of presenting one invented probability.
+
+    `confidence` stays the deciding score for existing callers and the audit
+    contract. These fields say where that score came from, and carry the other
+    evidence beside it. A missing value stays null; nothing is filled in.
+    """
+    return {
+        "confidenceBasis": (
+            "MODEL_ESTIMATE" if match.method == LLM_METHOD else "LEXICAL_SIMILARITY"
+        ),
+        "modelConfidence": match.model_confidence,
+        "lexicalSimilarity": match.similarity,
+        "matchedTerms": match.matched_terms,
+        "ambiguous": match.ambiguous,
+    }
+
+
+# One actionable sentence per failure class. The stable reason code stays in
+# `details`, so the dashboard can branch on it without reading the sentence.
+GENERATION_FAILURE_MESSAGES = {
+    "OLLAMA_UNAVAILABLE": (
+        "The AI service is not reachable. Start Ollama, then try again."
+    ),
+    "OLLAMA_TIMEOUT": (
+        "The AI service took too long to answer. Check that the model is loaded, "
+        "then try again."
+    ),
+    "OLLAMA_SDK_MISSING": "The AI client is not installed on this server.",
+    "OLLAMA_TRUNCATED": (
+        "The AI answer was cut short, so no template was saved. Try again, or "
+        "shorten the request."
+    ),
+    "OLLAMA_PROMPT_TOO_LARGE": (
+        "That request is too long for the AI model. Shorten it and try again."
+    ),
+    "OLLAMA_INVALID_JSON": (
+        "The AI returned an answer that could not be read. No template was saved; "
+        "try again."
+    ),
+    "OLLAMA_BAD_RESPONSE": (
+        "The AI returned an incomplete answer. No template was saved; try again."
+    ),
+    "OLLAMA_EMPTY_RESPONSE": (
+        "The AI returned an empty answer. No template was saved; try again."
+    ),
+}
+
+
+def _generation_failure_message(reason_code: str) -> str:
+    """A clear, safe message for one drafting failure; never the raw engine text."""
+    return GENERATION_FAILURE_MESSAGES.get(
+        str(reason_code or "").upper(), "AI template generation failed. Try again."
+    )
 
 
 def _grounded_draft_purpose(draft: dict[str, Any], prompt: str) -> dict[str, Any]:
@@ -340,7 +397,10 @@ class TemplateService:
         try:
             draft, question = await draft_template(prompt, catalogue, self._llm)
         except LlmUnavailable as exc:
-            raise upstream("AI template generation failed.", {"reason": exc.reason_code}) from None
+            raise upstream(
+                _generation_failure_message(exc.reason_code),
+                {"reason": exc.reason_code},
+            ) from None
         if question is not None:
             return {"needsClarification": True, "question": question}
 
@@ -486,6 +546,7 @@ class TemplateService:
             "intentLabel": match.intent_label,
             "confidence": match.confidence_string(),
             "explanation": match.explanation,
+            **_score_fields(match),
         }
 
     @staticmethod
@@ -499,6 +560,7 @@ class TemplateService:
             "method": match.method,
             "intentLabel": match.intent_label,
             "explanation": match.explanation,
+            **_score_fields(match),
         }
 
     async def _candidates(self) -> list[dict[str, Any]]:

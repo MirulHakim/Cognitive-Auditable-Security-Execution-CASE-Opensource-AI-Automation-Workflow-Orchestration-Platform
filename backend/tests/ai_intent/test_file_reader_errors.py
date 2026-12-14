@@ -16,6 +16,11 @@ from src.ai_intent import file_reader
 from src.ai_intent.file_reader import FileReadError, read_upload
 
 
+# A 1x1 PNG: enough of a real file for the signature and image checks, with no
+# readable text, so each test reaches the condition it names.
+PNG_HEADER = b"\x89PNG\r\n\x1a\n"
+
+
 def _read(**overrides: Any) -> dict[str, Any]:
     payload = {
         "file_name": "scan.pdf",
@@ -28,7 +33,7 @@ def _read(**overrides: Any) -> dict[str, Any]:
 
 def test_a_corrupted_pdf_is_unprocessable() -> None:
     with pytest.raises(FileReadError) as failure:
-        _read(data=b"this is not a pdf")
+        _read(data=b"%PDF-1.4\nthis is not a pdf")
     assert failure.value.code == "PDF_UNREADABLE"
     assert failure.value.status_code == 422
 
@@ -48,17 +53,23 @@ def test_an_oversized_file_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     assert failure.value.status_code == 413
 
 
-def test_mime_fallback_requires_a_supported_type() -> None:
+def test_a_disallowed_extension_is_refused_even_with_an_allowed_mime() -> None:
+    # A real PDF body and an allowed declared type are not enough: the name
+    # says `exe`, so the file is refused before any reader sees it.
     with pytest.raises(FileReadError) as failure:
-        _read(file_name="payload.exe", mime_type="application/octet-stream")
+        _read(
+            file_name="scan.exe",
+            mime_type="application/pdf",
+            data=b"%PDF-1.4\nreal enough",
+        )
     assert failure.value.code == "UNSUPPORTED_FILE_TYPE"
     assert failure.value.status_code == 422
 
 
-def test_a_mime_type_without_an_extension_is_still_read_as_pdf() -> None:
+def test_a_name_without_an_extension_is_refused() -> None:
     with pytest.raises(FileReadError) as failure:
-        _read(file_name="scan", mime_type="application/pdf", data=b"not a pdf")
-    assert failure.value.code == "PDF_UNREADABLE"
+        _read(file_name="scan", mime_type="application/pdf", data=b"%PDF-1.4\nnot a pdf")
+    assert failure.value.code == "UNSUPPORTED_FILE_TYPE"
     assert failure.value.status_code == 422
 
 
@@ -84,7 +95,7 @@ def test_a_missing_ocr_engine_is_a_503(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(file_reader, "get_ai_settings", lambda: Settings())
     monkeypatch.setitem(sys.modules, "pytesseract", None)
     with pytest.raises(FileReadError) as failure:
-        _read(file_name="scan.png", mime_type="image/png", data=b"not an image")
+        _read(file_name="scan.png", mime_type="image/png", data=PNG_HEADER)
     assert failure.value.code == "OCR_UNAVAILABLE"
     assert failure.value.status_code == 503
 
@@ -95,6 +106,6 @@ def test_disabled_ocr_is_a_503(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(file_reader, "get_ai_settings", lambda: Settings())
     with pytest.raises(FileReadError) as failure:
-        _read(file_name="scan.png", mime_type="image/png", data=b"not an image")
+        _read(file_name="scan.png", mime_type="image/png", data=PNG_HEADER)
     assert failure.value.code == "OCR_DISABLED"
     assert failure.value.status_code == 503

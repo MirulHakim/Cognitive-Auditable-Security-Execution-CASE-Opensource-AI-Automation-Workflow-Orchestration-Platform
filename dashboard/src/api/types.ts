@@ -42,7 +42,7 @@ export interface NodeCapabilities {
 }
 
 /** File kinds an intake step may require. */
-export type FileType = "pdf" | "docx" | "xlsx" | "jpg" | "jpeg" | "png";
+export type FileType = "pdf" | "docx" | "xlsx" | "txt" | "csv" | "jpg" | "jpeg" | "png";
 export type Origin = "MANUAL" | "AI_DRAFTED";
 export type ReviewStatus = "PENDING" | "APPROVED" | "REJECTED";
 export type Role = "admin" | "operator" | "auditor";
@@ -194,12 +194,21 @@ export interface PresenceSnapshot {
 /** "Personal Integrations" vault. Status only — the server never sends the secret. */
 export type VaultProvider = "telegram" | "gmail";
 
+/** Result of the server's live check of a stored credential. */
+export type VaultConnectionState = "OK" | "MISSING" | "REJECTED" | "UNREACHABLE";
+
 /** Safe provider metadata: a connection flag, a verified label, a timestamp. */
 export interface VaultConnection {
   connected: boolean;
   /** @bot_username or a masked address; never the credential. */
   label: string | null;
   updatedAt: string | null;
+  /**
+   * Gmail only: the cached live check of the saved app password. Absent when
+   * nothing is stored, on an older server, or in simulated mode. `REJECTED`
+   * means the row exists but Gmail no longer accepts it.
+   */
+  state?: VaultConnectionState;
 }
 
 export type VaultStatus = Record<VaultProvider, VaultConnection>;
@@ -422,6 +431,14 @@ export interface DeliveryPreview {
   bodyPreview?: string;
   attachments?: string[];
   workflowDeliverables?: string[];
+  /**
+   * Gate 2 preview only: whether the resolved destination passes the same
+   * whitelist check the approval runs. Absent on an older server or when the
+   * destination could not be resolved.
+   */
+  allowed?: boolean;
+  /** Why a destination is not allowed, e.g. BLOCKED_NOT_WHITELISTED. */
+  reasonCode?: string | null;
   error?: string;
 }
 
@@ -435,6 +452,17 @@ export interface AiDecision {
   intentLabel: string | null;
   /** "LLM" when the model chose; "TOKENS" for the keyword fallback. */
   method: string | null;
+  /**
+   * Which score `confidence` is. "MODEL_ESTIMATE" is the model's own answer and
+   * is not calibrated. "LEXICAL_SIMILARITY" is word overlap with the template,
+   * also not a probability. Older runs have no basis; the method decides.
+   */
+  confidenceBasis?: "MODEL_ESTIMATE" | "LEXICAL_SIMILARITY" | null;
+  modelConfidence?: string | null;
+  lexicalSimilarity?: string | null;
+  /** How many request terms also occur in the template's own steps/settings. */
+  matchedTerms?: number | null;
+  ambiguous?: boolean;
   /**
    * Why matching refused: NO_CONFIDENT_MATCH, BELOW_THRESHOLD,
    * NO_TOKEN_GROUNDING or AMBIGUOUS_MATCH. Null for an accepted match.
@@ -455,6 +483,15 @@ export interface AiDecision {
   clarificationQuestion?: string | null;
 }
 
+/** Gate 2 preview: the sender's Gmail credential, proved by the vault. */
+export type DeliveryAccountState = VaultConnectionState;
+
+export interface DeliveryAccount {
+  channel: "GMAIL";
+  /** API name kept in step with the server's ConnectionCheck values. */
+  state: DeliveryAccountState;
+}
+
 export interface PendingApproval {
   kind: "approval";
   instanceId: string;
@@ -463,6 +500,11 @@ export interface PendingApproval {
   step: WorkflowStep;
   /** Only on Gate 2: one row per terminal send in this workflow. */
   deliveries?: DeliveryPreview[];
+  /**
+   * Only on Gate 2 with a Gmail send: the account state the approval will use.
+   * Absent on an older server, without a caller, or in simulated mode.
+   */
+  account?: DeliveryAccount;
   /** Only on Gate 1 of a run the AI started from a request. */
   aiDecision?: AiDecision;
 }

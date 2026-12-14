@@ -413,7 +413,7 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     order: 67,
     defaultConfig: {
       description: "Asks for a file, then the AI reads it.",
-      acceptedFileTypes: ["pdf", "docx", "xlsx", "jpg", "jpeg", "png"],
+      acceptedFileTypes: ["pdf", "docx", "xlsx", "txt", "csv", "jpg", "jpeg", "png"],
       instruction: "Read the uploaded document and extract the key details.",
     },
   },

@@ -15,6 +15,7 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
+from ..security.whitelist import WhitelistValidationError, normalize_identifier
 from .branching import branch_regions, routes_of
 from .config import get_workflow_settings
 from .schemas import (
@@ -322,6 +323,31 @@ def validate_business_rules(
                         step_id(step),
                     )
                 )
+
+        # A manual Gmail send names its destination now, so the address must be
+        # usable before the template is saved. AI mode resolves it at run time
+        # and Gate 2 checks it against the whitelist.
+        if kind == "gmail" and str(config.get("recipientMode") or "manual").lower() == "manual":
+            recipient = str(config.get("emailRecipient") or "").strip()
+            if not recipient:
+                issues.append(
+                    _violation(
+                        "gmail-recipient-required",
+                        "This Gmail step needs a recipient.",
+                        step_id(step),
+                    )
+                )
+            else:
+                try:
+                    normalize_identifier("GMAIL", "EXACT", recipient)
+                except WhitelistValidationError:
+                    issues.append(
+                        _violation(
+                            "gmail-recipient-invalid",
+                            "Enter a full email address, e.g. name@company.com.",
+                            step_id(step),
+                        )
+                    )
 
         if kind == "intake" and not config.get("acceptedFileTypes"):
             issues.append(

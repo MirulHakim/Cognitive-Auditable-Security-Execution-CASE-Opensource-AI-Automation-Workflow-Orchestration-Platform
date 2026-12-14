@@ -28,7 +28,9 @@ from src.security.whitelist import (
     IngressBlocked,
     IngressGate,
     WhitelistService,
+    entry_matches_any,
     evaluate_ingress,
+    evaluate_ingress_identities,
     log_pending_mapping,
     normalize_identifier,
 )
@@ -273,6 +275,152 @@ def test_domain_is_rejected_for_telegram():
     with pytest.raises(Exception) as exc:
         normalize_identifier("TELEGRAM", "DOMAIN", "@company.com")
     assert getattr(exc.value, "code", "") == "DOMAIN_NOT_SUPPORTED"
+
+
+# ---------------------------------------------------------------------------
+# Multi-identity matching (a Telegram sender has an id and, maybe, a username)
+# ---------------------------------------------------------------------------
+
+
+def test_entry_matches_any_accepts_one_of_the_identities():
+    rule = _row(
+        scope="PERSONAL",
+        channel="TELEGRAM",
+        match_type="EXACT",
+        value="samorynn",
+        operator_id=OPERATOR_A,
+    )
+    assert entry_matches_any(rule, "TELEGRAM", ("777001", "samorynn")) is True
+    assert entry_matches_any(rule, "TELEGRAM", ("777001", "other_name")) is False
+
+
+@pytest.mark.anyio
+async def test_a_username_rule_matches_the_identity_set():
+    store = FakeWhitelistStore(
+        [
+            _row(
+                scope="PERSONAL",
+                channel="TELEGRAM",
+                match_type="EXACT",
+                value="samorynn",
+                operator_id=OPERATOR_A,
+            )
+        ]
+    )
+    decision = await evaluate_ingress_identities(
+        store=store,
+        workspace_id=WS,
+        operator_id=OPERATOR_A,
+        channel="TELEGRAM",
+        sender_identities=("777001", "samorynn"),
+    )
+    assert decision.allowed is True
+    assert decision.matched_scope == "PERSONAL"
+    assert decision.reason_code == "ALLOWED_PERSONAL_EXACT"
+
+
+@pytest.mark.anyio
+async def test_a_numeric_rule_matches_the_same_identity_set():
+    store = FakeWhitelistStore(
+        [_row(scope="WORKSPACE", channel="TELEGRAM", match_type="EXACT", value="777001")]
+    )
+    decision = await evaluate_ingress_identities(
+        store=store,
+        workspace_id=WS,
+        operator_id=OPERATOR_A,
+        channel="TELEGRAM",
+        sender_identities=("777001", "samorynn"),
+    )
+    assert decision.allowed is True
+    assert decision.matched_scope == "WORKSPACE"
+    assert decision.reason_code == "ALLOWED_WORKSPACE_EXACT"
+
+
+@pytest.mark.anyio
+async def test_a_personal_identity_match_still_requires_the_owner():
+    store = FakeWhitelistStore(
+        [
+            _row(
+                scope="PERSONAL",
+                channel="TELEGRAM",
+                match_type="EXACT",
+                value="samorynn",
+                operator_id=OPERATOR_A,
+            )
+        ]
+    )
+    decision = await evaluate_ingress_identities(
+        store=store,
+        workspace_id=WS,
+        operator_id=OPERATOR_B,
+        channel="TELEGRAM",
+        sender_identities=("777001", "samorynn"),
+    )
+    assert decision.allowed is False
+    assert decision.reason_code == "BLOCKED_NOT_WHITELISTED"
+
+
+@pytest.mark.anyio
+async def test_an_identity_set_with_no_readable_value_is_blocked():
+    decision = await evaluate_ingress_identities(
+        store=FakeWhitelistStore(),
+        workspace_id=WS,
+        operator_id=OPERATOR_A,
+        channel="TELEGRAM",
+        sender_identities=("", "   "),
+    )
+    assert decision.allowed is False
+    assert decision.reason_code == "BLOCKED_INVALID_SENDER"
+
+
+@pytest.mark.anyio
+async def test_gmail_exact_and_domain_matching_is_unchanged():
+    store = FakeWhitelistStore(
+        [
+            _row(scope="WORKSPACE", channel="GMAIL", match_type="EXACT", value="finance@company.com"),
+            _row(scope="WORKSPACE", channel="GMAIL", match_type="DOMAIN", value="@company.com"),
+        ]
+    )
+    exact = await evaluate_ingress_identities(
+        store=store,
+        workspace_id=WS,
+        operator_id=OPERATOR_A,
+        channel="GMAIL",
+        sender_identities=(" Finance@Company.com ",),
+    )
+    domain = await evaluate_ingress_identities(
+        store=store,
+        workspace_id=WS,
+        operator_id=OPERATOR_A,
+        channel="GMAIL",
+        sender_identities=("person@company.com",),
+    )
+    blocked = await evaluate_ingress_identities(
+        store=store,
+        workspace_id=WS,
+        operator_id=OPERATOR_A,
+        channel="GMAIL",
+        sender_identities=("person@elsewhere.com",),
+    )
+    assert exact.reason_code == "ALLOWED_WORKSPACE_EXACT"
+    assert domain.reason_code == "ALLOWED_WORKSPACE_DOMAIN"
+    assert blocked.allowed is False
+
+
+@pytest.mark.anyio
+async def test_a_telegram_domain_rule_never_matches_even_if_one_exists():
+    """Defence in depth: the API refuses DOMAIN for Telegram; matching must too."""
+    store = FakeWhitelistStore(
+        [_row(scope="WORKSPACE", channel="TELEGRAM", match_type="DOMAIN", value="@company.com")]
+    )
+    decision = await evaluate_ingress_identities(
+        store=store,
+        workspace_id=WS,
+        operator_id=OPERATOR_A,
+        channel="TELEGRAM",
+        sender_identities=("777001", "samorynn"),
+    )
+    assert decision.allowed is False
 
 
 # ---------------------------------------------------------------------------

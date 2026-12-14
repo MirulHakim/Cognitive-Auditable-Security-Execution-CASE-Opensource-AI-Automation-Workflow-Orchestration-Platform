@@ -9,6 +9,11 @@ from fastapi import APIRouter, Depends, File, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+# `request.form()` returns Starlette's part type; FastAPI's `UploadFile` is a
+# subclass used by the `File(...)` parameter, so the check needs this one.
+from starlette.datastructures import UploadFile as UploadPart
+
+from ..ai_intent.file_reader import MAX_UPLOAD_BYTES
 from ..audit.catalogue import AuditAction
 from ..audit.port import AuditLogger
 from ..security.deps import get_audit, require_permission
@@ -42,7 +47,9 @@ START_RUNS = "workflow:start"
 RESPOND_RUNS = "workflow:respond"
 CANCEL_RUNS = "workflow:cancel"
 
-MAX_INTAKE_BYTES = 15 * 1024 * 1024
+# A run's File Intake step reads one document, so the only size bound is the
+# per-file one, taken from the reader so both limits cannot drift apart.
+MAX_INTAKE_BYTES = MAX_UPLOAD_BYTES
 
 
 class CommentsBody(BaseModel):
@@ -376,10 +383,12 @@ async def start_instance(
 @router.get("/instances/{instance_id}")
 async def get_instance(
     instance_id: str,
-    _user: CurrentUser = Depends(require_permission(READ_RUNS)),
+    user: CurrentUser = Depends(require_permission(READ_RUNS)),
     context: WorkflowContext = Depends(get_workflow_context),
 ):
-    return _payload(await context.instance_service.detail(instance_id))
+    # The caller is passed so a Gate 2 preview can say whether the resolved
+    # destination is on their whitelist before they decide.
+    return _payload(await context.instance_service.detail(instance_id, user=user))
 
 
 @router.get("/instances/{instance_id}/deliveries")
@@ -468,15 +477,49 @@ async def submit_intake(
     request: Request,
     user: CurrentUser = Depends(require_permission(RESPOND_RUNS)),
     context: WorkflowContext = Depends(get_workflow_context),
-    file: UploadFile = File(...),
 ):
-    data = await file.read(MAX_INTAKE_BYTES + 1)
+    """Read the one file a paused intake step is waiting for.
+
+    The multipart body is read here, not by a `File(...)` parameter, so a
+    missing field, a repeated field or the retired `files` array each get a
+    clear message instead of a generic "Some fields are not valid".
+    """
+    form = await request.form()
+    selected = form.getlist("file")
+    if form.getlist("files"):
+        raise WorkflowError(
+            422,
+            "INTAKE_MULTIPLE_FILES",
+            "Upload one file in the 'file' field. The 'files' field is no "
+            "longer accepted.",
+        )
+    if not selected:
+        raise WorkflowError(
+            422, "INTAKE_NO_FILE", "Choose one file to upload."
+        )
+    if len(selected) > 1:
+        raise WorkflowError(
+            422,
+            "INTAKE_MULTIPLE_FILES",
+            "Upload one file per intake. Choose a single document, then upload "
+            "again.",
+        )
+
+    item = selected[0]
+    # `file` must be a file part. A text field with that name, or a part with
+    # no file name, is not an upload and must not become a 500.
+    if not isinstance(item, UploadPart) or not item.filename:
+        raise WorkflowError(422, "INTAKE_NO_FILE", "Choose one file to upload.")
+    data = await item.read(MAX_INTAKE_BYTES + 1)
     if len(data) > MAX_INTAKE_BYTES:
-        raise WorkflowError(413, "FILE_TOO_LARGE", "The uploaded file is larger than 15 MB.")
+        raise WorkflowError(
+            413, "FILE_TOO_LARGE", "The file must be 15 MB or smaller."
+        )
+
     detail = await context.instance_service.submit_intake(
         instance_id,
-        file_name=file.filename or "upload",
-        mime_type=file.content_type or "application/octet-stream",
+        file_name=item.filename,
+        mime_type=item.content_type or "application/octet-stream",
         data=data,
         user=user,
     )

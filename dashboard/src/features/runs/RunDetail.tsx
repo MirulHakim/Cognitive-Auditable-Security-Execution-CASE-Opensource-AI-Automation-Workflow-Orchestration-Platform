@@ -8,6 +8,7 @@ import {
   FiAlertTriangle,
   FiRefreshCw,
   FiUploadCloud,
+  FiX,
   FiGlobe,
   FiMail,
   FiSend,
@@ -33,6 +34,7 @@ import {
 } from "../../api/client";
 import type {
   AiDecision,
+  DeliveryAccountState,
   DeliveryPreview,
   InstanceDetail,
   StepRunStatus,
@@ -84,6 +86,19 @@ const PROVENANCE_STYLE: Record<WorkflowProvenance["status"], string> = {
   UNKNOWN: "border-strong bg-surface-hover text-muted",
 };
 
+/**
+ * Gate 2: why the Gmail account that will send cannot be used. The server
+ * refuses the approval in each case; this only tells the reviewer first.
+ */
+const ACCOUNT_BLOCK_TEXT: Record<DeliveryAccountState, string> = {
+  OK: "",
+  MISSING:
+    "The operator who started this run has no connected Gmail account. Connect Gmail in Integrations before you approve.",
+  REJECTED:
+    "Gmail rejected the stored app password for the operator who started this run. Reconnect Gmail in Integrations before you approve.",
+  UNREACHABLE: "CASE could not reach Gmail to check the account. Try again in a moment.",
+};
+
 const STEP_ICON: Partial<Record<StepType, React.ComponentType<{ className?: string }>>> = {
   review: FiCheckCircle,
   validation: FiRefreshCw,
@@ -106,7 +121,17 @@ const STEP_ICON: Partial<Record<StepType, React.ComponentType<{ className?: stri
 
 const TERMINAL = ["COMPLETED", "REJECTED", "CANCELLED", "FAILED"];
 
-/** "2.0 MB" / "12 KB": the size of the file chosen for this intake step. */
+function uploadButtonLabel(uploading: boolean): string {
+  if (uploading) return "Reading file…";
+  return "Upload & read file";
+}
+
+function intakeHint(chosen: boolean, uploading: boolean): string {
+  if (uploading) return "Reading the file…";
+  if (!chosen) return "Choose one document to continue.";
+  return "Ready. The run continues once the upload is read.";
+}
+
 function formatFileSize(bytes: number): string {
   return bytes >= 1024 * 1024
     ? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
@@ -168,11 +193,12 @@ function isWhitelistedRecipient(
   });
 }
 
-/** "0.87" -> 87. Anything unreadable counts as 0. */
-function confidencePercent(confidence: string): number {
-  const value = Number(confidence);
-  if (!Number.isFinite(value)) return 0;
-  return Math.round(Math.min(1, Math.max(0, value)) * 100);
+/** "0.87" -> "0.87"; an unreadable value is not shown as a number. */
+function scoreText(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const number = Number(value);
+  if (!Number.isFinite(number)) return null;
+  return Math.min(1, Math.max(0, number)).toFixed(2);
 }
 
 /**
@@ -183,8 +209,13 @@ const AiDecisionCard: React.FC<{ decision: AiDecision; templateName: string }> =
   decision,
   templateName,
 }) => {
-  const percent = confidencePercent(decision.confidence);
   const byKeywords = decision.method === "TOKENS";
+  const basis =
+    decision.confidenceBasis ?? (byKeywords ? "LEXICAL_SIMILARITY" : "MODEL_ESTIMATE");
+  const modelScore = scoreText(decision.modelConfidence ?? (byKeywords ? null : decision.confidence));
+  const similarity = scoreText(
+    decision.lexicalSimilarity ?? (byKeywords ? decision.confidence : null),
+  );
   if (decision.drafted) {
     return (
       <div
@@ -266,14 +297,42 @@ const AiDecisionCard: React.FC<{ decision: AiDecision; templateName: string }> =
           <FiCpu className="w-3.5 h-3.5" />
           {byKeywords ? "Chosen by keyword match" : "Chosen by the AI"}
         </span>
-        <span className="rounded-full border border-accent-primary/40 px-2 py-0.5 text-[11px] font-semibold text-accent-primary">
-          {percent}% match
+        <span className="rounded-full border border-success/40 px-2 py-0.5 text-[11px] font-semibold text-success">
+          Match accepted
         </span>
       </div>
       <p className="mt-2 text-sm font-medium text-primary">{templateName}</p>
       {decision.intentLabel && (
         <p className="mt-0.5 text-[11px] text-muted">Request type: {decision.intentLabel}</p>
       )}
+      {/* No percentage: neither score is a calibrated probability. */}
+      <div className="mt-2 space-y-0.5 text-[11px] text-secondary">
+        {basis === "MODEL_ESTIMATE" && modelScore && (
+          <p>
+            <span className="font-semibold">AI self-rated confidence: </span>
+            {modelScore} — an uncalibrated model estimate, not a probability.
+          </p>
+        )}
+        {basis === "LEXICAL_SIMILARITY" && similarity && (
+          <p>
+            <span className="font-semibold">Keyword similarity: </span>
+            {similarity} — word overlap with this workflow, not a probability.
+          </p>
+        )}
+        {basis === "MODEL_ESTIMATE" && similarity && (
+          <p>
+            <span className="font-semibold">Word overlap with this workflow: </span>
+            {similarity}.
+          </p>
+        )}
+        {typeof decision.matchedTerms === "number" && decision.matchedTerms > 0 && (
+          <p>
+            <span className="font-semibold">Evidence: </span>
+            {decision.matchedTerms} request term{decision.matchedTerms === 1 ? "" : "s"} also
+            occur in this workflow's steps and settings.
+          </p>
+        )}
+      </div>
       {decision.explanation && (
         <p className="mt-2 text-xs text-secondary">
           <span className="font-semibold">Why: </span>
@@ -298,6 +357,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [downloadingStep, setDownloadingStep] = useState<string | null>(null);
   const [comments, setComments] = useState("");
   const [busy, setBusy] = useState(false);
+  // One document per intake operation. A new pick replaces the old one.
   const [intakeFile, setIntakeFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   // Gate 1 only: the canvas editor, editing this run's steps (not its template).
@@ -427,9 +487,11 @@ export const RunDetail: React.FC<RunDetailProps> = ({
 
   const submitIntake = async () => {
     if (!intakeFile) {
-      setDocError("Choose a PDF, Word, Excel, JPG or PNG file first.");
+      setDocError("Choose a file first.");
       return;
     }
+    // A second click while the first upload runs must not send the file twice.
+    if (uploading) return;
     setUploading(true);
     setDocError(null);
     try {
@@ -441,6 +503,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         `File read — the run continued to ${updated.instance.status.toLowerCase()}.`,
       );
     } catch (caught) {
+      // Keep the chosen file so the operator can retry at once.
       setDocError(errorMessage(caught));
     } finally {
       setUploading(false);
@@ -696,9 +759,6 @@ export const RunDetail: React.FC<RunDetailProps> = ({
           <div className="mt-3 rounded-lg border border-demo/30 bg-surface p-4">
             <p className="text-sm font-medium text-primary">{pendingApproval.step.name}</p>
             <p className="mt-1 text-xs text-muted">{pendingApproval.step.description}</p>
-            <p className="mt-2 text-[11px] text-secondary">
-              A document is required to continue.
-            </p>
             {pendingApproval.instruction && (
               <p className="mt-1 text-[11px] text-demo">
                 AI will read: {pendingApproval.instruction}
@@ -708,8 +768,9 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               Accepts {pendingApproval.acceptedFileTypes.join(" / ")}
             </p>
             <p className="mt-1 text-[10px] text-faint">
-              PDFs use their text layer. JPG/PNG use OCR (English and Malay).
-              Word and Excel are read directly.
+              One file per intake, 15 MB maximum. PDFs use their text layer.
+              JPG/PNG use OCR (English and Malay). Word, Excel, text and CSV are
+              read directly.
             </p>
           </div>
 
@@ -723,8 +784,11 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                     .map((type) => `.${type === "jpeg" ? "jpg" : type}`)
                     .join(",")}
                   onChange={(event) => {
+                    // One pick replaces the previous choice.
                     setIntakeFile(event.target.files?.[0] ?? null);
                     setDocError(null);
+                    // Allow the same file to be picked again after a removal.
+                    event.target.value = "";
                   }}
                   disabled={uploading}
                   className="block w-full text-xs text-secondary file:mr-3 file:rounded-lg file:border file:border-strong file:bg-surface file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-secondary hover:file:bg-surface-hover"
@@ -732,20 +796,39 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                 <button
                   type="button"
                   onClick={() => void submitIntake()}
-                  disabled={!intakeFile || uploading}
+                  disabled={intakeFile === null || uploading}
                   className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-demo hover:opacity-90 text-white text-xs font-semibold disabled:opacity-50 shrink-0"
                 >
                   <FiUploadCloud className="w-3.5 h-3.5" />
-                  {uploading ? "Reading file…" : "Upload & read"}
+                  {uploadButtonLabel(uploading)}
                 </button>
               </div>
 
+              {intakeFile && (
+                <div
+                  className="mt-2 flex items-center justify-between gap-2 rounded border border-subtle bg-surface px-2 py-1 text-[11px] text-secondary"
+                  data-testid="intake-file"
+                >
+                  <span className="min-w-0 truncate">
+                    {intakeFile.name} ({formatFileSize(intakeFile.size)})
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${intakeFile.name}`}
+                    onClick={() => {
+                      setIntakeFile(null);
+                      setDocError(null);
+                    }}
+                    disabled={uploading}
+                    className="shrink-0 rounded px-1 text-faint hover:text-danger disabled:opacity-50"
+                  >
+                    <FiX className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+
               <p className="mt-2 text-[11px] text-demo/80">
-                {uploading
-                  ? "Reading the file… the run stays paused until the reading finishes."
-                  : intakeFile
-                    ? `${intakeFile.name} (${formatFileSize(intakeFile.size)}) is ready. The run continues only after this step's upload is read.`
-                    : "Choose the document for this step. The run does not continue until the file has been read."}
+                {intakeHint(intakeFile !== null, uploading)}
               </p>
             </>
           ) : (
@@ -813,6 +896,15 @@ export const RunDetail: React.FC<RunDetailProps> = ({
             </div>
           )}
 
+          {pendingApproval.account && pendingApproval.account.state !== "OK" && (
+            <p
+              data-testid="gmail-account"
+              className="mt-3 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[11px] font-medium text-danger"
+            >
+              {ACCOUNT_BLOCK_TEXT[pendingApproval.account.state]}
+            </p>
+          )}
+
           {pendingApproval.deliveries && pendingApproval.deliveries.length > 0 && (
             <div className="mt-3 space-y-2">
               {pendingApproval.deliveries.map((delivery, index) => {
@@ -842,6 +934,20 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                   delivery.channel,
                   delivery.recipient ?? "",
                 );
+                // The server checks the resolved destination with the same
+                // whitelist the approval runs. Show that answer for whichever
+                // destination is in play: the resolved one, or the reviewer's pick.
+                const pickedValue = cleanRecipient(
+                  delivery.channel,
+                  saved?.value ?? "",
+                );
+                // True while the send still targets the destination the server
+                // checked: on Auto, or with no pick, or the same pick.
+                const keepsResolved =
+                  mode !== "manual" ||
+                  !pickedValue ||
+                  pickedValue.toLowerCase() === recipientValue.toLowerCase();
+                const blockedNow = delivery.allowed === false && keepsResolved;
                 const recipientLabel = whitelist.find(
                   (entry) =>
                     entry.channel === delivery.channel &&
@@ -879,6 +985,16 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                             </span>
                           )}
                         </p>
+                        {blockedNow && (
+                          <p
+                            data-testid={`blocked-${key}`}
+                            className="mt-1.5 rounded-lg border border-danger/30 bg-danger/10 px-2.5 py-2 text-[11px] font-medium text-danger"
+                          >
+                            This destination is not on the workspace or personal whitelist.
+                            Gate 2 approval will be refused until a listed destination is
+                            chosen.
+                          </p>
+                        )}
                         {delivery.subject && (
                           <p className="mt-0.5 text-[11px] text-muted">
                             Subject: {delivery.subject}
@@ -982,13 +1098,13 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                           </p>
                         )}
 
-                        {mode === "manual" && value && !selectedListed && (
+                        {delivery.allowed === undefined && mode === "manual" && value && !selectedListed && (
                           <p className="mt-1.5 text-[11px] text-warning">
                             This destination is not on the workspace or personal whitelist.
                             Approving will be refused. Pick a whitelisted one.
                           </p>
                         )}
-                        {delivery.mode === "ai" && !suggestionListed && (
+                        {delivery.allowed === undefined && delivery.mode === "ai" && !suggestionListed && (
                           <p className="mt-1.5 text-[11px] text-demo">
                             The AI chose a destination that is not on the whitelist. Pick a
                             whitelisted one before you approve.
@@ -1085,6 +1201,11 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               typeof run?.result.method === "string" ? run.result.method : "";
             const readLanguage =
               typeof run?.result.language === "string" ? run.result.language : "";
+            const readRequested =
+              typeof run?.result.languagesRequested === "string"
+                ? run.result.languagesRequested
+                : "";
+            const readFallback = run?.result.languageFallback === true;
             const readConfidence =
               typeof run?.result.confidence === "number" ? run.result.confidence : null;
             const readLowConfidence = run?.result.lowConfidence === true;
@@ -1093,6 +1214,12 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               typeof run?.result.chars === "number" ? run.result.chars : null;
             const readTotalChars =
               typeof run?.result.totalChars === "number" ? run.result.totalChars : null;
+            // The step result stores only the start of a long reading. Say so,
+            // so the operator never thinks the whole document is on screen.
+            const readingCap =
+              readChars !== null && readText.length < readChars
+                ? `Showing first ${readText.length.toLocaleString()} of ${readChars.toLocaleString()} characters.`
+                : null;
             const Icon = STEP_ICON[step.type] ?? FiFileText;
 
             return (
@@ -1149,11 +1276,24 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                       <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-relaxed text-secondary">
                         {readText}
                       </pre>
+                      {readingCap && (
+                        <p
+                          className="mt-1 text-[10px] text-warning"
+                          data-testid="reading-capped"
+                        >
+                          {readingCap}
+                        </p>
+                      )}
                       <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-faint">
                         <span className="uppercase tracking-wider">
                           {readMethod === "ocr" ? "OCR" : readMethod || "Text"}
                         </span>
                         {readLanguage && <span>Language: {readLanguage}</span>}
+                        {readFallback && readRequested && (
+                          <span className="text-warning">
+                            Requested {readRequested}; read with {readLanguage}
+                          </span>
+                        )}
                         {readConfidence !== null ? (
                           <span className={readLowConfidence ? "text-warning" : ""}>
                             Confidence: {readConfidence.toFixed(1)}%

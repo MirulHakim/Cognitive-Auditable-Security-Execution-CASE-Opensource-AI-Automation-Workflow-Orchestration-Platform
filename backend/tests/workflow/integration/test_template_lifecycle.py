@@ -381,7 +381,9 @@ class _DraftLlm:
                 "name": "Send the decision",
                 "type": "gmail",
                 "description": "",
-                "config": {},
+                # The request states no address, so the draft lets the AI name
+                # the recipient at run time (Gate 2 still checks it).
+                "config": {"recipientMode": "ai"},
             },
         ],
     }
@@ -461,7 +463,7 @@ async def test_a_generated_draft_is_persisted_pending_until_a_person_approves(
 
 @pytest.mark.anyio
 async def test_an_ai_drafted_template_stays_pending_inactive_until_approved(
-    stack, db, user, approver
+    stack, db, user, approver, fresh_candidates
 ) -> None:
     steps = [step_to_json(step) for step in _steps()]
     template = await stack.templates.create(

@@ -22,6 +22,9 @@ TUTORIAL_SECTIONS: frozenset[str] = frozenset(
         "audit",
         "operators",
         "settings",
+        "runs",
+        "run-detail",
+        "notifications",
     }
 )
 

@@ -107,8 +107,9 @@ CONFIG_RULES = (
     "- document_reader: \"instruction\".\n"
     "- http_request: \"endpoint\" only when the request states the address; "
     "otherwise do not use this node.\n"
-    "- gmail / telegram: \"recipientMode\" only (manual or ai); never invent an "
-    "address or chat id.\n"
+    "- gmail / telegram: \"recipientMode\" (manual or ai). In manual mode also "
+    "give the \"emailRecipient\" (or \"telegramChatId\") the request states; if "
+    "the request states none, use \"ai\" and never invent one.\n"
     "Never invent a recipient, endpoint, template id, credential or other "
     "operational value. Never add an approval or decision gate as a step."
 )

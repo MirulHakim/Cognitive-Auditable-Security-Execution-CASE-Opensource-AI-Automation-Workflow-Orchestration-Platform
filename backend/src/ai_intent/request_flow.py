@@ -76,6 +76,14 @@ def ai_decision_of(decision: Mapping[str, Any]) -> dict[str, Any]:
         # C4.4: the reason the matcher refused, so the run view can name it.
         # A matched decision has no reason, so the key stays null.
         "reasonCode": decision.get("reason"),
+        # C-SAM-P2 follow-up: the model's own estimate and the keyword
+        # similarity are separate evidence. Neither is a calibrated probability,
+        # and the run view labels them separately.
+        "confidenceBasis": decision.get("confidenceBasis"),
+        "modelConfidence": decision.get("modelConfidence"),
+        "lexicalSimilarity": decision.get("lexicalSimilarity"),
+        "matchedTerms": decision.get("matchedTerms"),
+        "ambiguous": bool(decision.get("ambiguous")),
     }
 
 
