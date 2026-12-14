@@ -244,7 +244,10 @@ class _FakeSMTP:
 
     async def login(self, username: str, password: str) -> None:
         if _FakeSMTP.fail_on_login:
-            raise OSError("535 authentication failed")
+            # A real bad password: Gmail answers and refuses the pair.
+            raise verification.aiosmtplib.SMTPAuthenticationError(
+                535, b"5.7.8 Username and Password not accepted"
+            )
 
     async def quit(self) -> None:
         return None

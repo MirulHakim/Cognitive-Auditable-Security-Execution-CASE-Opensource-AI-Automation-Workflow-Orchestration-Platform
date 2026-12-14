@@ -20,10 +20,12 @@ from src.security.services import AuthFailure, AuthService, VaultService
 from src.security.tokens import sign_oauth_state
 from src.security.vault import SealedSecret, SecretVault
 from src.security.verification import (
+    GMAIL_UNREACHABLE,
     INVALID_GMAIL_CREDENTIALS,
     INVALID_TELEGRAM_TOKEN,
     CredentialVerificationError,
     VerifiedCredential,
+    gmail_secret,
     verify_gmail_app_password,
     verify_telegram_token,
 )
@@ -67,17 +69,21 @@ class _FakeTelegramClient:
 
 
 class _FakeSMTP:
+    fail_on_connect = False
     fail_on_login = False
 
     def __init__(self, **kwargs) -> None:
         self.kwargs = kwargs
 
     async def connect(self) -> None:
-        return None
+        if self.fail_on_connect:
+            raise OSError("network unreachable")
 
     async def login(self, username: str, password: str) -> None:
         if self.fail_on_login:
-            raise OSError("535 authentication failed")
+            raise verification.aiosmtplib.SMTPAuthenticationError(
+                535, b"5.7.8 Username and Password not accepted"
+            )
 
     async def quit(self) -> None:
         return None
@@ -211,6 +217,7 @@ async def test_telegram_vault_encrypts_and_saves_after_a_valid_getme(monkeypatch
 
 @pytest.mark.anyio
 async def test_gmail_smtp_handshake_failure_is_rejected(monkeypatch):
+    _FakeSMTP.fail_on_connect = False
     _FakeSMTP.fail_on_login = True
     monkeypatch.setattr(verification.aiosmtplib, "SMTP", _FakeSMTP)
 
@@ -221,7 +228,21 @@ async def test_gmail_smtp_handshake_failure_is_rejected(monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_gmail_transport_failure_is_unreachable_not_rejected(monkeypatch):
+    _FakeSMTP.fail_on_connect = True
+    _FakeSMTP.fail_on_login = False
+    monkeypatch.setattr(verification.aiosmtplib, "SMTP", _FakeSMTP)
+
+    with pytest.raises(CredentialVerificationError) as exc_info:
+        await verify_gmail_app_password("mirul@gmail.com", APP_PASSWORD)
+    assert exc_info.value.code == GMAIL_UNREACHABLE
+    assert "reach Gmail" in exc_info.value.message
+    assert "App Password" not in exc_info.value.message
+
+
+@pytest.mark.anyio
 async def test_gmail_smtp_handshake_success_masks_the_address(monkeypatch):
+    _FakeSMTP.fail_on_connect = False
     _FakeSMTP.fail_on_login = False
     monkeypatch.setattr(verification.aiosmtplib, "SMTP", _FakeSMTP)
 
@@ -282,6 +303,134 @@ async def test_gmail_vault_encrypts_and_saves_after_a_valid_handshake(monkeypatc
     assert events[0].details["channel"] == "GMAIL"
     assert events[0].details["scope_label"] == "mi***@gmail.com"
     assert "abcdefghijklmnop" not in str(events[0].details)
+
+
+# ---------------------------------------------------------------------------
+# Proving a stored credential still works (Gate 2 preflight)
+# ---------------------------------------------------------------------------
+
+
+def _seed_gmail_row(
+    store: _FakeVaultStore,
+    *,
+    password: str = "abcdefghijklmnop",
+    at: datetime | None = None,
+) -> None:
+    sealed = SecretVault("44" * 32).encrypt(
+        gmail_secret("ops@example.com", password), operator_id="op-1", provider="gmail"
+    )
+    store.rows["gmail"] = {
+        "operator_id": "op-1",
+        "provider": "gmail",
+        "cipher_text": sealed.cipher_text,
+        "iv": sealed.iv,
+        "auth_tag": sealed.auth_tag,
+        "updated_at": at or datetime(2026, 1, 1, tzinfo=timezone.utc),
+    }
+
+
+@pytest.mark.anyio
+async def test_check_connection_reports_a_missing_credential():
+    service, _store, _repository = _service()
+
+    assert await service.check_connection("op-1", "gmail") == "MISSING"
+
+
+@pytest.mark.anyio
+async def test_check_connection_proves_the_password_and_caches_it(monkeypatch):
+    calls: list[tuple[str, str]] = []
+
+    async def _accepted(email: str, password: str) -> VerifiedCredential:
+        calls.append((email, password))
+        return VerifiedCredential(label="op***@example.com", secret=gmail_secret(email, password))
+
+    monkeypatch.setattr("src.security.services.verify_gmail_app_password", _accepted)
+    service, store, _repository = _service()
+    _seed_gmail_row(store)
+
+    assert await service.check_connection("op-1", "gmail") == "OK"
+    # The second call is served from the cache: no second sign-in.
+    assert await service.check_connection("op-1", "gmail") == "OK"
+    assert calls == [("ops@example.com", "abcdefghijklmnop")]
+
+
+@pytest.mark.anyio
+async def test_check_connection_reports_a_revoked_password(monkeypatch):
+    calls: list[str] = []
+
+    async def _rejected(email: str, password: str) -> VerifiedCredential:
+        calls.append(email)
+        raise CredentialVerificationError(INVALID_GMAIL_CREDENTIALS, "rejected")
+
+    monkeypatch.setattr("src.security.services.verify_gmail_app_password", _rejected)
+    service, store, _repository = _service()
+    _seed_gmail_row(store)
+
+    assert await service.check_connection("op-1", "gmail") == "REJECTED"
+    assert await service.check_connection("op-1", "gmail") == "REJECTED"
+    assert len(calls) == 1
+
+
+@pytest.mark.anyio
+async def test_check_connection_reports_an_unreachable_gmail_and_retries_sooner(monkeypatch):
+    import src.security.services as security_services
+
+    calls: list[str] = []
+
+    async def _unreachable(email: str, password: str) -> VerifiedCredential:
+        calls.append(email)
+        raise CredentialVerificationError(GMAIL_UNREACHABLE, "unreachable")
+
+    assert (
+        security_services.CONNECTION_CHECK_RETRY_SECONDS
+        < security_services.CONNECTION_CHECK_TTL_SECONDS
+    )
+    monkeypatch.setattr("src.security.services.verify_gmail_app_password", _unreachable)
+    # Expire the short retry window at once, so the second call must ask again.
+    monkeypatch.setattr(security_services, "CONNECTION_CHECK_RETRY_SECONDS", 0)
+    service, store, _repository = _service()
+    _seed_gmail_row(store)
+
+    assert await service.check_connection("op-1", "gmail") == "UNREACHABLE"
+    assert await service.check_connection("op-1", "gmail") == "UNREACHABLE"
+    assert len(calls) == 2
+
+
+@pytest.mark.anyio
+async def test_check_connection_reports_missing_after_a_disconnect(monkeypatch):
+    async def _accepted(email: str, password: str) -> VerifiedCredential:
+        return VerifiedCredential(label="op***@example.com", secret=gmail_secret(email, password))
+
+    monkeypatch.setattr("src.security.services.verify_gmail_app_password", _accepted)
+    service, store, _repository = _service()
+    _seed_gmail_row(store)
+    assert await service.check_connection("op-1", "gmail") == "OK"
+
+    # A cached proof must not outlive the row it was made for.
+    await service.disconnect(user=_user(), provider="gmail")
+    assert await service.check_connection("op-1", "gmail") == "MISSING"
+
+
+@pytest.mark.anyio
+async def test_check_connection_rechecks_after_a_reconnect(monkeypatch):
+    calls: list[str] = []
+
+    async def _accepted(email: str, password: str) -> VerifiedCredential:
+        calls.append(password)
+        return VerifiedCredential(label="op***@example.com", secret=gmail_secret(email, password))
+
+    monkeypatch.setattr("src.security.services.verify_gmail_app_password", _accepted)
+    service, store, _repository = _service()
+    _seed_gmail_row(store)
+    assert await service.check_connection("op-1", "gmail") == "OK"
+
+    # A reconnect writes a new row and a new updated_at, so the cache cannot
+    # keep reporting the old password as proven.
+    _seed_gmail_row(
+        store, password="ponmlkjihgfedcba", at=datetime(2026, 1, 2, tzinfo=timezone.utc)
+    )
+    assert await service.check_connection("op-1", "gmail") == "OK"
+    assert calls == ["abcdefghijklmnop", "ponmlkjihgfedcba"]
 
 
 # ---------------------------------------------------------------------------

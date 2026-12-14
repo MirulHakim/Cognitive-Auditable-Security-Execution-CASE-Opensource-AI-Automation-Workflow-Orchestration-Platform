@@ -289,6 +289,42 @@ async def test_gate2_is_not_blocked_when_no_destination_can_be_resolved(
     assert detail["instance"]["failureCode"] == "AI_RECIPIENT_MISSING"
 
 
+class _VaultWithoutGmail:
+    """No stored Gmail credential at all."""
+
+    configured = True
+
+    async def check_connection(self, operator_id: str, provider: str) -> str:
+        return "MISSING"
+
+
+class _VaultWithRejectedGmail:
+    """A stored credential the provider no longer accepts."""
+
+    configured = True
+
+    async def check_connection(self, operator_id: str, provider: str) -> str:
+        return "REJECTED"
+
+
+class _VaultWithUnreachableGmail:
+    """A stored credential the provider could not be asked about."""
+
+    configured = True
+
+    async def check_connection(self, operator_id: str, provider: str) -> str:
+        return "UNREACHABLE"
+
+
+class _VaultWithGmail:
+    """A stored credential the provider proved still works."""
+
+    configured = True
+
+    async def check_connection(self, operator_id: str, provider: str) -> str:
+        return "OK"
+
+
 async def _start_at_gate2(stack, user, steps: list[WorkflowStep]) -> str:
     """Create, approve and run a template up to its Gate 2 pause."""
     created = await stack.template_service.create("Send to an outside address", steps, user)
@@ -411,3 +447,138 @@ async def test_gate2_lets_the_reviewer_replace_an_unlisted_recipient(
     assert A.JOB_DELIVERED.value in actions
 
 
+@pytest.mark.anyio
+async def test_gate2_refuses_approval_when_the_run_has_no_connected_gmail(
+    stack, user, audit_actions
+) -> None:
+    stack.instance_service._vault = _VaultWithoutGmail()
+    instance_id = await _start_at_gate2(
+        stack,
+        user,
+        [
+            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(
+                id="send-1",
+                name="Send the outcome",
+                type="gmail",
+                config={"emailRecipient": "a@example.com"},
+            ),
+        ],
+    )
+
+    with pytest.raises(WorkflowError) as refused:
+        await stack.instance_service.respond(
+            instance_id, approved=True, comments="Send it.", user=user
+        )
+
+    assert refused.value.status_code == 422
+    assert refused.value.details["channel"] == "GMAIL"
+    assert refused.value.details["reason"] == "NOT_CONNECTED"
+
+    detail = await stack.instance_service.detail(instance_id)
+    assert detail["instance"]["status"] == "PAUSED"
+    assert detail["pendingApproval"]["step"]["id"] == "gate_2"
+    actions = await audit_actions(instance_id)
+    assert A.GATE2_APPROVED.value not in actions
+    assert A.JOB_DELIVERED.value not in actions
+
+
+@pytest.mark.anyio
+async def test_gate2_refuses_approval_when_gmail_rejects_the_password(
+    stack, user, audit_actions
+) -> None:
+    stack.instance_service._vault = _VaultWithRejectedGmail()
+    instance_id = await _start_at_gate2(
+        stack,
+        user,
+        [
+            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(
+                id="send-1",
+                name="Send the outcome",
+                type="gmail",
+                config={"emailRecipient": "a@example.com"},
+            ),
+        ],
+    )
+
+    with pytest.raises(WorkflowError) as refused:
+        await stack.instance_service.respond(
+            instance_id, approved=True, comments="Send it.", user=user
+        )
+
+    assert refused.value.status_code == 422
+    assert refused.value.details["reason"] == "CREDENTIAL_REJECTED"
+    assert "Reconnect Gmail" in str(refused.value)
+
+    detail = await stack.instance_service.detail(instance_id)
+    assert detail["instance"]["status"] == "PAUSED"
+    actions = await audit_actions(instance_id)
+    assert A.GATE2_APPROVED.value not in actions
+    assert A.JOB_DELIVERED.value not in actions
+
+
+@pytest.mark.anyio
+async def test_gate2_refuses_approval_when_gmail_cannot_be_reached(
+    stack, user, audit_actions
+) -> None:
+    stack.instance_service._vault = _VaultWithUnreachableGmail()
+    instance_id = await _start_at_gate2(
+        stack,
+        user,
+        [
+            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(
+                id="send-1",
+                name="Send the outcome",
+                type="gmail",
+                config={"emailRecipient": "a@example.com"},
+            ),
+        ],
+    )
+
+    with pytest.raises(WorkflowError) as refused:
+        await stack.instance_service.respond(
+            instance_id, approved=True, comments="Send it.", user=user
+        )
+
+    assert refused.value.status_code == 422
+    assert refused.value.details["reason"] == "UNREACHABLE"
+    # An outage must not send the person to reconnect a working password.
+    assert "Reconnect" not in str(refused.value)
+    assert "Try again" in str(refused.value)
+
+    detail = await stack.instance_service.detail(instance_id)
+    assert detail["instance"]["status"] == "PAUSED"
+    actions = await audit_actions(instance_id)
+    assert A.GATE2_APPROVED.value not in actions
+    assert A.JOB_DELIVERED.value not in actions
+
+
+@pytest.mark.anyio
+async def test_gate2_approves_when_the_run_has_a_connected_gmail(
+    stack, user, audit_actions
+) -> None:
+    stack.instance_service._vault = _VaultWithGmail()
+    instance_id = await _start_at_gate2(
+        stack,
+        user,
+        [
+            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(
+                id="send-1",
+                name="Send the outcome",
+                type="gmail",
+                config={"emailRecipient": "a@example.com"},
+            ),
+        ],
+    )
+
+    detail = await stack.instance_service.respond(
+        instance_id, approved=True, comments="Send it.", user=user
+    )
+
+    assert detail["instance"]["status"] == "COMPLETED"
+    actions = await audit_actions(instance_id)
+    assert A.GATE2_APPROVED.value in actions
+    assert A.JOB_DELIVERED.value in actions

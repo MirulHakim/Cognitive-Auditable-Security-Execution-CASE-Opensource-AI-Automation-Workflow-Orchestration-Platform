@@ -17,11 +17,12 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from html import escape
-from typing import Any
+from typing import Any, Literal
 
 import aiosmtplib
 from psycopg import AsyncConnection
@@ -50,7 +51,10 @@ from .tokens import (
 )
 from .vault import VAULT_PROVIDERS, SealedSecret, SecretVault, VaultError
 from .verification import (
+    GMAIL_UNREACHABLE,
+    CredentialVerificationError,
     VerifiedCredential,
+    parse_gmail_secret,
     verify_gmail_app_password,
     verify_telegram_token,
 )
@@ -61,6 +65,14 @@ logger = logging.getLogger(__name__)
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 INTEGRATION_LABELS = {"telegram": "Telegram bot token", "gmail": "Gmail app password"}
 INTEGRATION_CHANNELS = {"telegram": "TELEGRAM", "gmail": "GMAIL"}
+# How long a proven or rejected credential stays proven. A revoked password is
+# caught within this window; a reconnect changes the row's updated_at and is
+# checked at once. An unreachable provider is retried sooner: an outage is not
+# a reason to send the person to the Integrations page.
+CONNECTION_CHECK_TTL_SECONDS = 60
+CONNECTION_CHECK_RETRY_SECONDS = 10
+
+ConnectionCheck = Literal["OK", "MISSING", "REJECTED", "UNREACHABLE"]
 
 
 def _utcnow() -> datetime:
@@ -784,6 +796,8 @@ class VaultService:
         self.audit = audit or NullAuditLogger()
         self._vault: SecretVault | None = None
         self._configured = bool(settings.vault_master_key)
+        # (operator, provider) -> (expires_at, row updated_at, outcome)
+        self._connection_checks: dict[tuple[str, str], tuple[float, str, ConnectionCheck]] = {}
 
     def _cipher(self) -> SecretVault:
         if self._vault is None:
@@ -791,6 +805,16 @@ class VaultService:
                 raise VaultError("VAULT_MASTER_KEY is not configured")
             self._vault = SecretVault(self.settings.vault_master_key)
         return self._vault
+
+    def _open(self, row: dict[str, Any], operator_id: str, provider: str) -> str:
+        """Decrypt one stored envelope for its owner. Never logged."""
+        return self._cipher().decrypt(
+            SealedSecret(
+                cipher_text=row["cipher_text"], iv=row["iv"], auth_tag=row["auth_tag"]
+            ),
+            operator_id=operator_id,
+            provider=provider,
+        )
 
     @property
     def configured(self) -> bool:
@@ -809,6 +833,59 @@ class VaultService:
                 "updatedAt": updated_at.isoformat() if updated_at else None,
             }
         return payload
+
+    async def check_connection(self, operator_id: str, provider: str) -> ConnectionCheck:
+        """Prove the stored credential still works upstream, with a short cache.
+
+        Returns "MISSING" when nothing is stored, "OK" when the provider accepted
+        the credential, "REJECTED" when it refused it, and "UNREACHABLE" when the
+        provider could not be asked. A stored row is not proof: an app password
+        can be revoked while the row stays. The result is cached and keyed by the
+        row's updated_at, so a reconnect is checked again at once while a page
+        that polls Gate 2 does not sign in on every request. A rejection is kept
+        for CONNECTION_CHECK_TTL_SECONDS; an unreachable provider is retried after
+        CONNECTION_CHECK_RETRY_SECONDS, because an outage is not a bad password.
+        """
+        channel = (provider or "").strip().lower()
+        if channel not in VAULT_PROVIDERS or not self._configured:
+            return "MISSING"
+        row = await self.store.find_vault_secret(operator_id, channel)
+        if row is None:
+            return "MISSING"
+
+        fingerprint = str(row.get("updated_at") or "")
+        key = (operator_id, channel)
+        now = time.monotonic()
+        cached = self._connection_checks.get(key)
+        if cached is not None and cached[0] > now and cached[1] == fingerprint:
+            return cached[2]
+
+        outcome: ConnectionCheck = "REJECTED"
+        try:
+            secret = self._open(row, operator_id, channel)
+        except VaultError:
+            # A row that will not open is not a working credential.
+            secret = None
+        if secret:
+            email = None
+            if channel == "gmail":
+                try:
+                    email, secret = parse_gmail_secret(secret)
+                except ValueError:
+                    secret = ""
+            try:
+                await self.verify(provider=channel, secret=secret, email=email)
+                outcome = "OK"
+            except CredentialVerificationError as exc:
+                outcome = "UNREACHABLE" if exc.code == GMAIL_UNREACHABLE else "REJECTED"
+
+        ttl = (
+            CONNECTION_CHECK_RETRY_SECONDS
+            if outcome == "UNREACHABLE"
+            else CONNECTION_CHECK_TTL_SECONDS
+        )
+        self._connection_checks[key] = (now + ttl, fingerprint, outcome)
+        return outcome
 
     async def verify(
         self, *, provider: str, secret: str, email: str | None = None
@@ -904,13 +981,7 @@ class VaultService:
         if row.get("operator_id") is not None and str(row["operator_id"]) != operator_id:
             # Defence in depth: a store must never hand back another owner's row.
             return None
-        return self._cipher().decrypt(
-            SealedSecret(
-                cipher_text=row["cipher_text"], iv=row["iv"], auth_tag=row["auth_tag"]
-            ),
-            operator_id=operator_id,
-            provider=provider.strip().lower(),
-        )
+        return self._open(row, operator_id, provider.strip().lower())
 
 
 # Public alias: routes use it for actions awaiting a catalogue entry.

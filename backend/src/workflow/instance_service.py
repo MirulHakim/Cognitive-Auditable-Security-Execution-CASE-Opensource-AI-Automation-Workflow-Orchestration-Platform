@@ -596,6 +596,9 @@ class InstanceService:
                 {"stepIds": unknown},
             )
 
+        if any(step.get("type") == "gmail" for step in terminal.values()):
+            await self._require_connected_gmail(instance, user)
+
         runs = await self._instances.step_runs(instance_id)
         events = [
             {
@@ -661,6 +664,42 @@ class InstanceService:
                 "recipient_changed_by_human": changed,
             }
         return cleaned, summary
+
+    async def _require_connected_gmail(
+        self, instance: dict[str, Any], user: CurrentUser
+    ) -> None:
+        """Refuse Gate 2 unless the run's sender has a working Gmail credential.
+
+        A send uses the credential of the operator who started the run, so the
+        answer is knowable before the approval. A stored row is not enough: the
+        vault proves the app password with the provider, and caches that proof
+        briefly. Without a configured vault the delivery stays simulated:
+        nothing to connect, no refusal.
+        """
+        vault = self._vault
+        if vault is None or not getattr(vault, "configured", False):
+            return
+        operator_id = str(instance.get("createdBy") or user.user_id)
+        outcome = await vault.check_connection(operator_id, "gmail")
+        if outcome == "OK":
+            return
+        if outcome == "UNREACHABLE":
+            raise unprocessable(
+                "CASE could not reach Gmail to confirm the account for the operator "
+                "who started this run. Try again in a moment.",
+                {"channel": "GMAIL", "reason": "UNREACHABLE"},
+            )
+        if outcome == "MISSING":
+            raise unprocessable(
+                "The operator who started this run has no connected Gmail account. "
+                "Connect Gmail in Integrations before this step can send.",
+                {"channel": "GMAIL", "reason": "NOT_CONNECTED"},
+            )
+        raise unprocessable(
+            "Gmail rejected the stored app password for the operator who started "
+            "this run. Reconnect Gmail in Integrations, then try again.",
+            {"channel": "GMAIL", "reason": "CREDENTIAL_REJECTED"},
+        )
 
     def pending_gate(self, instance: dict[str, Any]) -> dict[str, Any] | None:
         if instance.get("status") != "PAUSED":
