@@ -315,24 +315,31 @@ def test_a_docx_is_refused_when_the_step_does_not_accept_it() -> None:
     assert failure.value.code == "FILE_TYPE_NOT_ALLOWED"
 
 
-def test_the_legacy_word_extension_is_still_refused() -> None:
+def test_the_legacy_word_extension_is_refused_with_conversion_guidance() -> None:
+    # The legacy binary Word format is recognised, then refused: this server has
+    # no converter, so the operator is told to save the file as .docx.
     with pytest.raises(FileReadError) as failure:
-        read_upload(file_name="old.doc", mime_type="application/msword", data=b"\xd0\xcf\x11\xe0")
+        read_upload(
+            file_name="old.doc",
+            mime_type="application/msword",
+            data=OLE_MAGIC + b"\x00" * 16,
+        )
 
-    assert failure.value.code in {"DOCX_UNREADABLE", "UNSUPPORTED_FILE_TYPE"}
+    assert failure.value.code == "LEGACY_FORMAT_UNSUPPORTED"
+    assert failure.value.status_code == 422
 
 
 @pytest.mark.parametrize(
     ("file_name", "mime", "kind"),
     [("scan.docx", "", "docx"), ("scan.xlsx", "", "xlsx")],
 )
-def test_the_mime_type_alone_is_enough(file_name: str, mime: str, kind: str) -> None:
+def test_the_extension_alone_decides_the_format(file_name: str, mime: str, kind: str) -> None:
     data = (
         _docx([("paragraph", "MIME only")])
         if kind == "docx"
         else _xlsx([("S", [["MIME only"]])])
     )
 
-    reading = read_upload(file_name="upload", mime_type=DOCX_MIME if kind == "docx" else XLSX_MIME, data=data)
+    reading = read_upload(file_name=file_name, mime_type=mime, data=data)
 
     assert reading["method"] == f"{kind}-text"

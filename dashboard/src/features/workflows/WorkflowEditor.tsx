@@ -184,7 +184,17 @@ export async function loadNodeCapabilities(): Promise<NodeCapabilities> {
 
 /** Cards with one input and one output, rendered by ManualStepNode. */
 /** Every format the intake reader can read (schemas.py acceptedFileTypes). */
-const INTAKE_FILE_TYPES = ["pdf", "docx", "xlsx", "jpg", "jpeg", "png"] as const;
+const INTAKE_FILE_TYPES: readonly FileType[] = [
+  "pdf",
+  "docx",
+  "xlsx",
+  "txt",
+  "csv",
+  "jpg",
+  "jpeg",
+  "png",
+];
+const INTAKE_FILE_TYPE_SET = new Set<string>(INTAKE_FILE_TYPES);
 
 const MANUAL_UI_TYPES = new Set([
   "review",
@@ -776,14 +786,8 @@ export function stepsFromGraph(
     // can read. The backend still requires the list, so it is always full.
     if (node.type === "intake") config.acceptedFileTypes = [...INTAKE_FILE_TYPES];
     if (Array.isArray(config.acceptedFileTypes)) {
-      const fileTypes = config.acceptedFileTypes.filter(
-        (value): value is FileType =>
-          value === "pdf" ||
-          value === "docx" ||
-          value === "xlsx" ||
-          value === "jpg" ||
-          value === "jpeg" ||
-          value === "png",
+      const fileTypes = config.acceptedFileTypes.filter((value): value is FileType =>
+        INTAKE_FILE_TYPE_SET.has(value),
       );
       if (fileTypes.length > 0) step.acceptedFileTypes = fileTypes;
     }

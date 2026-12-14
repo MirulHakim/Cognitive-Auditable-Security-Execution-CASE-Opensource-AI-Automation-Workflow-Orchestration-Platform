@@ -258,9 +258,18 @@ def test_missing_tesseract_and_missing_language_data_are_503(
 
 
 def test_upload_limits_are_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(FileReadError) as unsupported:
-        read_upload(file_name="notes.txt", mime_type="text/plain", data=b"x")
-    assert unsupported.value.code == "UNSUPPORTED_FILE_TYPE"
+    # Plain text is now read directly (workstream A); a legacy binary Word file
+    # is still refused with conversion guidance rather than read as nothing.
+    assert read_upload(
+        file_name="notes.txt", mime_type="text/plain", data=b"case notes"
+    )["text"] == "case notes"
+    with pytest.raises(FileReadError) as legacy:
+        read_upload(
+            file_name="old.doc",
+            mime_type="application/msword",
+            data=b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1\x00",
+        )
+    assert legacy.value.code == "LEGACY_FORMAT_UNSUPPORTED"
 
     monkeypatch.setattr(file_reader, "MAX_UPLOAD_BYTES", 4)
     with pytest.raises(FileReadError) as oversized:

@@ -278,7 +278,11 @@ def test_a_corrupt_image_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
     _install(monkeypatch, _Engine())
 
     with pytest.raises(FileReadError) as failure:
-        read_upload(file_name="scan.png", mime_type="image/png", data=b"not an image")
+        read_upload(
+            file_name="scan.png",
+            mime_type="image/png",
+            data=b"\x89PNG\r\n\x1a\nnot an image",
+        )
 
     assert failure.value.code == "IMAGE_UNREADABLE"
     assert failure.value.status_code == 422

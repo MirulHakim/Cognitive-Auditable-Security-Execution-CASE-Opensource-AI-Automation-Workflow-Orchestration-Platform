@@ -42,7 +42,7 @@ export interface NodeCapabilities {
 }
 
 /** File kinds an intake step may require. */
-export type FileType = "pdf" | "docx" | "xlsx" | "jpg" | "jpeg" | "png";
+export type FileType = "pdf" | "docx" | "xlsx" | "txt" | "csv" | "jpg" | "jpeg" | "png";
 export type Origin = "MANUAL" | "AI_DRAFTED";
 export type ReviewStatus = "PENDING" | "APPROVED" | "REJECTED";
 export type Role = "admin" | "operator" | "auditor";

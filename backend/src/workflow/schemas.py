@@ -77,7 +77,7 @@ TRIGGER_TYPES = (
 
 TERMINAL_TYPES = ("gmail", "telegram")
 
-FILE_TYPES = ("pdf", "docx", "xlsx", "jpg", "jpeg", "png")
+FILE_TYPES = ("pdf", "docx", "xlsx", "txt", "csv", "jpg", "jpeg", "png")
 ORIGINS = ("MANUAL", "AI_DRAFTED")
 REVIEW_STATUSES = ("PENDING", "APPROVED", "REJECTED")
 # C4.2: purpose is optional, so pre-C4.2 rows stay valid. When it is given it
@@ -698,7 +698,9 @@ class WorkflowStep(BaseModel):
     description: str = ""
     assignedRole: str | None = None
     channel: str | None = None
-    acceptedFileTypes: list[Literal["pdf", "docx", "xlsx", "jpg", "jpeg", "png"]] | None = None
+    acceptedFileTypes: list[
+        Literal["pdf", "docx", "xlsx", "txt", "csv", "jpg", "jpeg", "png"]
+    ] | None = None
     instruction: str | None = None
     config: dict[str, Any] = Field(default_factory=dict)
     position: Position | None = None
