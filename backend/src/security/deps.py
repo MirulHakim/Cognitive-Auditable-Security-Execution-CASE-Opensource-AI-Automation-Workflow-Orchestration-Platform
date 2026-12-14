@@ -254,7 +254,14 @@ async def require_same_origin(
             origin = f"{parsed.scheme}://{parsed.netloc}"
     if not origin:
         return
-    if origin.rstrip("/") not in allowed_origins(settings):
+    origin = origin.rstrip("/")
+    # Same origin: the browser's Origin names the host the request was sent to,
+    # whatever port the dashboard runs on. A proxy that rewrites Host is covered
+    # by the allowlist below (`public_url` and `dashboard_url` are always in it).
+    host = request.headers.get("host")
+    if host and origin == f"{request.url.scheme}://{host}":
+        return
+    if origin not in allowed_origins(settings):
         raise SecurityError(403, "ORIGIN_NOT_ALLOWED", "Request origin is not allowed")
 
 

@@ -11,7 +11,10 @@ const apiProxy = {
   "/api": {
     // One unified FastAPI app: auth, workflow, AI and audit all live under /api.
     target: process.env.VITE_API_PROXY ?? "http://127.0.0.1:8000",
-    changeOrigin: true,
+    // Keep the browser's Host. The API does not use virtual hosts, and the
+    // same-origin check on cookie mutations compares Origin with Host, so a
+    // dev server on any port stays same-origin instead of returning 403.
+    changeOrigin: false,
   },
 };
 

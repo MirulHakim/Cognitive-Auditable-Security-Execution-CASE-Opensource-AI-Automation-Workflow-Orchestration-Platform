@@ -118,6 +118,19 @@ async def test_accounts_without_the_column_value_start_empty():
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("section", ["runs", "run-detail", "notifications"])
+async def test_every_runs_and_notifications_section_can_be_completed(section: str):
+    # The Runs list, a run's detail page and Notifications each have a
+    # walkthrough, so the allowlist must accept their keys or Skip is lost.
+    store = FakeTutorialStore({OPERATOR_A: []})
+
+    response = await _post(_app(_user(OPERATOR_A), store), {"section": section})
+
+    assert response.status_code == 200
+    assert store.completed[OPERATOR_A] == [section]
+
+
+@pytest.mark.anyio
 async def test_unknown_section_is_rejected_with_the_shared_envelope():
     store = FakeTutorialStore({OPERATOR_A: []})
     response = await _post(_app(_user(OPERATOR_A), store), {"section": "not-a-section"})

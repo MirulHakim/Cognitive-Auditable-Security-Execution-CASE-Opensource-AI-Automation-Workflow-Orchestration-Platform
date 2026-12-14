@@ -68,10 +68,9 @@ export const SectionTour: React.FC<SectionTourProps> = ({ steps, onDone }) => {
   const isLast = index >= sequence.length - 1;
   const total = sequence.length;
 
-  // Nothing on this page applies to this role: close quietly and remember it.
-  useEffect(() => {
-    if (sequence.length === 0) onDone();
-  }, [sequence.length, onDone]);
+  // Nothing this role can use is on screen. Show nothing and do NOT mark the
+  // section seen: a slow paint would otherwise record a walkthrough nobody saw.
+  // The next visit tries again.
 
   const place = useCallback(() => {
     const el = targetRef.current;
