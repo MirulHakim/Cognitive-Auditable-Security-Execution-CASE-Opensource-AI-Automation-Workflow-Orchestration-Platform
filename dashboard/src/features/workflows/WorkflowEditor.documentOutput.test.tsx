@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Template, WorkflowStep } from "../../api/types";
@@ -102,59 +102,40 @@ afterEach(() => {
 });
 
 describe("Document Generator ports", () => {
-  it("shows a separate sequential output port next to the AI tool port", async () => {
+  it("has only the top tool port, no side port", async () => {
     api.getTemplate.mockResolvedValue(template());
     renderEditor();
 
     await screen.findByText("Document Generator");
-    expect(
-      document.querySelector('[data-port-id="doc-1-output"]'),
-    ).not.toBeNull();
+    expect(document.querySelector('[data-port-id="doc-1-output"]')).toBeNull();
     expect(
       document.querySelector('[data-port-id="doc-1-tool"]'),
     ).not.toBeNull();
   });
 
-  it("connects the new output to a normal step and saves it in order", async () => {
-    api.getTemplate.mockResolvedValue(template());
-    api.updateTemplate.mockResolvedValue(template());
-    const user = userEvent.setup();
-    renderEditor();
-
-    await screen.findByText("Document Generator");
-    await user.click(screen.getByRole("button", { name: "Add node" }));
-    await user.click(await screen.findByText("Human Review"));
-
-    const output = document.querySelector('[data-port-id="doc-1-output"]');
-    expect(output).not.toBeNull();
-    const card = screen
-      .getByText("Human Review")
-      .closest("div[title]") as HTMLElement;
-    const input = card.querySelector('[data-port-id$="-input"]');
-    expect(input).not.toBeNull();
-
-    fireEvent.mouseDown(output as Element);
-    fireEvent.mouseUp(input as Element);
-
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(api.updateTemplate).toHaveBeenCalled());
-
-    const payload = api.updateTemplate.mock.calls[0][1] as {
-      steps: WorkflowStep[];
-    };
-    expect(payload.steps.map((step) => step.type)).toEqual([
-      "review",
-      "document",
-      "review",
+  it("makes the document before a Gmail send that sits further left", () => {
+    // Review → AI; the AI's right port holds the Document Generator, and the
+    // run carries on from the AI to Gmail. Gmail is drawn left of the document.
+    const nodes = [
+      { id: "review-1", type: "review", position: { x: 0, y: 0 }, config: {} },
+      { id: "ai-1", type: "agent-llm", position: { x: 300, y: 0 }, config: { instruction: "Write it." } },
+      { id: "gmail-1", type: "connector-gmail", position: { x: 400, y: 0 }, config: {} },
+      { id: "doc-1", type: "document-generator", position: { x: 600, y: 200 }, config: {} },
+    ];
+    const edges = [
+      { id: "e1", fromNodeId: "review-1", fromPort: "output", toNodeId: "ai-1", toPort: "input", color: "", timestamp: 1 },
+      { id: "e2", fromNodeId: "ai-1", fromPort: "gen", toNodeId: "doc-1", toPort: "tool", color: "", timestamp: 2 },
+      { id: "e3", fromNodeId: "ai-1", fromPort: "output", toNodeId: "gmail-1", toPort: "input", color: "", timestamp: 3 },
+    ];
+    expect(stepsFromGraph(nodes, edges).map((step) => step.id)).toEqual([
+      "review-1",
+      "ai-1",
+      "doc-1",
+      "gmail-1",
     ]);
-    const savedDoc = payload.steps[1];
-    const outgoing = (savedDoc.config as { __outgoing?: { toNodeId: string }[] })
-      .__outgoing;
-    expect(outgoing).toHaveLength(1);
-    expect(outgoing?.[0].toNodeId).toBe(payload.steps[2].id);
-    expect(JSON.stringify(payload)).not.toContain(START_NODE_ID);
   });
 
+  // Workflows saved while the side port existed keep their wire and order.
   it("reloads a stored document-to-next wire in the same order", () => {
     const stored = template({
       steps: [

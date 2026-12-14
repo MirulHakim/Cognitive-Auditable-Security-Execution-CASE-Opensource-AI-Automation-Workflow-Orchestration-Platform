@@ -332,6 +332,19 @@ def _template_id(template: dict[str, Any]) -> str:
     return str(template.get("templateId") or template.get("template_id") or "")
 
 
+def _content_signature(template: dict[str, Any]) -> str:
+    """Name, purpose and steps only. Ids, versions and hashes are not content."""
+    return json.dumps(
+        {
+            "name": template.get("name"),
+            "purpose": template.get("purpose") or template.get("purpose_text"),
+            "steps": template.get("steps") or [],
+        },
+        sort_keys=True,
+        default=str,
+    )
+
+
 def _is_active(template: dict[str, Any]) -> bool:
     return bool(template.get("isActive", template.get("is_active", False)))
 
@@ -813,6 +826,31 @@ async def match_template(
             intent_label=intent_label,
             method=LLM_METHOD,
             explanation=UNGROUNDED_EXPLANATION,
+        )
+
+    # C4.4: the model must not break an arbitrary tie between two workflows with
+    # the same content. A person must choose. Lexical near-ties are not enough
+    # evidence to override the model, because different workflows can share words.
+    # The contract stays NO_MATCH with AMBIGUOUS_MATCH; no new status.
+    chosen_content = _content_signature(chosen)
+    duplicated = any(
+        _template_id(item) != _template_id(chosen)
+        and _content_signature(item) == chosen_content
+        for item in candidates
+    )
+    if duplicated:
+        logger.info("template.match.duplicate_content_choice")
+        return MatchResult(
+            status=NO_MATCH,
+            template_id=None,
+            template_version=None,
+            source_template_hash=None,
+            confidence=confidence,
+            candidates_checked=len(candidates),
+            reason_code=AMBIGUOUS_MATCH,
+            intent_label=intent_label,
+            method=LLM_METHOD,
+            explanation=AMBIGUOUS_EXPLANATION,
         )
 
     return MatchResult(

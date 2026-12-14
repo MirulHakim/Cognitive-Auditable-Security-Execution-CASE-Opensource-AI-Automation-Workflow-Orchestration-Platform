@@ -26,6 +26,8 @@ interface TriggerNodeProps {
     targetNodeId: string,
     targetPort: string,
   ) => void;
+  /** The left input port: accepts the Start wire only (checked by the editor). */
+  onConnectTarget?: (targetNodeId: string, targetPort: string) => void;
   /** Converts screen coordinates (e.g. from a port's getBoundingClientRect)
    *  into canvas/world coordinates using the editor's transform state. */
   toCanvasCoords?: (
@@ -48,6 +50,7 @@ export const TriggerNode: React.FC<TriggerNodeProps> = ({
   onUpdatePosition,
   onStartConnection,
   onTargetPortMouseDown,
+  onConnectTarget,
   toCanvasCoords,
   onOpenSettings,
   onDragStart,
@@ -205,6 +208,18 @@ export const TriggerNode: React.FC<TriggerNodeProps> = ({
           {subtitle}
         </span>
       </div>
+
+      {/* Input Port Dot — only the Start wire may land here */}
+      <div
+        data-port-id={`${node.id}-input`}
+        onMouseDown={(e) => e.stopPropagation()}
+        onMouseUp={(e) => {
+          e.stopPropagation();
+          onConnectTarget?.(node.id, "input");
+        }}
+        title="Connect Start here. A starter is always the first step."
+        className="connection-handle absolute -left-2 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full bg-surface-sunken border-2 border-warning hover:scale-125 transition-transform cursor-pointer z-30 shadow-md shadow-warning/50"
+      />
 
       {/* Output Port Dot — also a LIFO detach target for wires anchored here */}
       <div

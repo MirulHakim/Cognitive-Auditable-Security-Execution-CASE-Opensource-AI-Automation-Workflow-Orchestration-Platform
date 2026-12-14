@@ -168,6 +168,7 @@ async def test_gate_1_explains_the_draft(extracted):
         "draftName": "Beekeeping permit",
         "missingDetails": [],
         "clarificationQuestion": None,
+        "reasonCode": "NO_CONFIDENT_MATCH",
     }
 
 
