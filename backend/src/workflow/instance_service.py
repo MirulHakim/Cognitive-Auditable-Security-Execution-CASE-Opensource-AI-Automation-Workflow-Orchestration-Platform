@@ -559,7 +559,7 @@ class InstanceService:
             if not preview.get("resolved") or not preview.get("recipient"):
                 continue
             decided = await self._destination_decision(
-                str(preview.get("channel") or ""), str(preview["recipient"]), user
+                str(preview["channel"]), str(preview["recipient"]), user
             )
             preview["allowed"] = decided.allowed
             preview["reasonCode"] = None if decided.allowed else decided.reason_code

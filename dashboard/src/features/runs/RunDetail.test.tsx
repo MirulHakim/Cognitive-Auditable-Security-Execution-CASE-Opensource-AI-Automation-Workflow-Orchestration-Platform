@@ -491,6 +491,42 @@ describe("RunDetail Gate 2 recipient choice", () => {
     );
   });
 
+  it("hides the block once the reviewer picks a listed destination", async () => {
+    const user = userEvent.setup();
+    renderDetail(
+      gate2With([
+        {
+          stepId: "send-1",
+          channel: "GMAIL",
+          mode: "manual",
+          resolved: true,
+          recipient: "outsider@example.org",
+          suggestedRecipient: "outsider@example.org",
+          allowed: false,
+          reasonCode: "BLOCKED_NOT_WHITELISTED",
+        },
+      ]),
+    );
+
+    await screen.findByText(/Recipient set in the workflow/);
+    expect(screen.getByTestId("blocked-send-1")).toBeInTheDocument();
+
+    const select = screen.getByRole("combobox");
+    await waitFor(() =>
+      expect(
+        within(select)
+          .getAllByRole("option")
+          .map((option) => option.textContent),
+      ).toContain("finance@example.com"),
+    );
+    await user.click(screen.getByRole("button", { name: /Choose recipient/ }));
+    await user.selectOptions(select, "finance@example.com");
+
+    // The server checks the reviewer's pick, not the old destination, so the
+    // block about the old one no longer applies.
+    expect(screen.queryByTestId("blocked-send-1")).not.toBeInTheDocument();
+  });
+
   it("does not block a destination the server allows", async () => {
     renderDetail(
       gate2With([
