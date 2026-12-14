@@ -27,7 +27,7 @@ from src.ai_intent.request_flow import start_request
 from src.audit.repository import InMemoryAuditRepository
 from src.audit.service import AuditService
 from src.ingress.config import IngressSettings
-from src.ingress.dispatcher import IngressDispatcher
+from src.ingress.dispatcher import IngressDispatcher, sender_identities
 from src.ingress.worker import IngressRuntime, _gmail_cycle, _telegram_cycle
 from src.security.models import CurrentUser, Role
 from src.security.tokens import sha256_hex
@@ -2095,3 +2095,220 @@ async def test_a_message_without_a_sender_fails_closed_through_the_gate():
     rejected = next(e for e in events if e.action == "INGRESS_REJECTED_NOT_WHITELISTED")
     assert rejected.details["reason_code"] == "BLOCKED_INVALID_SENDER"
     assert rejected.details["identifier_hash"] == sha256_hex("")
+
+
+# ---------------------------------------------------------------------------
+# Telegram sender identity: the numeric id and the optional username
+# ---------------------------------------------------------------------------
+
+OTHER_OPERATOR = "22222222-2222-4222-8222-222222222222"
+OTHER_WORKSPACE = "9c0d1e2f-1111-4111-8111-000000000000"
+
+
+def _telegram_from(
+    user_id: Any = 555, username: Any = None, update_id: int = 100
+) -> dict[str, Any]:
+    """A real-shaped Telegram update; `None` leaves the field out."""
+    sender: dict[str, Any] = {"first_name": "Tester"}
+    if user_id is not None:
+        sender["id"] = user_id
+    if username is not None:
+        sender["username"] = username
+    return {
+        "update_id": update_id,
+        "message": {
+            "message_id": 7,
+            "date": int(datetime.now(timezone.utc).timestamp()),
+            "chat": {"id": 555},
+            "from": sender,
+            "text": "please run the workflow",
+        },
+    }
+
+
+def test_extracts_the_numeric_id_first_and_then_the_username():
+    # The numeric id is item 0: it is the primary identity audit hashes.
+    assert sender_identities("TELEGRAM", _telegram_from(555, "Samorynn")) == (
+        "555",
+        "samorynn",
+    )
+
+
+def test_a_sender_without_a_username_keeps_the_numeric_id():
+    assert sender_identities("TELEGRAM", _telegram_from(555)) == ("555",)
+
+
+def test_a_username_without_a_numeric_id_is_still_readable():
+    raw = _telegram_from(None, "@Samorynn")
+    assert sender_identities("TELEGRAM", raw) == ("samorynn",)
+
+
+def test_an_update_without_a_message_has_no_identity():
+    assert sender_identities("TELEGRAM", {"update_id": 1}) == ()
+
+
+def test_a_message_without_from_has_no_identity():
+    raw = _telegram_from(555, "tester")
+    del raw["message"]["from"]
+    assert sender_identities("TELEGRAM", raw) == ()
+
+
+def test_a_malformed_sender_object_is_ignored():
+    raw = _telegram_from(555, "tester")
+    raw["message"]["from"] = "555"
+    assert sender_identities("TELEGRAM", raw) == ()
+    raw["message"]["from"] = {"id": True, "username": 7}
+    assert sender_identities("TELEGRAM", raw) == ()
+
+
+def test_a_bare_message_still_yields_both_identities():
+    raw = _telegram_from(555, "tester")["message"]
+    assert sender_identities("TELEGRAM", raw) == ("555", "tester")
+
+
+def test_the_bot_itself_is_never_the_sender_identity():
+    raw = _telegram_from(None)
+    raw["bot"] = {"id": 424242, "username": "case_bot"}
+    raw["botUsername"] = "case_bot"
+    raw["message"]["chat"]["username"] = "case_bot"
+    # Nothing in the payload can lend the bot's or the chat's identity.
+    assert sender_identities("TELEGRAM", raw) == ()
+
+
+def test_a_numeric_looking_username_is_not_treated_as_an_id():
+    raw = _telegram_from(555, "123456789")
+    assert sender_identities("TELEGRAM", raw) == ("555",)
+
+
+async def test_a_username_personal_rule_authorises_the_real_ingress_message():
+    """The acceptance case: a stored @samorynn rule and a message from @samorynn."""
+    repository = InMemoryAuditRepository()
+    service = AuditService(repository)
+    starter = Starter()
+    entry = _row(channel="TELEGRAM", match_type="EXACT", value="samorynn")
+    dispatcher = _gate_dispatcher(
+        FakeWhitelistStore([entry]), templates=[_template()], service=service, starter=starter
+    )
+
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM",
+        raw=_telegram_from(777001, "@Samorynn"),
+        operator=_operator(),
+    )
+
+    assert outcome.blocked is False
+    assert outcome.triggered == ["tpl-1"]
+    assert len(starter.calls) == 1
+
+    events = await repository.list_events(UUID(WS))
+    received = next(e for e in events if e.action == "JOB_RECEIVED")
+    # Audit hashes the primary (numeric) identity only, never the username.
+    assert received.details["identifier_hash"] == sha256_hex("777001")
+    assert "samorynn" not in json.dumps(received.details).lower()
+    assert "777001" not in json.dumps(received.details)
+
+
+async def test_a_numeric_rule_still_matches_when_a_username_is_present():
+    entry = _row(channel="TELEGRAM", match_type="EXACT", value="555")
+    dispatcher, starter, _ = _dispatcher(rows=[entry], templates=[_template()])
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_from(555, "tester"), operator=_operator()
+    )
+    assert outcome.triggered == ["tpl-1"]
+    assert len(starter.calls) == 1
+
+
+async def test_a_numeric_rule_matches_a_sender_without_a_username():
+    entry = _row(channel="TELEGRAM", match_type="EXACT", value="555")
+    dispatcher, starter, _ = _dispatcher(rows=[entry], templates=[_template()])
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_from(555), operator=_operator()
+    )
+    assert outcome.triggered == ["tpl-1"]
+    assert len(starter.calls) == 1
+
+
+async def test_an_unrelated_id_and_username_are_both_blocked():
+    rows = [
+        _row(channel="TELEGRAM", match_type="EXACT", value="777"),
+        _row(channel="TELEGRAM", match_type="EXACT", value="someone_else"),
+    ]
+    dispatcher, starter, _ = _dispatcher(rows=rows, templates=[_template()])
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_from(555, "tester"), operator=_operator()
+    )
+    assert outcome.blocked is True
+    assert outcome.reason == "BLOCKED_NOT_WHITELISTED"
+    assert starter.calls == []
+
+
+async def test_another_operators_personal_rule_cannot_authorise_the_sender():
+    entry = _row(
+        channel="TELEGRAM", match_type="EXACT", value="tester", operator_id=OTHER_OPERATOR
+    )
+    dispatcher, starter, _ = _dispatcher(rows=[entry], templates=[_template()])
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_from(555, "tester"), operator=_operator()
+    )
+    assert outcome.blocked is True
+    assert starter.calls == []
+
+
+async def test_a_workspace_username_rule_authorises_an_eligible_operator():
+    entry = _row(channel="TELEGRAM", match_type="EXACT", value="tester", scope="WORKSPACE")
+    dispatcher, starter, _ = _dispatcher(rows=[entry], templates=[_template()])
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_from(555, "tester"), operator=_operator()
+    )
+    assert outcome.triggered == ["tpl-1"]
+    assert len(starter.calls) == 1
+
+
+async def test_a_rule_in_another_workspace_cannot_authorise_the_sender():
+    entry = {
+        **_row(channel="TELEGRAM", match_type="EXACT", value="tester", scope="WORKSPACE"),
+        "workspace_id": OTHER_WORKSPACE,
+    }
+    dispatcher, starter, _ = _dispatcher(rows=[entry], templates=[_template()])
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_from(555, "tester"), operator=_operator()
+    )
+    assert outcome.blocked is True
+    assert starter.calls == []
+
+
+async def test_two_matching_rules_still_start_one_workflow():
+    """The id rule and the username rule both match: one message, one run."""
+    rows = [
+        _row(channel="TELEGRAM", match_type="EXACT", value="555"),
+        _row(channel="TELEGRAM", match_type="EXACT", value="tester"),
+    ]
+    dispatcher, starter, _ = _dispatcher(rows=rows, templates=[_template()])
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_from(555, "tester"), operator=_operator()
+    )
+    assert outcome.triggered == ["tpl-1"]
+    assert len(starter.calls) == 1
+
+
+async def test_specific_scope_can_choose_the_username_entry():
+    chosen = _row(channel="TELEGRAM", match_type="EXACT", value="tester")
+    other = _row(channel="TELEGRAM", match_type="EXACT", value="555")
+    dispatcher, starter, _ = _dispatcher(
+        rows=[chosen, other],
+        templates=[_template(scope="SPECIFIC_WHITELISTED", entry_id=str(chosen["id"]))],
+    )
+
+    triggered = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_from(555, "tester"), operator=_operator()
+    )
+    assert triggered.triggered == ["tpl-1"]
+    assert len(starter.calls) == 1
+
+    skipped = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_from(555, "another_name"), operator=_operator()
+    )
+    assert skipped.blocked is False
+    assert skipped.triggered == []
+    assert skipped.skipped == ["tpl-1"]
+    assert len(starter.calls) == 1

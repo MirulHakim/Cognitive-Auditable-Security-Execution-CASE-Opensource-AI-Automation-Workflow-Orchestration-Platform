@@ -27,6 +27,7 @@ re-implements AI matching/drafting itself.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 from uuid import UUID, uuid4
@@ -42,7 +43,7 @@ from ..security.models import CurrentUser, Role
 from ..security.whitelist import (
     IngressBlocked,
     IngressGate,
-    entry_matches_sender,
+    entry_matches_any,
     identifier_hash,
     log_pending_mapping,
 )
@@ -60,6 +61,10 @@ logger = logging.getLogger(__name__)
 CHANNEL_TRIGGER = {"GMAIL": "trigger_email", "TELEGRAM": "trigger_telegram"}
 ANY_WHITELISTED = "ANY_WHITELISTED"
 SPECIFIC_WHITELISTED = "SPECIFIC_WHITELISTED"
+
+# A Telegram username starts with a letter and is never all digits, so a
+# username can never pass for a numeric id.
+_TELEGRAM_USERNAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,31}$")
 
 TemplateProvider = Callable[[dict[str, Any]], Awaitable[list[dict[str, Any]]]]
 StartWorkflow = Callable[..., Awaitable[Any]]
@@ -105,26 +110,46 @@ def _instance_id_of(value: Any) -> str:
     return str(candidate) if candidate else ""
 
 
-def sender_identifier(channel: str, raw: dict[str, Any]) -> str:
-    """The canonical sender the whitelist evaluates (email, or numeric Telegram id).
+def sender_identities(channel: str, raw: dict[str, Any]) -> tuple[str, ...]:
+    """Every identity the whitelist may match for this raw message.
 
-    Telegram uses the numeric `from.id`, matching the adapter's stable identity
-    and the whitelist's exact telegram rules (a username is optional and can
-    change).
+    The first value is the primary identity: the stable one the audit hashes.
+    Telegram offers the numeric `from.id` (always present and stable) and, when
+    the person has set one, `from.username`. A stored rule may name either, so
+    nothing usable is dropped. The username is read from `from` only, never
+    from the chat, a bot block or the bot token.
+
+    Gmail has one identity: the parsed sender address.
     """
     if not isinstance(raw, dict):
-        return ""
+        return ()
     if channel == "GMAIL":
         try:
-            return parse_gmail(raw).from_addr
+            address = parse_gmail(raw).from_addr
         except Exception:
-            return ""
+            return ()
+        return (address,) if address else ()
+
     message = raw.get("message")
     if message is None and "message_id" in raw and "chat" in raw:
-        message = raw
-    sender = (message or {}).get("from") or {}
-    value = sender.get("id") if isinstance(sender, dict) else None
-    return str(value) if value not in (None, "") else ""
+        message = raw  # bare Message object, no Update envelope
+    if not isinstance(message, dict):
+        return ()
+    sender = message.get("from")
+    if not isinstance(sender, dict):
+        return ()
+
+    identities: list[str] = []
+    user_id = sender.get("id")
+    if isinstance(user_id, int) and not isinstance(user_id, bool) and user_id > 0:
+        identities.append(str(user_id))
+
+    username = sender.get("username")
+    if isinstance(username, str):
+        handle = username.strip().lstrip("@").lower()
+        if _TELEGRAM_USERNAME_RE.match(handle):
+            identities.append(handle)
+    return tuple(identities)
 
 
 class IngressDispatcher:
@@ -172,7 +197,8 @@ class IngressDispatcher:
         if channel not in CHANNEL_TRIGGER or not operator_id:
             return IngressOutcome(blocked=False, reason="UNSUPPORTED_CHANNEL")
 
-        sender = sender_identifier(channel, raw)
+        identities = sender_identities(channel, raw)
+        sender = identities[0] if identities else ""
 
         # request_ref is hashed: a Telegram source_message_id embeds the chat id,
         # and an IMAP UID is only unique inside one mailbox. The channel and the
@@ -226,6 +252,7 @@ class IngressDispatcher:
                 ingress=self._gate,
                 operator_id=operator_id,
                 sender_identifier=sender,
+                sender_identifiers=identities,
                 request_ref=request_ref,
             )
         except IngressBlocked as blocked:
@@ -278,7 +305,7 @@ class IngressDispatcher:
             template_id = str(template.get("templateId") or template.get("template_id") or "")
             if not template_id:
                 continue
-            if not await self._sender_scope_allows(trigger, channel, sender):
+            if not await self._sender_scope_allows(trigger, channel, identities):
                 skipped.append(template_id)
                 await self._audit_routing(
                     "WORKFLOW_TRIGGER_SCOPE_SKIPPED",
@@ -559,7 +586,7 @@ class IngressDispatcher:
         return {"step": first, "config": config}
 
     async def _sender_scope_allows(
-        self, trigger: dict[str, Any], channel: str, sender: str
+        self, trigger: dict[str, Any], channel: str, identities: tuple[str, ...]
     ) -> bool:
         config = trigger["config"]
         scope = str(config.get("senderScope") or ANY_WHITELISTED).upper()
@@ -571,7 +598,7 @@ class IngressDispatcher:
         entry = await self._gate.store.get(entry_id, self._workspace_id)
         if entry is None or str(entry.get("channel") or "").upper() != channel:
             return False
-        return entry_matches_sender(entry, channel, sender)
+        return entry_matches_any(entry, channel, identities)
 
     def _current_user(self, operator: dict[str, Any]) -> CurrentUser:
         try:
@@ -593,5 +620,5 @@ __all__ = [
     "IngressDispatcher",
     "IngressOutcome",
     "SPECIFIC_WHITELISTED",
-    "sender_identifier",
+    "sender_identities",
 ]

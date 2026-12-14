@@ -27,7 +27,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Sequence
 from uuid import UUID
 
 from psycopg import AsyncConnection
@@ -350,13 +350,80 @@ def _rule_matches(row: dict[str, Any], value: str, domain: str | None) -> bool:
 def entry_matches_sender(row: dict[str, Any], channel: str, sender_identifier: str) -> bool:
     """True when an inbound sender matches one stored rule.
 
-    The single matcher shared by `evaluate_ingress` and per-trigger sender scope
-    (`SPECIFIC_WHITELISTED`), so both use one normalisation and one comparison.
+    The single matcher shared by `evaluate_ingress`, `evaluate_ingress_identities`
+    and per-trigger sender scope (`SPECIFIC_WHITELISTED`), so all of them use one
+    normalisation and one comparison.
     """
     value, domain = normalize_sender(channel, sender_identifier)
     if not value:
         return False
     return _rule_matches(row, value, domain)
+
+
+def entry_matches_any(
+    row: dict[str, Any], channel: str, sender_identities: Sequence[str]
+) -> bool:
+    """True when the sender matches the rule by any one of its identities.
+
+    A Telegram message carries a numeric id and, usually, a username. A stored
+    rule may name either, so one matching identity is enough. The match is still
+    one rule for one message, never a combination of two identities.
+    """
+    return any(
+        entry_matches_sender(row, channel, identity) for identity in sender_identities
+    )
+
+
+async def evaluate_ingress_identities(
+    *,
+    store: WhitelistStore,
+    workspace_id: str,
+    operator_id: str,
+    channel: str,
+    sender_identities: Sequence[str],
+) -> IngressDecision:
+    """Decide whether a sender may enter, given all of its identities.
+
+    ``sender_identities`` is ordered most stable first (the primary identity is
+    item 0). A rule matches when it matches any one of them; the layers and the
+    reason codes are exactly those of the single-identity evaluation. Workspace
+    rules are checked first (layer 1), then only this operator's personal rules
+    (layer 2). Absence from both is a block.
+    """
+    channel = (channel or "").strip().upper()
+    if channel not in CHANNELS:
+        return IngressDecision(False, None, None, "BLOCKED_INVALID_CHANNEL")
+
+    # Normalise once: an unreadable value is dropped, so a message with no
+    # readable identity is a block, exactly as before.
+    identities = [
+        value
+        for value in (normalize_sender(channel, str(item or ""))[0] for item in sender_identities)
+        if value
+    ]
+    if not identities:
+        return IngressDecision(False, None, None, "BLOCKED_INVALID_SENDER")
+
+    rules = await store.matching_rules(workspace_id, operator_id, channel)
+
+    for row in rules:
+        if row.get("scope") != "WORKSPACE" or not entry_matches_any(
+            row, channel, identities
+        ):
+            continue
+        suffix = "EXACT" if row["match_type"] == "EXACT" else "DOMAIN"
+        return IngressDecision(True, "WORKSPACE", str(row["id"]), f"ALLOWED_WORKSPACE_{suffix}")
+
+    for row in rules:
+        # Defence in depth: the query already excludes other operators.
+        if row.get("scope") != "PERSONAL" or str(row.get("operator_id")) != str(operator_id):
+            continue
+        if not entry_matches_any(row, channel, identities):
+            continue
+        suffix = "EXACT" if row["match_type"] == "EXACT" else "DOMAIN"
+        return IngressDecision(True, "PERSONAL", str(row["id"]), f"ALLOWED_PERSONAL_{suffix}")
+
+    return IngressDecision(False, None, None, "BLOCKED_NOT_WHITELISTED")
 
 
 async def evaluate_ingress(
@@ -367,37 +434,19 @@ async def evaluate_ingress(
     channel: str,
     sender_identifier: str,
 ) -> IngressDecision:
-    """Decide whether ``sender_identifier`` may enter for this operator.
+    """Decide whether one identifier may enter for this operator.
 
-    Workspace rules are checked first (layer 1), then the operator's personal
-    rules (layer 2). Absence from both is a block.
+    The single-value entry point, used where the sender has only one identity
+    (a Gmail address, a delivery destination). Ingress with several identities
+    calls `evaluate_ingress_identities` directly.
     """
-    channel = (channel or "").strip().upper()
-    if channel not in CHANNELS:
-        return IngressDecision(False, None, None, "BLOCKED_INVALID_CHANNEL")
-
-    value, _ = normalize_sender(channel, sender_identifier)
-    if not value:
-        return IngressDecision(False, None, None, "BLOCKED_INVALID_SENDER")
-
-    rules = await store.matching_rules(workspace_id, operator_id, channel)
-
-    for row in rules:
-        if row.get("scope") != "WORKSPACE" or not entry_matches_sender(row, channel, sender_identifier):
-            continue
-        suffix = "EXACT" if row["match_type"] == "EXACT" else "DOMAIN"
-        return IngressDecision(True, "WORKSPACE", str(row["id"]), f"ALLOWED_WORKSPACE_{suffix}")
-
-    for row in rules:
-        # Defence in depth: the query already excludes other operators.
-        if row.get("scope") != "PERSONAL" or str(row.get("operator_id")) != str(operator_id):
-            continue
-        if not entry_matches_sender(row, channel, sender_identifier):
-            continue
-        suffix = "EXACT" if row["match_type"] == "EXACT" else "DOMAIN"
-        return IngressDecision(True, "PERSONAL", str(row["id"]), f"ALLOWED_PERSONAL_{suffix}")
-
-    return IngressDecision(False, None, None, "BLOCKED_NOT_WHITELISTED")
+    return await evaluate_ingress_identities(
+        store=store,
+        workspace_id=workspace_id,
+        operator_id=operator_id,
+        channel=channel,
+        sender_identities=(sender_identifier,),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -689,17 +738,26 @@ class IngressGate:
         workspace_id: str,
         operator_id: str,
         channel: str,
-        sender_identifier: str,
+        sender_identifier: str = "",
         execution_id: str | None = None,
         request_ref: str | None = None,
+        sender_identifiers: Sequence[str] | None = None,
     ) -> IngressDecision:
+        """Authorise one message for one operator.
+
+        `sender_identifiers` is every identity the message offers, most stable
+        first; it defaults to the single `sender_identifier`. The first value is
+        the primary identity, and it is the only one the audit hashes. One
+        message still gets one decision and one rejection.
+        """
+        identities = tuple(sender_identifiers or ()) or (sender_identifier,)
         try:
-            decision = await evaluate_ingress(
+            decision = await evaluate_ingress_identities(
                 store=self.store,
                 workspace_id=workspace_id,
                 operator_id=operator_id,
                 channel=channel,
-                sender_identifier=sender_identifier,
+                sender_identities=identities,
             )
         except Exception:
             # FAIL CLOSED: a whitelist lookup that errors or times out must never
@@ -717,7 +775,7 @@ class IngressGate:
         details = {
             "channel": (channel or "").strip().upper(),
             "reason_code": decision.reason_code,
-            "identifier_hash": identifier_hash(channel, sender_identifier),
+            "identifier_hash": identifier_hash(channel, identities[0]),
             "matched_scope": None,
         }
         if request_ref:
@@ -753,7 +811,9 @@ __all__ = [
     "WhitelistService",
     "IngressGate",
     "evaluate_ingress",
+    "evaluate_ingress_identities",
     "entry_matches_sender",
+    "entry_matches_any",
     "normalize_identifier",
     "normalize_sender",
     "identifier_hash",
