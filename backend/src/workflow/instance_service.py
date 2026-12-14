@@ -458,15 +458,20 @@ class InstanceService:
         """
         return await self._instances.get(instance_id) is not None
 
-    async def detail(self, instance_id: str) -> dict[str, Any]:
+    async def detail(
+        self, instance_id: str, *, user: CurrentUser | None = None
+    ) -> dict[str, Any]:
         instance = await self._instances.get(instance_id)
         if instance is None:
             raise not_found(f"Workflow instance {instance_id} not found.")
         runs = await self._instances.step_runs(instance_id)
         pending = self.pending_gate(instance)
         if pending and pending.get("kind") == "approval" and pending["step"]["id"] == "gate_2":
-            # The reviewer must see exactly where the approved result will go.
+            # The reviewer must see exactly where the approved result will go,
+            # and whether the whitelist allows it, before deciding.
             pending["deliveries"] = self._delivery_preview(instance, runs)
+            if user is not None:
+                await self._mark_delivery_allowed(pending["deliveries"], user)
         return {
             "instance": instance,
             "stepRuns": runs,
@@ -540,6 +545,24 @@ class InstanceService:
                 }
             )
         return previews
+
+    async def _mark_delivery_allowed(
+        self, previews: list[dict[str, Any]], user: CurrentUser
+    ) -> None:
+        """Record, for the Gate 2 preview, whether each destination is allowed.
+
+        This uses the same evaluator and the same reviewer rules as the approval
+        path, which stays the real gate. It only lets a person see a block before
+        they click, instead of an error after.
+        """
+        for preview in previews:
+            if not preview.get("resolved") or not preview.get("recipient"):
+                continue
+            decided = await self._destination_decision(
+                str(preview.get("channel") or ""), str(preview["recipient"]), user
+            )
+            preview["allowed"] = decided.allowed
+            preview["reasonCode"] = None if decided.allowed else decided.reason_code
 
     async def _destination_decision(
         self, channel: str, destination: str, user: CurrentUser

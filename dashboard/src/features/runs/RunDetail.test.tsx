@@ -466,6 +466,51 @@ describe("RunDetail Gate 2 recipient choice", () => {
     });
   });
 
+  it("shows a blocked destination before the reviewer approves", async () => {
+    renderDetail(
+      gate2With([
+        {
+          stepId: "send-1",
+          channel: "GMAIL",
+          mode: "manual",
+          resolved: true,
+          recipient: "outsider@example.org",
+          suggestedRecipient: "outsider@example.org",
+          allowed: false,
+          reasonCode: "BLOCKED_NOT_WHITELISTED",
+        },
+      ]),
+    );
+
+    await screen.findByText(/Recipient set in the workflow/);
+    expect(screen.getByTestId("blocked-send-1")).toHaveTextContent(
+      /not on the workspace or personal whitelist/,
+    );
+    expect(screen.getByTestId("blocked-send-1")).toHaveTextContent(
+      /approval will be refused/,
+    );
+  });
+
+  it("does not block a destination the server allows", async () => {
+    renderDetail(
+      gate2With([
+        {
+          stepId: "send-1",
+          channel: "GMAIL",
+          mode: "manual",
+          resolved: true,
+          recipient: "finance@example.com",
+          suggestedRecipient: "finance@example.com",
+          allowed: true,
+          reasonCode: null,
+        },
+      ]),
+    );
+
+    await screen.findByText(/Recipient set in the workflow/);
+    expect(screen.queryByTestId("blocked-send-1")).not.toBeInTheDocument();
+  });
+
   it("keeps the AI choice when the reviewer leaves it on auto", async () => {
     const user = userEvent.setup();
     renderDetail(

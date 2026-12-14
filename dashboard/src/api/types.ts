@@ -422,6 +422,14 @@ export interface DeliveryPreview {
   bodyPreview?: string;
   attachments?: string[];
   workflowDeliverables?: string[];
+  /**
+   * Gate 2 preview only: whether the resolved destination passes the same
+   * whitelist check the approval runs. Absent on an older server or when the
+   * destination could not be resolved.
+   */
+  allowed?: boolean;
+  /** Why a destination is not allowed, e.g. BLOCKED_NOT_WHITELISTED. */
+  reasonCode?: string | null;
   error?: string;
 }
 

@@ -383,10 +383,12 @@ async def start_instance(
 @router.get("/instances/{instance_id}")
 async def get_instance(
     instance_id: str,
-    _user: CurrentUser = Depends(require_permission(READ_RUNS)),
+    user: CurrentUser = Depends(require_permission(READ_RUNS)),
     context: WorkflowContext = Depends(get_workflow_context),
 ):
-    return _payload(await context.instance_service.detail(instance_id))
+    # The caller is passed so a Gate 2 preview can say whether the resolved
+    # destination is on their whitelist before they decide.
+    return _payload(await context.instance_service.detail(instance_id, user=user))
 
 
 @router.get("/instances/{instance_id}/deliveries")

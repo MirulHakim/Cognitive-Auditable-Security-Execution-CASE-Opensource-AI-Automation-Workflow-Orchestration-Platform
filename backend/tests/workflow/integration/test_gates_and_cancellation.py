@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from typing import Any
 
 import pytest
 
@@ -250,6 +251,38 @@ class _JsonRecipientLlm:
 
 
 @pytest.mark.anyio
+async def test_the_gate2_preview_says_when_a_recipient_is_not_allowed(
+    stack, user
+) -> None:
+    def steps(address: str) -> list[WorkflowStep]:
+        return [
+            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(
+                id="send-1",
+                name="Send the outcome",
+                type="gmail",
+                config={"emailRecipient": address},
+            ),
+        ]
+
+    blocked_id = await _start_at_gate2(stack, user, steps("outsider@not-listed.test"))
+    blocked = await stack.instance_service.detail(blocked_id, user=user)
+    delivery = blocked["pendingApproval"]["deliveries"][0]
+    assert delivery["allowed"] is False
+    assert delivery["reasonCode"] == "BLOCKED_NOT_WHITELISTED"
+
+    allowed_id = await _start_at_gate2(stack, user, steps("a@example.com"))
+    allowed = await stack.instance_service.detail(allowed_id, user=user)
+    preview = allowed["pendingApproval"]["deliveries"][0]
+    assert preview["allowed"] is True
+    assert preview["reasonCode"] is None
+
+    # Without a caller there is no whitelist answer to show.
+    anonymous = await stack.instance_service.detail(blocked_id)
+    assert "allowed" not in anonymous["pendingApproval"]["deliveries"][0]
+
+
+@pytest.mark.anyio
 async def test_gate2_is_not_blocked_when_no_destination_can_be_resolved(
     stack, user
 ) -> None:
@@ -275,10 +308,11 @@ async def test_gate2_is_not_blocked_when_no_destination_can_be_resolved(
         ],
     )
 
-    preview = (await stack.instance_service.detail(instance_id))[
+    preview = (await stack.instance_service.detail(instance_id, user=user))[
         "pendingApproval"
     ]["deliveries"][0]
     assert preview["resolved"] is False
+    assert "allowed" not in preview
 
     detail = await stack.instance_service.respond(
         instance_id, approved=True, comments="Send it.", user=user

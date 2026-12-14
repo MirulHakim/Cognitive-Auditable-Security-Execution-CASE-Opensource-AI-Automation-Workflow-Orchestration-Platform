@@ -911,6 +911,20 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                   delivery.channel,
                   delivery.recipient ?? "",
                 );
+                // The server checks the resolved destination with the same
+                // whitelist the approval runs. Show that answer for whichever
+                // destination is in play: the resolved one, or the reviewer's pick.
+                const pickedValue = cleanRecipient(
+                  delivery.channel,
+                  saved?.value ?? "",
+                );
+                // True while the send still targets the destination the server
+                // checked: on Auto, or with no pick, or the same pick.
+                const keepsResolved =
+                  mode !== "manual" ||
+                  !pickedValue ||
+                  pickedValue.toLowerCase() === recipientValue.toLowerCase();
+                const blockedNow = delivery.allowed === false && keepsResolved;
                 const recipientLabel = whitelist.find(
                   (entry) =>
                     entry.channel === delivery.channel &&
@@ -948,6 +962,16 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                             </span>
                           )}
                         </p>
+                        {blockedNow && (
+                          <p
+                            data-testid={`blocked-${key}`}
+                            className="mt-1.5 rounded-lg border border-danger/30 bg-danger/10 px-2.5 py-2 text-[11px] font-medium text-danger"
+                          >
+                            This destination is not on the workspace or personal whitelist.
+                            Gate 2 approval will be refused until a listed destination is
+                            chosen.
+                          </p>
+                        )}
                         {delivery.subject && (
                           <p className="mt-0.5 text-[11px] text-muted">
                             Subject: {delivery.subject}
@@ -1051,13 +1075,13 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                           </p>
                         )}
 
-                        {mode === "manual" && value && !selectedListed && (
+                        {delivery.allowed === undefined && mode === "manual" && value && !selectedListed && (
                           <p className="mt-1.5 text-[11px] text-warning">
                             This destination is not on the workspace or personal whitelist.
                             Approving will be refused. Pick a whitelisted one.
                           </p>
                         )}
-                        {delivery.mode === "ai" && !suggestionListed && (
+                        {delivery.allowed === undefined && delivery.mode === "ai" && !suggestionListed && (
                           <p className="mt-1.5 text-[11px] text-demo">
                             The AI chose a destination that is not on the whitelist. Pick a
                             whitelisted one before you approve.
