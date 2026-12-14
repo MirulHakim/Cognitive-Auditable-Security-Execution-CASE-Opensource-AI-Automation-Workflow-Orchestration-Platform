@@ -355,7 +355,10 @@ describe("RunDetail", () => {
 });
 
 describe("RunDetail Gate 2 recipient choice", () => {
-  function gate2With(deliveries: PendingApproval["deliveries"]): InstanceDetail {
+  function gate2With(
+    deliveries: PendingApproval["deliveries"],
+    account?: PendingApproval["account"],
+  ): InstanceDetail {
     const gate2: PendingApproval = {
       kind: "approval",
       instanceId: "i-1",
@@ -363,6 +366,7 @@ describe("RunDetail Gate 2 recipient choice", () => {
       totalSteps: 4,
       step: { id: "gate_2", name: "Gate 2 — approve delivery", type: "review", description: "" },
       deliveries,
+      ...(account ? { account } : {}),
     };
     return withRuns([], {
       instance: { ...base.instance, currentStep: "gate_2" },
@@ -545,6 +549,54 @@ describe("RunDetail Gate 2 recipient choice", () => {
 
     await screen.findByText(/Recipient set in the workflow/);
     expect(screen.queryByTestId("blocked-send-1")).not.toBeInTheDocument();
+  });
+
+  it("shows a rejected Gmail password before the reviewer approves", async () => {
+    renderDetail(
+      gate2With(
+        [
+          {
+            stepId: "send-1",
+            channel: "GMAIL",
+            mode: "manual",
+            resolved: true,
+            recipient: "finance@example.com",
+            suggestedRecipient: "finance@example.com",
+            allowed: true,
+            reasonCode: null,
+          },
+        ],
+        { channel: "GMAIL", state: "REJECTED" },
+      ),
+    );
+
+    await screen.findByText(/Recipient set in the workflow/);
+    expect(screen.getByTestId("gmail-account")).toHaveTextContent(
+      /Reconnect Gmail in Integrations/,
+    );
+  });
+
+  it("shows no Gmail account warning while the account works", async () => {
+    renderDetail(
+      gate2With(
+        [
+          {
+            stepId: "send-1",
+            channel: "GMAIL",
+            mode: "manual",
+            resolved: true,
+            recipient: "finance@example.com",
+            suggestedRecipient: "finance@example.com",
+            allowed: true,
+            reasonCode: null,
+          },
+        ],
+        { channel: "GMAIL", state: "OK" },
+      ),
+    );
+
+    await screen.findByText(/Recipient set in the workflow/);
+    expect(screen.queryByTestId("gmail-account")).not.toBeInTheDocument();
   });
 
   it("keeps the AI choice when the reviewer leaves it on auto", async () => {

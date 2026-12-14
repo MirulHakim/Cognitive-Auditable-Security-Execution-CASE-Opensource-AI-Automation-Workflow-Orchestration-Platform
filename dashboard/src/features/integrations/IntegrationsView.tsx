@@ -109,6 +109,8 @@ export const IntegrationsView: React.FC = () => {
           connected: result.connected,
           label: result.label,
           updatedAt: result.updatedAt,
+          // The server proved this credential just before it saved it.
+          state: provider === "gmail" ? "OK" : undefined,
         },
       }));
       // A new credential can change the listener's state or its mailbox.
@@ -255,6 +257,7 @@ export const IntegrationsView: React.FC = () => {
           <GmailIntegrationCard
             connected={status?.gmail.connected ?? false}
             label={status?.gmail.label ?? null}
+            state={status?.gmail.state ?? null}
             onSaveCredentials={(credential, email) =>
               handleConnect("gmail", credential, email)
             }

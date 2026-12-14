@@ -412,6 +412,35 @@ async def test_check_connection_reports_missing_after_a_disconnect(monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_status_reports_a_rejected_gmail_password(monkeypatch):
+    async def _rejected(email: str, password: str) -> VerifiedCredential:
+        raise CredentialVerificationError(INVALID_GMAIL_CREDENTIALS, "rejected")
+
+    monkeypatch.setattr("src.security.services.verify_gmail_app_password", _rejected)
+    service, store, _repository = _service()
+    _seed_gmail_row(store)
+
+    status = await service.status("op-1")
+    assert status["gmail"]["connected"] is True
+    assert status["gmail"]["state"] == "REJECTED"
+    # Telegram has no row, so there is no live state to report.
+    assert "state" not in status["telegram"]
+
+
+@pytest.mark.anyio
+async def test_status_reports_a_working_gmail_password(monkeypatch):
+    async def _accepted(email: str, password: str) -> VerifiedCredential:
+        return VerifiedCredential(label="op***@example.com", secret=gmail_secret(email, password))
+
+    monkeypatch.setattr("src.security.services.verify_gmail_app_password", _accepted)
+    service, store, _repository = _service()
+    _seed_gmail_row(store)
+
+    status = await service.status("op-1")
+    assert status["gmail"]["state"] == "OK"
+
+
+@pytest.mark.anyio
 async def test_check_connection_rechecks_after_a_reconnect(monkeypatch):
     calls: list[str] = []
 

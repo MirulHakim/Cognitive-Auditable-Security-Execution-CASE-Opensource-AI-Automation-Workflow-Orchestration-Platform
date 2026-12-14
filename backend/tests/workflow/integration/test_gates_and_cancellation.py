@@ -590,6 +590,52 @@ async def test_gate2_refuses_approval_when_gmail_cannot_be_reached(
 
 
 @pytest.mark.anyio
+async def test_the_gate2_preview_shows_the_gmail_account_state(stack, user) -> None:
+    stack.instance_service._vault = _VaultWithRejectedGmail()
+    instance_id = await _start_at_gate2(
+        stack,
+        user,
+        [
+            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(
+                id="send-1",
+                name="Send the outcome",
+                type="gmail",
+                config={"emailRecipient": "a@example.com"},
+            ),
+        ],
+    )
+
+    pending = (await stack.instance_service.detail(instance_id, user=user))["pendingApproval"]
+    assert pending["account"] == {"channel": "GMAIL", "state": "REJECTED"}
+
+    # Without a caller there is no account answer to show.
+    anonymous = await stack.instance_service.detail(instance_id)
+    assert "account" not in anonymous["pendingApproval"]
+
+
+@pytest.mark.anyio
+async def test_the_gate2_preview_shows_no_account_state_without_a_vault(stack, user) -> None:
+    stack.instance_service._vault = None
+    instance_id = await _start_at_gate2(
+        stack,
+        user,
+        [
+            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(
+                id="send-1",
+                name="Send the outcome",
+                type="gmail",
+                config={"emailRecipient": "a@example.com"},
+            ),
+        ],
+    )
+
+    pending = (await stack.instance_service.detail(instance_id, user=user))["pendingApproval"]
+    assert "account" not in pending
+
+
+@pytest.mark.anyio
 async def test_gate2_approves_when_the_run_has_a_connected_gmail(
     stack, user, audit_actions
 ) -> None:

@@ -468,10 +468,15 @@ class InstanceService:
         pending = self.pending_gate(instance)
         if pending and pending.get("kind") == "approval" and pending["step"]["id"] == "gate_2":
             # The reviewer must see exactly where the approved result will go,
-            # and whether the whitelist allows it, before deciding.
+            # and whether the whitelist and the Gmail account allow it, before
+            # deciding.
             pending["deliveries"] = self._delivery_preview(instance, runs)
             if user is not None:
                 await self._mark_delivery_allowed(pending["deliveries"], user)
+                if any(item["channel"] == "GMAIL" for item in pending["deliveries"]):
+                    state = await self._gmail_account(instance, user)
+                    if state is not None:
+                        pending["account"] = {"channel": "GMAIL", "state": state}
         return {
             "instance": instance,
             "stepRuns": runs,
@@ -688,6 +693,22 @@ class InstanceService:
             }
         return cleaned, summary
 
+    async def _gmail_account(
+        self, instance: dict[str, Any], user: CurrentUser
+    ) -> str | None:
+        """Prove the run sender's Gmail credential, or None when no vault is set.
+
+        The approval and the preview call this one helper, so the preview can
+        never show a different account state from the one the gate will use.
+        Without a configured vault the delivery stays simulated: nothing to
+        connect, no state to report.
+        """
+        vault = self._vault
+        if vault is None or not getattr(vault, "configured", False):
+            return None
+        operator_id = str(instance.get("createdBy") or user.user_id)
+        return await vault.check_connection(operator_id, "gmail")
+
     async def _require_connected_gmail(
         self, instance: dict[str, Any], user: CurrentUser
     ) -> None:
@@ -696,15 +717,10 @@ class InstanceService:
         A send uses the credential of the operator who started the run, so the
         answer is knowable before the approval. A stored row is not enough: the
         vault proves the app password with the provider, and caches that proof
-        briefly. Without a configured vault the delivery stays simulated:
-        nothing to connect, no refusal.
+        briefly.
         """
-        vault = self._vault
-        if vault is None or not getattr(vault, "configured", False):
-            return
-        operator_id = str(instance.get("createdBy") or user.user_id)
-        outcome = await vault.check_connection(operator_id, "gmail")
-        if outcome == "OK":
+        outcome = await self._gmail_account(instance, user)
+        if outcome is None or outcome == "OK":
             return
         if outcome == "UNREACHABLE":
             raise unprocessable(

@@ -34,6 +34,7 @@ import {
 } from "../../api/client";
 import type {
   AiDecision,
+  DeliveryAccountState,
   DeliveryPreview,
   InstanceDetail,
   StepRunStatus,
@@ -83,6 +84,19 @@ const PROVENANCE_STYLE: Record<WorkflowProvenance["status"], string> = {
   SEALED: "border-success/30 bg-success/10 text-success",
   FAILED: "border-danger/30 bg-danger/10 text-danger",
   UNKNOWN: "border-strong bg-surface-hover text-muted",
+};
+
+/**
+ * Gate 2: why the Gmail account that will send cannot be used. The server
+ * refuses the approval in each case; this only tells the reviewer first.
+ */
+const ACCOUNT_BLOCK_TEXT: Record<DeliveryAccountState, string> = {
+  OK: "",
+  MISSING:
+    "The operator who started this run has no connected Gmail account. Connect Gmail in Integrations before you approve.",
+  REJECTED:
+    "Gmail rejected the stored app password for the operator who started this run. Reconnect Gmail in Integrations before you approve.",
+  UNREACHABLE: "CASE could not reach Gmail to check the account. Try again in a moment.",
 };
 
 const STEP_ICON: Partial<Record<StepType, React.ComponentType<{ className?: string }>>> = {
@@ -880,6 +894,15 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                 </button>
               )}
             </div>
+          )}
+
+          {pendingApproval.account && pendingApproval.account.state !== "OK" && (
+            <p
+              data-testid="gmail-account"
+              className="mt-3 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[11px] font-medium text-danger"
+            >
+              {ACCOUNT_BLOCK_TEXT[pendingApproval.account.state]}
+            </p>
           )}
 
           {pendingApproval.deliveries && pendingApproval.deliveries.length > 0 && (

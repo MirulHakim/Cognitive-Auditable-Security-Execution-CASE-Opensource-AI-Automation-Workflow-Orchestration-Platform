@@ -194,12 +194,21 @@ export interface PresenceSnapshot {
 /** "Personal Integrations" vault. Status only — the server never sends the secret. */
 export type VaultProvider = "telegram" | "gmail";
 
+/** Result of the server's live check of a stored credential. */
+export type VaultConnectionState = "OK" | "MISSING" | "REJECTED" | "UNREACHABLE";
+
 /** Safe provider metadata: a connection flag, a verified label, a timestamp. */
 export interface VaultConnection {
   connected: boolean;
   /** @bot_username or a masked address; never the credential. */
   label: string | null;
   updatedAt: string | null;
+  /**
+   * Gmail only: the cached live check of the saved app password. Absent when
+   * nothing is stored, on an older server, or in simulated mode. `REJECTED`
+   * means the row exists but Gmail no longer accepts it.
+   */
+  state?: VaultConnectionState;
 }
 
 export type VaultStatus = Record<VaultProvider, VaultConnection>;
@@ -474,6 +483,15 @@ export interface AiDecision {
   clarificationQuestion?: string | null;
 }
 
+/** Gate 2 preview: the sender's Gmail credential, proved by the vault. */
+export type DeliveryAccountState = VaultConnectionState;
+
+export interface DeliveryAccount {
+  channel: "GMAIL";
+  /** API name kept in step with the server's ConnectionCheck values. */
+  state: DeliveryAccountState;
+}
+
 export interface PendingApproval {
   kind: "approval";
   instanceId: string;
@@ -482,6 +500,11 @@ export interface PendingApproval {
   step: WorkflowStep;
   /** Only on Gate 2: one row per terminal send in this workflow. */
   deliveries?: DeliveryPreview[];
+  /**
+   * Only on Gate 2 with a Gmail send: the account state the approval will use.
+   * Absent on an older server, without a caller, or in simulated mode.
+   */
+  account?: DeliveryAccount;
   /** Only on Gate 1 of a run the AI started from a request. */
   aiDecision?: AiDecision;
 }

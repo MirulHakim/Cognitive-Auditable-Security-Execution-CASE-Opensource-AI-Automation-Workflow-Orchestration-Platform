@@ -821,7 +821,13 @@ class VaultService:
         return self._configured
 
     async def status(self, operator_id: str) -> dict[str, Any]:
-        """Safe connection metadata per provider; never a secret or ciphertext."""
+        """Safe connection metadata per provider; never a secret or ciphertext.
+
+        A stored row is not proof the provider still accepts it, so a Gmail row
+        also carries the cached live check. Only Gmail is checked here: its
+        verifier separates a refused credential from an outage, so the page can
+        say "reconnect" without calling a network blip a bad password.
+        """
         entries = {row["provider"]: row for row in await self.store.list_vault_entries(operator_id)}
         payload: dict[str, Any] = {}
         for provider in VAULT_PROVIDERS:
@@ -832,6 +838,8 @@ class VaultService:
                 "label": (row.get("scope_label") if row else None) or None,
                 "updatedAt": updated_at.isoformat() if updated_at else None,
             }
+            if row is not None and provider == "gmail":
+                payload[provider]["state"] = await self.check_connection(operator_id, provider)
         return payload
 
     async def check_connection(self, operator_id: str, provider: str) -> ConnectionCheck:
