@@ -20,6 +20,7 @@ import {
   FiShield,
   FiDownload,
 } from "react-icons/fi";
+import { reasonText } from "./reasonCodes";
 import {
   cancelInstance,
   downloadInstanceDocument,
@@ -174,14 +175,6 @@ function confidencePercent(confidence: string): number {
   return Math.round(Math.min(1, Math.max(0, value)) * 100);
 }
 
-/** Plain words for the matcher's reason code; unknown codes stay hidden. */
-const REASON_TEXT: Record<string, string> = {
-  NO_CONFIDENT_MATCH: "No workflow shared enough meaningful keywords with the request.",
-  BELOW_THRESHOLD: "The AI's best guess was too uncertain to use.",
-  NO_TOKEN_GROUNDING: "The AI's choice was not supported by the request text.",
-  AMBIGUOUS_MATCH: "More than one workflow fits this request about equally.",
-};
-
 /**
  * Gate 1: why the AI picked this template and how sure it was, so the approver
  * can judge the choice before any step runs.
@@ -221,10 +214,11 @@ const AiDecisionCard: React.FC<{ decision: AiDecision; templateName: string }> =
             {decision.noMatchExplanation}
           </p>
         )}
-        {decision.reasonCode && REASON_TEXT[decision.reasonCode] && (
+        {/* Unknown codes stay hidden: the code must never be shown as-is. */}
+        {reasonText(decision.reasonCode) && (
           <p className="mt-1 text-xs text-secondary">
             <span className="font-semibold">Why no automatic match: </span>
-            {REASON_TEXT[decision.reasonCode]}
+            {reasonText(decision.reasonCode)}
           </p>
         )}
         {decision.explanation && (

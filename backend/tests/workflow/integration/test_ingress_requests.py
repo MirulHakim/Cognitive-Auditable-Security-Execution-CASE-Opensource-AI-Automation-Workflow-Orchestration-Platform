@@ -82,6 +82,8 @@ async def test_a_request_is_visible_while_it_is_classified_and_drafted(db):
     item = await _read(db, claim_id)
     assert item["stage"] == STAGE_DRAFTING
     assert item["intentLabel"] == "leave request"
+    # The refusal reason comes from the audit event, not a new column.
+    assert item["reasonCode"] == "NO_CONFIDENT_MATCH"
 
     run_id = str(uuid4())
     await claims.complete(
@@ -123,5 +125,5 @@ async def test_no_message_content_or_sender_is_returned(db):
     assert set(item) == {
         "id", "channel", "label", "status", "stage", "stalled", "retryAt",
         "attempts", "outcome", "error", "executionIds", "intentLabel",
-        "receivedAt", "updatedAt", "completedAt",
+        "reasonCode", "receivedAt", "updatedAt", "completedAt",
     }

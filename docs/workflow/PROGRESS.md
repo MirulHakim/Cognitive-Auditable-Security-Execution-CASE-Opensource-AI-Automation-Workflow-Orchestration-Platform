@@ -890,3 +890,33 @@ dependencies or the dashboard.
   The C4.4 holdout was **not** rerun and no post-fix generalisation is claimed.
 - **Doc drift:** §0 still reports the historical 1158-test run; the current measured
   count is 1554 non-integration.
+
+---
+
+## 12. C4.4 Phase 2 — evaluation gaps, matching safety and observability (2026-12-14)
+
+Base `b199d5a7`; upstream `origin/develop` `fc8d1691`. Nothing staged or committed.
+
+- **Ambiguity:** a wider 0.9 content-similarity guard was investigated and removed.
+  It changed zero dev/validation cases and refused a valid pair that differs only by
+  a selection condition (`test_selection_engine.py` caught it). The identical-content
+  guard stays, with new Malay/mixed tests. Near-ties between different rows remain an
+  open limitation; Gate 1 is the control.
+- **Observability:** `GET /api/ingress/requests` now returns `reasonCode`, read from
+  the existing `AI_TEMPLATE_NO_MATCH` audit event (no migration). The Incoming
+  Requests list explains known codes, hides unknown codes and falls back safely;
+  historical claims return null.
+- **Tests:** new `test_c44_near_duplicates.py`, expanded safety/observability and
+  ingress integration tests, dashboard list and run-card tests. Non-integration
+  **1567 passed, 266 deselected**; integration **266 passed**; ai_intent +
+  document_generators **411 passed**; untrusted prompts **7 passed**; dashboard
+  runs/workflows **179 passed, 19 files**; dashboard build exit 0.
+- **Dataset:** `c44-1.0` labels reviewed; no change, three disputed NO_MATCH labels
+  recorded. New 35-case `c44-holdout-2.0` frozen and run once: live accuracy 0.771,
+  precision 1.000, recall 0.815, F1 0.898, FP 0.000; 35/35 answers, no errors. Small,
+  author-written, not owner-reviewed; not a generalisation claim.
+- **Confidence:** still constant 0.95 (35/35). Logprobs exist but the chosen id is
+  0.96–0.999 probable, so no calibration is possible. No threshold changed.
+- **Concurrency:** 6 concurrent live calls: 0 errors, 0 cross-request answers,
+  16.27 s wall, mean 9.76 s. Local sample only, not production evidence.
+- Full report: `C4_4_PHASE2_REPORT.md`.
