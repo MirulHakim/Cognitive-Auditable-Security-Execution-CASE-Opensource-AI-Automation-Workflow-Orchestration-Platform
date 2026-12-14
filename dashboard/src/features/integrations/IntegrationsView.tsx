@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { FiShield, FiLock, FiAlertCircle, FiRefreshCw } from "react-icons/fi";
+import { useAutoRefresh } from "../../hooks/useAutoRefresh";
 import TelegramIntegrationCard from "./components/TelegramIntegrationCard";
 import GmailIntegrationCard from "./components/GmailIntegrationCard";
 import IngressListenerStatusPanel from "./components/IngressListenerStatusPanel";
@@ -20,6 +21,17 @@ const EMPTY_STATUS: VaultStatus = {
   telegram: { connected: false, label: null, updatedAt: null },
   gmail: { connected: false, label: null, updatedAt: null },
 };
+
+/**
+ * How often the page re-checks the saved credentials.
+ *
+ * A password can be revoked at the provider while this page is open, so no
+ * action in this tab can announce it. A poll is the only way the card stops
+ * saying "Linked". The interval is longer than the server's one-minute proof
+ * cache, and the server may wait on Gmail, so a poll never starts while the
+ * previous one is still running.
+ */
+const VAULT_REFRESH_MS = 30_000;
 
 /**
  * Personal integrations are write-only from the browser's point of view:
@@ -47,6 +59,17 @@ export const IntegrationsView: React.FC = () => {
   const [ingressStatus, setIngressStatus] = useState<IngressStatus | null>(null);
   const [ingressError, setIngressError] = useState<string | null>(null);
   const [ingressLoading, setIngressLoading] = useState(true);
+  const pollInFlight = useRef(false);
+  const isMounted = useRef(true);
+
+  // A background poll must not update state after the page is gone. Set the
+  // flag in the effect body too, so a remount (React StrictMode) recovers it.
+  useEffect(() => {
+    isMounted.current = true;
+    return () => {
+      isMounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -88,6 +111,29 @@ export const IntegrationsView: React.FC = () => {
       cancelled = true;
     };
   }, [reloadKey]);
+
+  // Refresh the cards while the page stays open, so a credential revoked at the
+  // provider shows "Needs reconnect" without a reload. Only a successful read
+  // replaces what is shown: a failed background read keeps the last known state
+  // and tries again on the next tick, so an outage never blanks a working card.
+  useAutoRefresh(
+    async () => {
+      if (pollInFlight.current) return;
+      pollInFlight.current = true;
+      try {
+        const next = await getVaultStatus();
+        if (!isMounted.current) return;
+        setStatus(next);
+        setLoadError(null);
+      } catch {
+        // Keep the last good status; the next tick tries again.
+      } finally {
+        pollInFlight.current = false;
+      }
+    },
+    VAULT_REFRESH_MS,
+    !isLoading,
+  );
 
   const retryLoad = () => {
     setIsLoading(true);
