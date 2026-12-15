@@ -70,6 +70,9 @@ class AiSettings:
     # call. They have defaults so an existing AiSettings(...) keeps working.
     num_ctx: int = DEFAULT_NUM_CTX
     num_predict: int = DEFAULT_NUM_PREDICT
+    # Generate with AI: a cold model must load before it can answer, so one
+    # draft call (or its one repair call) gets a longer bound than a match.
+    draft_timeout_seconds: float = 120.0
 
     @property
     def prompt_token_budget(self) -> int:
@@ -115,6 +118,15 @@ def get_ai_settings() -> AiSettings:
         ocr_pdf_max_pages=_int("CASE_OCR_PDF_MAX_PAGES", 10, low=1, high=100),
         num_ctx=num_ctx,
         num_predict=num_predict,
+        # Measured on qwen3.5:9b: a cold 7-step draft took 30.8 s, a warm one
+        # about 20 s. 120 s covers a cold start with headroom; one draft or
+        # repair call uses this bound instead of the 60 s matching timeout.
+        # The 140 s cap keeps two calls plus validation inside the dashboard's
+        # 300 s request budget.
+        draft_timeout_seconds=_int(
+            "OLLAMA_DRAFT_TIMEOUT_MS", 120_000, low=5_000, high=140_000
+        )
+        / 1000,
     )
 
 

@@ -173,6 +173,47 @@ async def test_the_matching_path_can_turn_the_retry_off(monkeypatch):
     assert calls["n"] == 1
 
 
+@pytest.mark.anyio
+async def test_a_per_call_timeout_replaces_the_configured_bound(monkeypatch):
+    recorded: dict = {}
+
+    class _RecordingClient:
+        def __init__(self, **kwargs) -> None:
+            recorded.update(kwargs)
+
+        async def chat(self, **kwargs):
+            return {"message": {"content": '{"ok": true}'}}
+
+    monkeypatch.setitem(
+        sys.modules, "ollama", types.SimpleNamespace(AsyncClient=_RecordingClient)
+    )
+
+    client = LlmClient()
+    assert await client.generate_json("Draft a workflow", timeout_seconds=120.0) == {
+        "ok": True
+    }
+    # The call used its own bound, above the matching timeout.
+    assert recorded["timeout"] == 120.0
+    assert recorded["timeout"] > client.settings.timeout_seconds
+
+
+@pytest.mark.anyio
+async def test_a_timeout_under_a_caller_bound_is_not_retried(monkeypatch):
+    calls = {"n": 0}
+
+    async def chat():
+        calls["n"] += 1
+        raise TimeoutError("read timed out")
+
+    monkeypatch.setitem(sys.modules, "ollama", _fake_ollama(chat))
+
+    with pytest.raises(LlmUnavailable) as caught:
+        await LlmClient().generate_json("Draft a workflow", timeout_seconds=120.0)
+    assert caught.value.reason_code == "OLLAMA_TIMEOUT"
+    # A retry would double the long wait the caller allowed.
+    assert calls["n"] == 1
+
+
 def _object_response(content: str, done_reason: str | None = "stop"):
     """The shape the real ollama client returns: typed objects, not dicts."""
     return types.SimpleNamespace(

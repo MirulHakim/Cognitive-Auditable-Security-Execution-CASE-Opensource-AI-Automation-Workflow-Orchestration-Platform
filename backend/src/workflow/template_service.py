@@ -181,6 +181,13 @@ def _generation_failure_message(reason_code: str) -> str:
         str(reason_code or "").upper(), "AI template generation failed. Try again."
     )
 
+def _generation_upstream_error(exc: LlmUnavailable) -> Exception:
+    """One clean 502 for a failed draft or repair call, with the safe reason."""
+    return upstream(
+        _generation_failure_message(exc.reason_code),
+        {"reason": exc.reason_code},
+    )
+
 
 def _grounded_draft_purpose(draft: dict[str, Any], prompt: str) -> dict[str, Any]:
     """Keep a drafted purpose only when the request supports it.
@@ -397,10 +404,7 @@ class TemplateService:
         try:
             draft, question = await draft_template(prompt, catalogue, self._llm)
         except LlmUnavailable as exc:
-            raise upstream(
-                _generation_failure_message(exc.reason_code),
-                {"reason": exc.reason_code},
-            ) from None
+            raise _generation_upstream_error(exc) from None
         if question is not None:
             return {"needsClarification": True, "question": question}
 
@@ -436,7 +440,12 @@ class TemplateService:
         if issues:
             # The model may complete its own draft once; the server never
             # fills in an instruction, recipient or endpoint itself.
-            repaired = await repair_draft(prompt, draft, issues, self._llm)
+            try:
+                repaired = await repair_draft(prompt, draft, issues, self._llm)
+            except LlmUnavailable as exc:
+                # A timeout or outage on the repair call gets the same clean
+                # 502 as a failed draft call, never an unhandled error.
+                raise _generation_upstream_error(exc) from None
             if repaired is not None:
                 repaired = _grounded_draft_purpose(repaired, prompt)
                 try:
