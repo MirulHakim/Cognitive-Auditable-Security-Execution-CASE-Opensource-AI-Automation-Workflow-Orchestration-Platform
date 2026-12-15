@@ -18,12 +18,16 @@ PLAN_ACTIONS = {
     "AI_TEMPLATE_DRAFTED": "AI_DECISION", "AI_CONTENT_GENERATED": "AI_DECISION",
     "TEMPLATE_MANUALLY_SELECTED": "USER_ACTION", "TEMPLATE_REQUESTED": "USER_ACTION",
     "TEMPLATE_CREATED": "USER_ACTION", "TEMPLATE_DEACTIVATED": "USER_ACTION",
+    "TEMPLATE_DELETED": "USER_ACTION",
+    "TEMPLATE_APPROVED": "USER_ACTION", "TEMPLATE_REJECTED": "USER_ACTION",
+    "TEMPLATE_UPDATED": "USER_ACTION", "TEMPLATE_ACTIVATED": "USER_ACTION",
     "EXECUTION_TEMPLATE_MODIFIED": "USER_ACTION", "REQUEST_UNSUPPORTED": "USER_ACTION",
     "TEMPLATE_INSTANTIATED": "SYSTEM_ACTION", "EXECUTION_TEMPLATE_MODIFY_REJECTED": "SECURITY_EVENT",
     "GATE1_SUBMITTED": "STATE_CHANGE",
     "GATE1_APPROVED": "APPROVAL_GATE", "GATE1_REJECTED": "APPROVAL_GATE",
     "GATE2_APPROVED": "APPROVAL_GATE", "GATE2_REJECTED": "APPROVAL_GATE",
     "EXECUTION_STARTED": "STATE_CHANGE", "EXECUTION_FAILED": "STATE_CHANGE", "EXECUTION_CLOSED": "STATE_CHANGE",
+    "EXECUTION_CANCELLED": "USER_ACTION",
     "ATTACHMENT_EXTRACTED": "SYSTEM_ACTION",
     "DOCUMENT_GENERATED": "SYSTEM_ACTION", "JOB_DELIVERED": "SYSTEM_ACTION",
     "INTEGRATION_CONNECTED": "USER_ACTION", "INTEGRATION_DISCONNECTED": "USER_ACTION",
@@ -32,6 +36,22 @@ PLAN_ACTIONS = {
     "AUDIT_INTEGRITY_VERIFIED": "INTEGRITY_EVENT", "AUDIT_INTEGRITY_FAILED": "INTEGRITY_EVENT",
     "LINEAGE_VERIFIED": "INTEGRITY_EVENT", "LINEAGE_VERIFICATION_FAILED": "INTEGRITY_EVENT",
     "AUDIT_EXPORTED": "INTEGRITY_EVENT", "PROVENANCE_RECORDED": "INTEGRITY_EVENT",
+    # Security / ingress / document catalogue update (teammate request, Dec 2026)
+    "WORKFLOW_TRIGGER_SCOPE_SKIPPED": "SECURITY_EVENT", "WORKFLOW_TRIGGER_NO_MATCH": "SYSTEM_ACTION",
+    "ATTACHMENT_UPLOADED": "USER_ACTION",
+    "DOCUMENT_TEMPLATE_UPLOADED": "USER_ACTION", "DOCUMENT_TEMPLATE_DELETED": "USER_ACTION",
+    "DOCUMENT_DOWNLOADED": "USER_ACTION", "DOCUMENT_GENERATION_FAILED": "SYSTEM_ACTION",
+    "ROOT_ADMIN_INITIALIZED": "SECURITY_EVENT", "AUTHENTICATION_SUCCESS": "SECURITY_EVENT",
+    "AUTHENTICATION_LOGOUT": "SECURITY_EVENT", "OPERATOR_INVITED": "SECURITY_EVENT",
+    "OPERATOR_INVITATION_WITHDRAWN": "SECURITY_EVENT", "INVITATION_ACCEPTED": "SECURITY_EVENT",
+    "OPERATOR_REVOKED": "SECURITY_EVENT", "OPERATOR_ROLE_CHANGED": "SECURITY_EVENT",
+    "OPERATOR_PROFILE_UPDATED": "USER_ACTION",
+    # Ingress listener failures (AUDIT_GAPS gap 1)
+    "INGRESS_POLL_FAILED": "SYSTEM_ACTION",
+    # Workspace setup and settings edits (AUDIT_GAPS gap 3)
+    "WORKSPACE_SETTINGS_UPDATED": "SECURITY_EVENT",
+    # Generated document delete and preview (AUDIT_HANDOVER_DOCUMENT_ACTIONS)
+    "DOCUMENT_DELETED": "USER_ACTION", "DOCUMENT_PREVIEWED": "USER_ACTION",
 }
 
 PLAN_REQUIRED_KEYS = {
@@ -44,6 +64,12 @@ PLAN_REQUIRED_KEYS = {
     "AI_TEMPLATE_DRAFTED": {"template_id", "template_version", "template_hash", "prompt_hash"},
     "TEMPLATE_CREATED": {"template_id", "template_version", "template_hash", "origin"},
     "TEMPLATE_DEACTIVATED": {"template_id", "template_version", "reason_code"},
+    "TEMPLATE_DELETED": {"template_id", "lineage_id", "reason_code"},
+    "TEMPLATE_APPROVED": {"template_id", "template_version", "template_hash", "self_approved"},
+    "TEMPLATE_REJECTED": {"template_id", "template_version", "reason_code"},
+    "TEMPLATE_UPDATED": {"template_id", "template_version", "previous_hash", "template_hash", "changed_fields"},
+    "TEMPLATE_ACTIVATED": {"template_id", "template_version"},
+    "EXECUTION_CANCELLED": {"reason_code"},
     "TEMPLATE_INSTANTIATED": {"template_id", "template_version", "working_copy_id", "revision", "content_hash"},
     "EXECUTION_TEMPLATE_MODIFIED": {"working_copy_id", "revision", "previous_hash", "content_hash", "changed_fields"},
     "GATE1_APPROVED": {"revision", "approved_template_hash"},
@@ -58,13 +84,27 @@ PLAN_REQUIRED_KEYS = {
     "AUDIT_INTEGRITY_VERIFIED": {"verification_id", "events_checked", "head_seq", "head_hash"},
     "AUDIT_INTEGRITY_FAILED": {"verification_id", "events_checked", "head_seq", "head_hash", "broken_at_seq"},
     "PROVENANCE_RECORDED": {"provenance_id", "event_count", "lineage_hash", "record_hash"},
+    "WHITELIST_ADDED": {"scope", "channel", "match_type", "identifier_hash"},
+    "WHITELIST_REMOVED": {"scope", "channel", "match_type", "identifier_hash"},
+    "INGRESS_REJECTED_NOT_WHITELISTED": {"channel", "reason_code", "identifier_hash"},  # matched_scope optional
+    "WORKFLOW_TRIGGER_SCOPE_SKIPPED": {"channel", "identifier_hash", "reason_code", "request_ref"},
+    "WORKFLOW_TRIGGER_NO_MATCH": {"channel", "identifier_hash", "reason_code", "request_ref"},
+    "ATTACHMENT_UPLOADED": {"attachment_id", "mime_type", "size_bytes"},
+    "DOCUMENT_TEMPLATE_DELETED": {"template_id", "scope", "format"},
+    "DOCUMENT_TEMPLATE_UPLOADED": {"scope", "size_bytes"},
+    "DOCUMENT_DOWNLOADED": {"scope", "format", "size_bytes"},
+    "DOCUMENT_GENERATION_FAILED": {"template_id", "error_code"},
+    "INGRESS_POLL_FAILED": {"channel", "error_code"},
+    "WORKSPACE_SETTINGS_UPDATED": {"section", "changed_fields"},
+    "DOCUMENT_DELETED": {"document_id", "template_id", "scope", "format", "size_bytes"},
+    "DOCUMENT_PREVIEWED": {"document_id", "template_id", "scope", "format", "size_bytes"},
 }
 
 
 class TestActions:
     def test_actions_match_the_plan(self):
         assert {a.value for a in AuditAction} == set(PLAN_ACTIONS)
-        assert len(AuditAction) == 41
+        assert len(AuditAction) == 67
 
     def test_every_action_has_the_planned_event_type(self):
         assert set(EVENT_TYPES) == set(AuditAction)
@@ -117,7 +157,8 @@ class TestForbiddenKeys:
 
 class TestLifecycleConstants:
     def test_final_statuses(self):
-        assert FINAL_STATUSES == ("DELIVERED", "REJECTED_GATE1", "REJECTED_GATE2", "UNSUPPORTED", "FAILED")
+        assert FINAL_STATUSES == ("DELIVERED", "REJECTED_GATE1", "REJECTED_GATE2", "UNSUPPORTED", "FAILED",
+                                  "CANCELLED")
 
     def test_gate_order_rules(self):
         assert {a.value: g.value for a, g in REQUIRED_PRIOR_GATE.items()} == {

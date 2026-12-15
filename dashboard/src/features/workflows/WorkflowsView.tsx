@@ -1,259 +1,453 @@
-import React, { useState } from "react";
-import { FiPlus, FiZap } from "react-icons/fi";
-import WorkflowTable, {
-  type WorkflowItem,
-} from "./components/list/WorkflowTable";
-import WorkflowStatsBar, {
-  type StatusFilter,
-} from "./components/list/WorkflowStatsBar";
-import WorkflowSearchBar, {
-  type CategoryFilter,
-} from "./components/list/WorkflowSearchBar";
+import React, { useMemo, useState } from "react";
+import { FiPlus, FiStar, FiX, FiCpu } from "react-icons/fi";
+import WorkflowTable from "./components/list/WorkflowTable";
+import WorkflowStatsBar, { type StatusFilter } from "./components/list/WorkflowStatsBar";
+import WorkflowSearchBar, { type CategoryFilter } from "./components/list/WorkflowSearchBar";
 import ConfirmModal from "../../components/ConfirmModal";
+import TemplateReviewPanel from "./components/TemplateReviewPanel";
+import { useWorkflowData } from "./useWorkflowData";
+import { useSession } from "../../context/SessionContext";
+import { errorMessage, generateTemplate } from "../../api/client";
+import { useSectionTour } from "../../components/tour/useTour";
+import { TOUR_SECTIONS, WORKFLOWS_TOUR } from "../../components/tour/tourSteps";
+import OnboardingHint from "../../components/onboarding/OnboardingHint";
+import { notifyWorkspaceChanged } from "../../lib/liveRefresh";
 
 interface WorkflowsViewProps {
   onOpenBuilder?: (workflowId?: string) => void;
 }
 
-export interface ExtendedWorkflowItem extends WorkflowItem {
-  category: "support" | "operations" | "engineering" | "growth";
-}
-
-const initialWorkflows: ExtendedWorkflowItem[] = [
-  {
-    id: "wf-1",
-    name: "Customer Onboarding Agent",
-    description:
-      "Sends welcome sequence, provisions org database entries, and generates sandbox API keys.",
-    status: "active",
-    lastRun: "2 hours ago",
-    createdAt: "2026-09-24T14:15:00Z",
-    triggerType: "Stripe Webhook",
-    category: "growth",
-  },
-  {
-    id: "wf-2",
-    name: "Urgent Support Triage",
-    description:
-      "Classifies high-priority inbound customer tickets via LLM and alerts on-call leads.",
-    status: "active",
-    lastRun: "10 mins ago",
-    createdAt: "2026-09-20T10:00:00Z",
-    triggerType: "Email Webhook",
-    category: "support",
-  },
-  {
-    id: "wf-3",
-    name: "Daily Standup Slack Bot",
-    description:
-      "Pings engineering channels every weekday at 9:30 AM to collect blocker reports.",
-    status: "inactive",
-    lastRun: "Yesterday",
-    createdAt: "2026-09-15T08:30:00Z",
-    triggerType: "Cron Schedule",
-    category: "engineering",
-  },
-  {
-    id: "wf-4",
-    name: "Data Lake Audit ETL",
-    description:
-      "Runs schema consistency checks on production parquet records and dispatches summaries.",
-    status: "active",
-    lastRun: "4 hours ago",
-    createdAt: "2026-08-11T12:00:00Z",
-    triggerType: "Event Trigger",
-    category: "operations",
-  },
-  {
-    id: "wf-5",
-    name: "GitHub PR Auto-Reviewer",
-    description:
-      "Scans new pull requests for security vulnerabilities and generates inline test recommendations.",
-    status: "inactive",
-    lastRun: "3 days ago",
-    createdAt: "2026-07-04T09:40:00Z",
-    triggerType: "GitHub Webhook",
-    category: "engineering",
-  },
-];
-
-export const WorkflowsView: React.FC<WorkflowsViewProps> = ({
-  onOpenBuilder,
-}) => {
-  const [workflows, setWorkflows] =
-    useState<ExtendedWorkflowItem[]>(initialWorkflows);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [selectedCategory, setSelectedCategory] =
-    useState<CategoryFilter>("all");
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-
-  // Track which workflow is pending deletion confirmation
-  const [workflowToDelete, setWorkflowToDelete] =
-    useState<ExtendedWorkflowItem | null>(null);
-
-  const handleToggleStatus = (id: string) => {
-    setWorkflows((prev) =>
-      prev.map((wf) =>
-        wf.id === id
-          ? { ...wf, status: wf.status === "active" ? "inactive" : "active" }
-          : wf,
-      ),
-    );
-  };
-
-  const handleDuplicate = (workflow: WorkflowItem) => {
-    const original = workflows.find((w) => w.id === workflow.id);
-    const duplicated: ExtendedWorkflowItem = {
-      ...workflow,
-      category: original?.category || "operations",
-      id: `wf-${Date.now()}`,
-      name: `${workflow.name} (Copy)`,
-      createdAt: new Date().toISOString(),
-      status: "inactive",
-    };
-    setWorkflows((prev) => [duplicated, ...prev]);
-  };
-
-  const handleExportJson = (workflow: WorkflowItem) => {
-    const dataStr =
-      "data:text/json;charset=utf-8," +
-      encodeURIComponent(JSON.stringify(workflow, null, 2));
-    const downloadAnchor = document.createElement("a");
-    downloadAnchor.setAttribute("href", dataStr);
-    downloadAnchor.setAttribute(
-      "download",
-      `${workflow.name.toLowerCase().replace(/\s+/g, "_")}.json`,
-    );
-    document.body.appendChild(downloadAnchor);
-    downloadAnchor.click();
-    downloadAnchor.remove();
-  };
-
-  // Prompt user confirmation instead of directly deleting
-  const handlePromptDelete = (id: string) => {
-    const target = workflows.find((w) => w.id === id);
-    if (target) {
-      setWorkflowToDelete(target);
-    }
-  };
-
-  // Execute confirmed removal
-  const handleConfirmDelete = () => {
-    if (workflowToDelete) {
-      setWorkflows((prev) =>
-        prev.filter((wf) => wf.id !== workflowToDelete.id),
-      );
-      setWorkflowToDelete(null);
-    }
-  };
-
-  const handleResetFilters = () => {
-    setSearchQuery("");
-    setSelectedCategory("all");
-    setStatusFilter("all");
-  };
-
-  const filteredWorkflows = workflows.filter((wf) => {
-    const matchesSearch =
-      wf.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      wf.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      wf.triggerType.toLowerCase().includes(searchQuery.toLowerCase());
-
-    const matchesCategory =
-      selectedCategory === "all" || wf.category === selectedCategory;
-
-    const matchesStatus = statusFilter === "all" || wf.status === statusFilter;
-
-    return matchesSearch && matchesCategory && matchesStatus;
+/**
+ * My Workflows — the real template list.
+ *
+ * Every mutation goes to the API: the status toggle activates/deactivates,
+ * approving a PENDING draft and activating a deactivated one. Renaming,
+ * duplicating, exporting and deleting operate on the stored template.
+ */
+export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) => {
+  const data = useWorkflowData();
+  const { can } = useSession();
+  useSectionTour(TOUR_SECTIONS.workflows, WORKFLOWS_TOUR, {
+    enabled: !data.loading,
   });
+  const canCreate = can("template:create");
+  const canGenerate = can("template:generate");
+  // Auditors can read the list but must not be offered mutation controls.
+  const canMutate = can("template:edit");
+  const canDelete = can("template:delete");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedCategory, setSelectedCategory] = useState<CategoryFilter>("all");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [workflowToDelete, setWorkflowToDelete] = useState<string | null>(null);
+  const [workflowToArchive, setWorkflowToArchive] = useState<string | null>(null);
+  const [workflowToDeletePermanently, setWorkflowToDeletePermanently] = useState<
+    string | null
+  >(null);
+  // Template whose review detail + version history is open, or null.
+  const [reviewTemplateId, setReviewTemplateId] = useState<string | null>(null);
+  const [isGenerateOpen, setIsGenerateOpen] = useState(false);
+  const [prompt, setPrompt] = useState("");
+  const [generating, setGenerating] = useState(false);
+  const [generateError, setGenerateError] = useState<string | null>(null);
+  const [transcript, setTranscript] = useState<
+    { role: "user" | "assistant"; text: string }[]
+  >([]);
 
-  const activeCount = workflows.filter((w) => w.status === "active").length;
-  const inactiveCount = workflows.length - activeCount;
+  const filtered = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    // The archived view reads its own list: archived workflows never appear in
+    // the normal list, and the two sets are never mixed.
+    const rowsForView =
+      selectedCategory === "archived" ? data.archivedRows : data.rows;
+    return rowsForView.filter((row) => {
+      const template = data.byId(row.id);
+      if (!template) return false;
+
+      const matchesSearch =
+        query.length === 0 ||
+        row.name.toLowerCase().includes(query) ||
+        row.description.toLowerCase().includes(query) ||
+        template.steps.some((step) => step.name.toLowerCase().includes(query));
+
+      const matchesStatus =
+        selectedCategory === "archived" ||
+        statusFilter === "all" ||
+        row.status === statusFilter;
+
+      const matchesCategory =
+        selectedCategory === "all" ||
+        selectedCategory === "archived" ||
+        (selectedCategory === "approved" && template.reviewStatus === "APPROVED") ||
+        (selectedCategory === "pending" && template.reviewStatus === "PENDING") ||
+        (selectedCategory === "rejected" && template.reviewStatus === "REJECTED") ||
+        (selectedCategory === "ai" && template.origin === "AI_DRAFTED");
+
+      return matchesSearch && matchesStatus && matchesCategory;
+    });
+  }, [data.rows, data.archivedRows, data.byId, searchQuery, statusFilter, selectedCategory]);
+
+  const activeCount = data.rows.filter((row) => row.status === "active").length;
+  const inactiveCount = data.rows.length - activeCount;
+
+  /**
+   * Draft with AI. The request is sent as the conversation so far, so a second
+   * answer builds on the AI's clarifying question. A vague request gets a
+   * question back — never an invented workflow.
+   */
+  const generate = async () => {
+    if (generating) return;
+    const text = prompt.trim();
+    setGenerateError(null);
+
+    if (!text) {
+      setTranscript((current) => [
+        ...current,
+        {
+          role: "assistant",
+          text: "I need a bit more detail before I can draft this: what case does the workflow handle, what must be checked or approved (and by whom), and what document or message should it produce? If someone must upload a PDF or image for me to read, tell me that too.",
+        },
+      ]);
+      return;
+    }
+
+    const conversation = [...transcript, { role: "user" as const, text }];
+    const payload = conversation
+      .map((entry) => `${entry.role === "user" ? "Operator" : "Assistant"}: ${entry.text}`)
+      .join("\n");
+
+    setGenerating(true);
+    try {
+      const result = await generateTemplate(payload);
+      if (result.kind === "clarification") {
+        setTranscript([
+          ...conversation,
+          { role: "assistant", text: result.question },
+        ]);
+        setPrompt("");
+        return;
+      }
+
+      setIsGenerateOpen(false);
+      setPrompt("");
+      setTranscript([]);
+      data.refresh();
+      onOpenBuilder?.(result.template.templateId);
+    } catch (caught) {
+      setGenerateError(errorMessage(caught));
+    } finally {
+      setGenerating(false);
+    }
+  };
 
   return (
-    <div className="p-6 space-y-6 max-w-7xl mx-auto">
-      {/* Header and Action Button */}
+    <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto w-full">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-bold text-white tracking-tight flex items-center gap-2">
-            <FiZap className="w-5 h-5 text-cyan-400" />
+          <h1 className="text-xl font-bold text-primary tracking-tight flex items-center gap-2">
+            <FiZapIcon />
             My Workflows
           </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Build, monitor, and deploy automated multi-agent pipelines and
-            webhooks.
+          <p className="text-xs text-muted mt-1">
+            Draft, review, approve and run CASE workflow templates.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onOpenBuilder?.()}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-semibold text-xs transition-all shadow-md shadow-cyan-400/20 active:scale-95"
-        >
-          <FiPlus className="w-4 h-4 stroke-[2.5]" />
-          Create Workflow
-        </button>
+        <div className="flex w-full flex-col items-stretch gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
+          {canGenerate && (
+            <button
+              type="button"
+              onClick={() => setIsGenerateOpen(true)}
+              className="inline-flex min-h-11 w-full items-center justify-center gap-2 px-4 py-2 rounded-lg border border-accent-primary/40 bg-accent-primary/10 hover:bg-accent-primary/20 text-accent-primary font-semibold text-xs transition-all active:scale-95 sm:w-auto"
+            >
+              <FiStar className="w-4 h-4" />
+              Generate with AI
+            </button>
+          )}
+
+          {canCreate && (
+            <button
+              type="button"
+              onClick={() => onOpenBuilder?.()}
+              className="inline-flex min-h-11 w-full items-center justify-center gap-2 px-4 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast font-semibold text-xs transition-all shadow-md shadow-accent-primary/40 active:scale-95 sm:w-auto"
+            >
+              <FiPlus className="w-4 h-4 stroke-[2.5]" />
+              Create Workflow
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Stats Bar */}
-      <WorkflowStatsBar
-        totalCount={workflows.length}
-        activeCount={activeCount}
-        inactiveCount={inactiveCount}
-        activeFilter={statusFilter}
-        onFilterChange={setStatusFilter}
-      />
+      {data.error && (
+        <div className="rounded-lg border border-danger/30 bg-danger/10 px-4 py-3 text-xs text-danger">
+          {data.error}
+        </div>
+      )}
+      {data.notice && (
+        <div className="rounded-lg border border-success/30 bg-success/10 px-4 py-3 text-xs text-success">
+          {data.notice}
+        </div>
+      )}
 
-      {/* Search & Category Filter */}
-      <WorkflowSearchBar
-        searchQuery={searchQuery}
-        onSearchChange={setSearchQuery}
-        selectedCategory={selectedCategory}
-        onSelectCategory={setSelectedCategory}
-      />
+      <div data-tour="workflows-overview">
+        <WorkflowStatsBar
+          totalCount={data.rows.length}
+          activeCount={activeCount}
+          inactiveCount={inactiveCount}
+          activeFilter={statusFilter}
+          onFilterChange={setStatusFilter}
+        />
+      </div>
 
-      {/* Workflows Table */}
-      {filteredWorkflows.length === 0 ? (
-        <div className="w-full bg-[#0f172a] border border-slate-800 rounded-xl p-12 text-center">
-          <p className="text-sm text-slate-300 font-medium">
-            No workflows match your criteria
+      <div data-tour="workflows-search">
+        <WorkflowSearchBar
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          selectedCategory={selectedCategory}
+          onSelectCategory={setSelectedCategory}
+        />
+      </div>
+
+      {data.loading && data.rows.length === 0 ? (
+        <div className="w-full bg-surface border border-subtle rounded-xl p-12 text-center text-xs text-muted">
+          Loading templates…
+        </div>
+      ) : data.rows.length === 0 && data.archivedRows.length === 0 ? (
+        <OnboardingHint
+          dataTour="workflows-empty"
+          title={canCreate ? "Create your first workflow" : "No workflows yet"}
+          body="A workflow is the saved set of steps. Draw it on the canvas, or describe it and let the AI draft it. A new workflow stays PENDING until a person approves it."
+          actionLabel={canCreate ? "Create workflow" : undefined}
+          onAction={canCreate ? () => onOpenBuilder?.() : undefined}
+          secondaryLabel={canGenerate ? "Draft with AI" : undefined}
+          onSecondary={canGenerate ? () => setIsGenerateOpen(true) : undefined}
+        />
+      ) : filtered.length === 0 ? (
+        <div className="w-full bg-surface border border-subtle rounded-xl p-12 text-center">
+          <p className="text-sm text-secondary font-medium">
+            No templates match your criteria
           </p>
-          <p className="text-xs text-slate-500 mt-1">
-            Try resetting your search or filter tags.
+          <p className="text-xs text-faint mt-1">
+            Try clearing the search or review-state filter.
           </p>
           <button
             type="button"
-            onClick={handleResetFilters}
-            className="mt-4 px-3 py-1.5 rounded-lg border border-slate-700 text-xs text-cyan-400 hover:bg-slate-800 transition-colors"
+            onClick={() => {
+              setSearchQuery("");
+              setSelectedCategory("all");
+              setStatusFilter("all");
+            }}
+            className="mt-4 px-3 py-1.5 rounded-lg border border-strong text-xs text-accent-primary hover:bg-surface-hover transition-colors"
           >
             Clear all filters
           </button>
         </div>
       ) : (
         <WorkflowTable
-          workflows={filteredWorkflows}
-          onToggleStatus={handleToggleStatus}
-          onDuplicate={handleDuplicate}
-          onExportJson={handleExportJson}
-          onDelete={handlePromptDelete} // Routed to confirmation prompt
-          onNavigateToWorkflows={handleResetFilters}
+          workflows={filtered}
+          canMutate={canMutate}
+          onToggleStatus={(id) => {
+            const template = data.byId(id);
+            if (!template) return;
+            // A PENDING draft must be read and approved, never switched on.
+            if (template.reviewStatus === "PENDING") {
+              setReviewTemplateId(id);
+              return;
+            }
+            void data.toggleActive(template);
+          }}
+          onDuplicate={(row) => {
+            const template = data.byId(row.id);
+            if (template) void data.duplicate(template);
+          }}
+          onExportJson={(row) => {
+            const template = data.byId(row.id);
+            if (template) data.exportJson(template);
+          }}
+          onDelete={setWorkflowToDelete}
+          onArchive={setWorkflowToArchive}
+          onPermanentDelete={canDelete ? setWorkflowToDeletePermanently : undefined}
+          onRename={(id, name) => {
+            const template = data.byId(id);
+            if (template) void data.rename(template, name);
+          }}
+          onNavigateToWorkflows={() => {
+            setSearchQuery("");
+            setSelectedCategory("all");
+            setStatusFilter("all");
+          }}
+          onReview={setReviewTemplateId}
           onSelectWorkflow={(workflowId) => onOpenBuilder?.(workflowId)}
         />
       )}
 
-      {/* Delete Confirmation Modal */}
       <ConfirmModal
-        isOpen={Boolean(workflowToDelete)}
-        title="Delete Workflow"
-        message={`Are you sure you want to delete "${workflowToDelete?.name}"? All associated trigger webhooks and scheduled jobs will be stopped permanently.`}
-        confirmLabel="Delete Workflow"
-        cancelLabel="Keep Workflow"
+        isOpen={workflowToDelete !== null}
+        title="Deactivate workflow"
+        message={`Deactivating “${
+          data.byId(workflowToDelete ?? "")?.name ?? ""
+        }” stops new runs. Its template, reviews and run history are kept — nothing is deleted.`}
+        confirmLabel="Deactivate"
+        cancelLabel="Keep active"
         variant="danger"
-        onConfirm={handleConfirmDelete}
+        onConfirm={() => {
+          const template = data.byId(workflowToDelete ?? "");
+          if (template) void data.remove(template);
+          setWorkflowToDelete(null);
+        }}
         onCancel={() => setWorkflowToDelete(null)}
       />
+
+      <ConfirmModal
+        isOpen={workflowToArchive !== null}
+        title="Archive workflow"
+        message={`Archiving “${
+          data.byId(workflowToArchive ?? "")?.name ?? ""
+        }” stops new runs and moves it out of this list. Its template, every version, its reviews and every run stay available in the Archived view — nothing is deleted.`}
+        confirmLabel="Archive"
+        cancelLabel="Keep workflow"
+        variant="danger"
+        onConfirm={() => {
+          const template = data.byId(workflowToArchive ?? "");
+          if (template) void data.archive(template);
+          setWorkflowToArchive(null);
+        }}
+        onCancel={() => setWorkflowToArchive(null)}
+      />
+
+      <ConfirmModal
+        isOpen={workflowToDeletePermanently !== null}
+        title="Permanently delete workflow"
+        message={`Permanently delete “${
+          data.byId(workflowToDeletePermanently ?? "")?.name ?? ""
+        }” and every version in this workflow? The workflow definitions will be removed. Historical executions, Audit records and generated documents will remain. This cannot be undone through the normal interface.`}
+        confirmLabel="Permanently delete"
+        cancelLabel="Cancel"
+        variant="danger"
+        onConfirm={() => {
+          const template = data.byId(workflowToDeletePermanently ?? "");
+          if (template) void data.permanentDelete(template);
+          setWorkflowToDeletePermanently(null);
+        }}
+        onCancel={() => setWorkflowToDeletePermanently(null)}
+      />
+
+      {reviewTemplateId && (
+        <TemplateReviewPanel
+          templateId={reviewTemplateId}
+          canApprove={can("template:approve")}
+          canEdit={can("template:edit")}
+          onEditTemplate={(id) => {
+            setReviewTemplateId(null);
+            onOpenBuilder?.(id);
+          }}
+          onClose={() => setReviewTemplateId(null)}
+          onChanged={(message) => {
+            data.setNotice(message);
+            data.refresh();
+            // Approval changes what the notification bell shows.
+            notifyWorkspaceChanged();
+          }}
+        />
+      )}
+
+      {isGenerateOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="bg-surface border border-subtle rounded-2xl w-[calc(100vw-2rem)] max-w-lg max-h-[90dvh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="p-4 border-b border-subtle flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-primary flex items-center gap-2">
+                <FiCpu className="w-4 h-4 text-accent-primary" />
+                Draft a template with AI
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsGenerateOpen(false);
+                  setTranscript([]);
+                }}
+                className="text-muted hover:text-primary p-1 rounded-lg hover:bg-surface-hover"
+                aria-label="Close"
+              >
+                <FiX className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 overflow-y-auto">
+              <p className="text-xs text-muted leading-relaxed">
+                Describe the workflow in your own words. The AI asks for details when
+                the request is unclear, and only drafts what you asked for. The draft is
+                saved as a pending, inactive template — a human must still approve it.
+              </p>
+
+              {transcript.length > 0 && (
+                <div className="max-h-56 overflow-y-auto space-y-2 rounded-lg border border-subtle bg-background p-3">
+                  {transcript.map((entry, index) => (
+                    <div
+                      key={index}
+                      className={`text-[11px] leading-relaxed ${
+                        entry.role === "user" ? "text-secondary" : "text-accent-primary"
+                      }`}
+                    >
+                      <span className="font-semibold uppercase tracking-wider text-[9px] mr-1.5">
+                        {entry.role === "user" ? "You" : "AI"}
+                      </span>
+                      {entry.text}
+                    </div>
+                  ))}
+                  {generating && (
+                    <p className="text-[11px] text-faint">Reading your request…</p>
+                  )}
+                </div>
+              )}
+
+              <textarea
+                value={prompt}
+                onChange={(event) => setPrompt(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                    void generate();
+                  }
+                }}
+                rows={4}
+                placeholder="e.g. A maintenance complaint workflow: review the complaint, validate the location and contact details, approve it, ask the officer to upload the signed form as a PDF for the AI to read, generate a reply letter, then notify the requester by email."
+                className="w-full bg-background border border-subtle rounded-lg px-3 py-2 text-xs text-primary placeholder:text-faint focus:outline-none focus:border-accent-primary/50"
+              />
+              {generateError && (
+                <p className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+                  {generateError}
+                </p>
+              )}
+              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsGenerateOpen(false);
+                    setTranscript([]);
+                  }}
+                  className="inline-flex min-h-11 w-full items-center justify-center px-3 py-2 rounded-lg border border-strong text-xs text-secondary hover:bg-surface-hover sm:w-auto"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void generate()}
+                  disabled={generating}
+                  className="inline-flex min-h-11 w-full items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast text-xs font-semibold disabled:opacity-50 sm:w-auto"
+                >
+                  {generating && (
+                    <span className="w-3.5 h-3.5 border-2 border-accent-contrast/40 border-t-accent-contrast rounded-full animate-spin" />
+                  )}
+                  {generating ? "Thinking…" : "Send"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
+
+function FiZapIcon() {
+  return <FiStar className="w-5 h-5 text-accent-primary" />;
+}
 
 export default WorkflowsView;

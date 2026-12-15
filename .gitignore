@@ -25,3 +25,30 @@ htmlcov/
 
 #Generic
 __pycache__/
+.venv/
+venv/
+
+# Local database dumps and generated documents
+backend/db/backups/
+backend/src/document_generators/**/case-*
+
+# --- Cleanup (Option A/B): generated, dependency & legacy artifacts ---
+node_modules/
+server/dist/
+template-module/
+_legacy/
+eng.traineddata
+logs/
+*.log
+.vscode/settings.json.local
+
+# Runtime-generated documents
+/backend/src/document_generators/managed/generated/
+
+# Local demo and generated output
+/output/
+/samples/
+/screenshots/
+
+# Tesseract language packs fetched by backend/scripts/fetch_ocr_languages.py
+backend/tessdata/

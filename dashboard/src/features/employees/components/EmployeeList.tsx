@@ -6,11 +6,12 @@ import {
   FiUserCheck,
   FiEye,
   FiEdit2,
-  FiKey,
   FiUserX,
 } from "react-icons/fi";
 import ActionMenu from "../../../components/ActionMenu";
+import { formatDateTime, timeAgo } from "../../../lib/format";
 
+/** UI role labels: the API's "operator" role is shown as "staff". */
 export type UserRole = "admin" | "staff" | "auditor";
 
 export interface Employee {
@@ -20,61 +21,36 @@ export interface Employee {
   role: UserRole;
   avatarInitials: string;
   joinedDate: string;
-  status: "active" | "inactive";
+  /** Live presence from the gateway: last activity within the 2-minute window. */
+  online: boolean;
+  /** Null means the member has never signed in through the gateway. */
+  lastSeenAt: string | null;
+  /** Invitation sent, not accepted yet — no presence to show. */
+  pending: boolean;
+  /** When the magic link stops working (only while pending). */
+  pendingExpiresAt: string | null;
+  /** When the invitation was sent (only while pending). */
+  invitedAt: string | null;
 }
 
 interface EmployeeListProps {
   employees?: Employee[];
   onEditRole?: (employee: Employee) => void;
-  onResetPassword?: (employee: Employee) => void;
+  /** Permanently deletes the account — there is nothing left to restore. */
   onRemoveEmployee?: (id: string) => void;
+  /** Cancels a pending invite; its magic link stops working immediately. */
+  onWithdrawInvite?: (employee: Employee) => void;
   onNavigateToEmployees?: () => void;
 }
 
-const defaultEmployees: Employee[] = [
-  {
-    id: "EMP-001",
-    name: "Amirul Rosazlan",
-    email: "amirul@axiomflow.internal",
-    role: "admin",
-    avatarInitials: "AR",
-    joinedDate: "Jan 2026",
-    status: "active",
-  },
-  {
-    id: "EMP-002",
-    name: "Sarah Chen",
-    email: "sarah.c@axiomflow.internal",
-    role: "staff",
-    avatarInitials: "SC",
-    joinedDate: "Mar 2026",
-    status: "active",
-  },
-  {
-    id: "EMP-003",
-    name: "Marcus Vance",
-    email: "m.vance@auditfirm.com",
-    role: "auditor",
-    avatarInitials: "MV",
-    joinedDate: "Jul 2026",
-    status: "inactive",
-  },
-  {
-    id: "EMP-004",
-    name: "Elena Rostova",
-    email: "elena.r@axiomflow.internal",
-    role: "staff",
-    avatarInitials: "ER",
-    joinedDate: "Aug 2026",
-    status: "active",
-  },
-];
-
+// UI-REGION: Team roster — role badge, live presence, and the per-row action
+// menu. The Access column is presence (green = active now, gray = offline),
+// not an account flag; revoked accounts are deleted and never listed.
 export const EmployeeList: React.FC<EmployeeListProps> = ({
-  employees = defaultEmployees,
+  employees = [],
   onEditRole,
-  onResetPassword,
   onRemoveEmployee,
+  onWithdrawInvite,
   onNavigateToEmployees,
 }) => {
   const [activeMenu, setActiveMenu] = useState<{
@@ -86,14 +62,14 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({
     switch (role) {
       case "admin":
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-rose-500/10 text-rose-400 border border-rose-500/20">
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-danger/10 text-danger border border-danger/20">
             <FiShield className="w-3 h-3" />
             Admin
           </span>
         );
       case "auditor":
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/10 text-amber-400 border border-amber-500/20">
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-warning/10 text-warning border border-warning/20">
             <FiEye className="w-3 h-3" />
             Auditor
           </span>
@@ -101,7 +77,7 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({
       case "staff":
       default:
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-accent-primary/10 text-accent-primary border border-accent-primary/20">
             <FiUserCheck className="w-3 h-3" />
             Staff
           </span>
@@ -110,133 +86,140 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({
   };
 
   return (
-    <div className="w-full bg-[#0f172a] border border-slate-800 rounded-xl overflow-hidden shadow-sm">
-      {/* Component Header */}
-      <div className="p-4 border-b border-slate-800 flex items-center justify-between">
+    <div className="w-full bg-surface border border-subtle rounded-xl overflow-hidden shadow-sm">
+      <div className="p-4 border-b border-subtle flex flex-wrap items-center justify-between gap-2">
         {onNavigateToEmployees ? (
           <button
             type="button"
             onClick={onNavigateToEmployees}
-            className="flex items-center gap-2 text-white hover:text-cyan-400 transition-colors group focus:outline-none"
+            className="flex items-center gap-2 text-primary hover:text-accent-primary transition-colors group focus:outline-none"
           >
-            <FiUsers className="text-cyan-400 w-4 h-4 group-hover:scale-110 transition-transform" />
+            <FiUsers className="text-accent-primary w-4 h-4 group-hover:scale-110 transition-transform" />
             <h3 className="text-sm font-semibold tracking-wide group-hover:underline">
-              Team Members & Roles
+              Team Members &amp; Roles
             </h3>
           </button>
         ) : (
-          <div className="flex items-center gap-2 text-white">
-            <FiUsers className="text-cyan-400 w-4 h-4" />
-            <h3 className="text-sm font-semibold tracking-wide">
-              Team Members & Roles
-            </h3>
+          <div className="flex items-center gap-2 text-primary">
+            <FiUsers className="text-accent-primary w-4 h-4" />
+            <h3 className="text-sm font-semibold tracking-wide">Team Members &amp; Roles</h3>
           </div>
         )}
-        <span className="text-xs text-slate-400">
-          {employees.length} Members
+        <span className="shrink-0 text-xs text-muted">
+          {employees.length} members
+          {employees.some((employee) => employee.pending)
+            ? ` · ${employees.filter((employee) => employee.pending).length} pending`
+            : ""}
         </span>
       </div>
 
-      {/* Employee Table */}
-      <div className="overflow-x-auto">
-        <table className="w-full text-left border-collapse">
+      <div className="overflow-x-auto overscroll-x-contain">
+        <p className="px-4 pt-2 text-[10px] text-faint md:hidden">
+          Swipe sideways to see every column.
+        </p>
+        <table className="w-full min-w-[720px] text-left border-collapse">
           <thead>
-            <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400 bg-slate-900/30">
-              <th className="py-3 px-4 font-medium">User ID</th>
+            <tr className="border-b border-subtle text-[11px] uppercase tracking-wider text-muted bg-surface-sunken/30">
+              <th className="py-3 px-4 font-medium">Member ID</th>
               <th className="py-3 px-4 font-medium">Employee</th>
               <th className="py-3 px-4 font-medium">Assigned Role</th>
-              <th className="py-3 px-4 font-medium">Status</th>
-              <th className="py-3 px-4 font-medium">Joined</th>
+              <th className="py-3 px-4 font-medium">Access</th>
               <th className="py-3 px-4 font-medium text-right">Actions</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-800/60 text-xs">
+          <tbody className="divide-y divide-subtle/60 text-xs">
             {employees.length === 0 ? (
               <tr>
-                <td colSpan={6} className="py-8 text-center text-slate-500">
+                <td colSpan={5} className="py-8 text-center text-faint">
                   No members found.
                 </td>
               </tr>
             ) : (
               employees.map((emp) => (
-                <tr
-                  key={emp.id}
-                  className="hover:bg-slate-900/40 transition-colors group"
-                >
-                  {/* ID */}
-                  <td className="py-3 px-4 font-mono text-[11px] text-slate-400">
-                    {emp.id}
+                <tr key={emp.id} className="hover:bg-surface-sunken/40 transition-colors group">
+                  <td className="py-3 px-4 font-mono text-[10px] text-muted">
+                    {emp.pending
+                      ? "—"
+                      : emp.id.length > 14
+                        ? `${emp.id.slice(0, 14)}…`
+                        : emp.id}
                   </td>
 
-                  {/* Name + Initials Avatar */}
                   <td className="py-3 px-4">
                     <div className="flex items-center gap-3">
-                      <div className="w-7 h-7 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center text-[10px] font-semibold text-slate-200">
+                      <div className="w-7 h-7 rounded-full bg-surface-hover border border-strong flex items-center justify-center text-[10px] font-semibold text-secondary">
                         {emp.avatarInitials}
                       </div>
-                      <div>
-                        <div className="font-medium text-slate-200 group-hover:text-white">
+                      <div className="min-w-0">
+                        <div className="truncate font-medium text-secondary group-hover:text-primary">
                           {emp.name}
                         </div>
-                        <div className="text-[11px] text-slate-500">
-                          {emp.email}
-                        </div>
+                        <div className="max-w-[220px] truncate text-[11px] text-faint">{emp.email}</div>
                       </div>
                     </div>
                   </td>
 
-                  {/* Role Badge */}
                   <td className="py-3 px-4">{getRoleBadge(emp.role)}</td>
 
-                  {/* Status Indicator */}
                   <td className="py-3 px-4">
-                    <span
-                      className={`inline-flex items-center gap-1.5 text-[11px] font-medium capitalize ${
-                        emp.status === "active"
-                          ? "text-emerald-400"
-                          : "text-slate-500"
-                      }`}
-                    >
+                    {emp.pending ? (
                       <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          emp.status === "active"
-                            ? "bg-emerald-400"
-                            : "bg-slate-500"
+                        title={`Invited ${emp.invitedAt ? timeAgo(emp.invitedAt) : "recently"} — expires ${
+                          emp.pendingExpiresAt
+                            ? formatDateTime(emp.pendingExpiresAt)
+                            : "in 2 hours"
                         }`}
-                      />
-                      {emp.status}
-                    </span>
+                        className="inline-flex items-center gap-1.5 text-[11px] font-medium text-warning"
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full bg-warning" />
+                        Pending
+                      </span>
+                    ) : (
+                      <span
+                        title={
+                          emp.online
+                            ? "Active now"
+                            : emp.lastSeenAt
+                              ? `Last seen ${timeAgo(emp.lastSeenAt)}`
+                              : "Has not signed in yet"
+                        }
+                        className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${
+                          emp.online ? "text-success" : "text-muted"
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            emp.online ? "bg-success" : "bg-faint"
+                          }`}
+                        />
+                        {emp.online ? "Active" : "Offline"}
+                      </span>
+                    )}
                   </td>
 
-                  {/* Joined Date */}
-                  <td className="py-3 px-4 text-slate-400">{emp.joinedDate}</td>
-
-                  {/* 3-Dots Action Trigger */}
                   <td className="py-3 px-4 text-right">
-                    <button
-                      type="button"
-                      aria-label={`Actions for ${emp.name}`}
-                      data-action-trigger="true"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (activeMenu?.employee.id === emp.id) {
-                          setActiveMenu(null);
-                          return;
-                        }
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        const menuWidth = 160;
-                        setActiveMenu({
-                          employee: emp,
-                          position: {
-                            top: rect.bottom + 6,
-                            left: rect.right - menuWidth,
-                          },
-                        });
-                      }}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
-                    >
-                      <FiMoreVertical className="w-4 h-4 pointer-events-none" />
-                    </button>
+                    {((emp.pending && onWithdrawInvite) ||
+                      (!emp.pending && (onEditRole || onRemoveEmployee))) && (
+                      <button
+                        type="button"
+                        aria-label={`Actions for ${emp.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (activeMenu?.employee.id === emp.id) {
+                            setActiveMenu(null);
+                            return;
+                          }
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setActiveMenu({
+                            employee: emp,
+                            position: { top: rect.bottom + 6, left: rect.right - 160 },
+                          });
+                        }}
+                        className="p-1.5 rounded-lg text-muted hover:text-secondary hover:bg-surface-hover transition-colors"
+                      >
+                        <FiMoreVertical className="w-4 h-4 pointer-events-none" />
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))
@@ -245,30 +228,37 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({
         </table>
       </div>
 
-      {/* Floating Action Menu */}
       {activeMenu && (
         <ActionMenu
-          isOpen={Boolean(activeMenu)}
+          isOpen
           position={activeMenu.position}
           onClose={() => setActiveMenu(null)}
-          options={[
-            {
-              label: "Modify Role",
-              icon: FiEdit2,
-              onClick: () => onEditRole?.(activeMenu.employee),
-            },
-            {
-              label: "Reset Password",
-              icon: FiKey,
-              onClick: () => onResetPassword?.(activeMenu.employee),
-            },
-            {
-              label: "Revoke Access",
-              icon: FiUserX,
-              variant: "danger",
-              onClick: () => onRemoveEmployee?.(activeMenu.employee.id),
-            },
-          ]}
+          options={
+            activeMenu.employee.pending
+              ? [
+                  {
+                    label: "Withdraw Invite",
+                    icon: FiUserX,
+                    variant: "danger" as const,
+                    onClick: () => onWithdrawInvite?.(activeMenu.employee),
+                  },
+                ]
+              : activeMenu.employee.role !== "admin"
+                ? [
+                    {
+                      label: "Modify Role",
+                      icon: FiEdit2,
+                      onClick: () => onEditRole?.(activeMenu.employee),
+                    },
+                    {
+                      label: "Revoke Access",
+                      icon: FiUserX,
+                      variant: "danger" as const,
+                      onClick: () => onRemoveEmployee?.(activeMenu.employee.id),
+                    },
+                  ]
+                : []
+          }
         />
       )}
     </div>

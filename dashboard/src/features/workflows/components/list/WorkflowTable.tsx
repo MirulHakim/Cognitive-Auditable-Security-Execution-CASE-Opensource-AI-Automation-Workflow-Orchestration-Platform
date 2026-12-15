@@ -1,16 +1,21 @@
 import React, { useState } from "react";
 import {
   FiMoreVertical,
+  FiEdit2,
   FiCopy,
   FiDownload,
   FiTrash2,
   FiArrowUp,
   FiArrowDown,
   FiZap,
+  FiEye,
+  FiArchive,
   FiChevronLeft,
   FiChevronRight,
 } from "react-icons/fi";
 import ActionMenu from "../../../../components/ActionMenu";
+import RenameModal from "../../../../components/RenameModal";
+import type { ReviewStatus } from "../../../../api/types";
 
 export interface WorkflowItem {
   id: string;
@@ -20,6 +25,14 @@ export interface WorkflowItem {
   lastRun: string;
   createdAt: string;
   triggerType: string;
+  /** Drives the review badge and blocks approving a rejected template. */
+  reviewStatus: ReviewStatus;
+  /** Highest version of this logical workflow; shown in the row description. */
+  version?: number;
+  /** How many stored versions share this workflow's lineage. */
+  versionCount?: number;
+  /** Archived rows appear only in the archived view and cannot be changed. */
+  archived?: boolean;
 }
 
 interface WorkflowTableProps {
@@ -28,26 +41,50 @@ interface WorkflowTableProps {
   onDuplicate: (workflow: WorkflowItem) => void;
   onExportJson: (workflow: WorkflowItem) => void;
   onDelete: (id: string) => void;
+  /** Archive handler — leaves the workflow out of the normal list, history kept. */
+  onArchive?: (id: string) => void;
+  /** Permanent Delete handler — removes the whole lineage, history kept. */
+  onPermanentDelete?: (id: string) => void;
+  /** Rename handler — when provided, a Rename item appears in the three-dots menu. */
+  onRename?: (workflowId: string, newName: string) => void;
   onSelectWorkflow?: (workflowId: string) => void;
   onNavigateToWorkflows: () => void;
+  /** Opens the review detail + version history for one template. */
+  onReview?: (workflowId: string) => void;
+  /**
+   * Mirrors the server's role matrix: auditors are read-only, so the status
+   * toggle and the mutation menu (rename/duplicate/delete) are not rendered.
+   */
+  canMutate?: boolean;
 }
 
 type SortField = "recent" | "name" | "status";
 
 const ITEMS_PER_PAGE = 5;
 
+// UI-REGION: Workflow table — sortable, paginated rows with inline status
+// toggles and the per-row action menu. Presentational: every mutation is
+// delegated to the parent's callbacks (which should call the API).
 export const WorkflowTable: React.FC<WorkflowTableProps> = ({
   workflows,
   onToggleStatus,
   onDuplicate,
   onExportJson,
   onDelete,
+  onArchive,
+  onPermanentDelete,
+  onRename,
   onNavigateToWorkflows,
+  onReview,
   onSelectWorkflow,
+  canMutate = true,
 }) => {
   const [sortField, setSortField] = useState<SortField>("recent");
   const [sortAsc, setSortAsc] = useState<boolean>(false);
   const [currentPage, setCurrentPage] = useState<number>(1);
+
+  // Target of the three-dots → Rename dialog.
+  const [renameTarget, setRenameTarget] = useState<WorkflowItem | null>(null);
 
   const [activeMenu, setActiveMenu] = useState<{
     item: WorkflowItem;
@@ -85,30 +122,30 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
   );
 
   return (
-    <div className="w-full bg-[#0f172a] border border-slate-800 rounded-xl overflow-hidden shadow-sm">
+    <div className="w-full bg-surface border border-subtle rounded-xl overflow-hidden shadow-sm">
       {/* Top Header Controls: Goes to list view via onNavigateToWorkflows */}
-      <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+      <div className="p-4 border-b border-subtle flex flex-wrap items-center justify-between gap-3">
         <button
           type="button"
           onClick={onNavigateToWorkflows}
-          className="flex items-center gap-2 text-white hover:text-cyan-400 transition-colors group focus:outline-none"
+          className="flex items-center gap-2 text-primary hover:text-accent-primary transition-colors group focus:outline-none"
         >
-          <FiZap className="text-cyan-400 w-4 h-4 group-hover:scale-110 transition-transform" />
+          <FiZap className="text-accent-primary w-4 h-4 group-hover:scale-110 transition-transform" />
           <h3 className="text-sm font-semibold tracking-wide group-hover:underline">
             Active Workflows ({workflows.length})
           </h3>
         </button>
 
-        <div className="flex items-center gap-2 text-xs">
-          <span className="text-slate-400">Sort by:</span>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-muted">Sort by:</span>
           {(["recent", "name", "status"] as SortField[]).map((field) => (
             <button
               key={field}
               onClick={() => handleSort(field)}
-              className={`capitalize px-2.5 py-1 rounded-md border transition-colors flex items-center gap-1 ${
+              className={`capitalize min-h-9 px-2.5 py-1 rounded-md border transition-colors flex items-center gap-1 ${
                 sortField === field
-                  ? "bg-cyan-500/10 border-cyan-500/30 text-cyan-400"
-                  : "border-slate-800 text-slate-400 hover:text-slate-200"
+                  ? "bg-accent-primary/10 border-accent-primary/30 text-accent-primary"
+                  : "border-subtle text-muted hover:text-secondary"
               }`}
             >
               {field}
@@ -124,10 +161,13 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
       </div>
 
       {/* Table */}
-      <div className="overflow-x-auto">
-        <table className="w-full text-left border-collapse">
+      <div className="overflow-x-auto overscroll-x-contain">
+        <p className="px-4 pt-2 text-[10px] text-faint md:hidden">
+          Swipe sideways to see every column.
+        </p>
+        <table className="w-full min-w-[680px] text-left border-collapse">
           <thead>
-            <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400 bg-slate-900/30">
+            <tr className="border-b border-subtle text-[11px] uppercase tracking-wider text-muted bg-surface-sunken/30">
               <th className="py-3 px-4 font-medium">Workflow</th>
               <th className="py-3 px-4 font-medium">Trigger</th>
               <th className="py-3 px-4 font-medium">Last Run</th>
@@ -135,10 +175,10 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
               <th className="py-3 px-4 font-medium text-right">Actions</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-800/60 text-xs">
+          <tbody className="divide-y divide-subtle/60 text-xs">
             {paginatedWorkflows.length === 0 ? (
               <tr>
-                <td colSpan={5} className="py-8 text-center text-slate-500">
+                <td colSpan={5} className="py-8 text-center text-faint">
                   No workflows found.
                 </td>
               </tr>
@@ -148,90 +188,130 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
                 return (
                   <tr
                     key={item.id}
-                    className="hover:bg-slate-900/40 transition-colors group"
+                    className="hover:bg-surface-sunken/40 transition-colors group"
                   >
-                    <td className="py-3 px-4">
-                      {/* Individual Workflow Item: Opens specific workflow via onSelectWorkflow */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (onSelectWorkflow) {
-                            onSelectWorkflow(item.id);
-                          } else {
-                            console.warn("onSelectWorkflow prop not provided to WorkflowTable");
-                          }
-                        }}
-                        className="font-medium text-slate-200 hover:text-cyan-400 hover:underline transition-colors text-left block"
-                      >
-                        {item.name}
-                      </button>
-                      <div className="text-[11px] text-slate-400 truncate max-w-xs">
+                    <td className="py-3 px-4 max-w-[280px]">
+                      {/* With onSelectWorkflow (Workflows page) the name opens
+                          the builder; without it (Dashboard) it renders as
+                          plain static text — no link hover affordances. */}
+                      {onSelectWorkflow ? (
+                        <button
+                          type="button"
+                          onClick={() => onSelectWorkflow(item.id)}
+                          className="font-medium text-secondary hover:text-accent-primary hover:underline transition-colors text-left block max-w-full truncate"
+                        >
+                          {item.name}
+                        </button>
+                      ) : (
+                        <span className="font-medium text-secondary text-left block select-none truncate">
+                          {item.name}
+                        </span>
+                      )}
+                      <div className="text-[11px] text-muted truncate max-w-xs">
                         {item.description}
                       </div>
                     </td>
 
                     <td className="py-3 px-4">
-                      <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 text-[11px]">
+                      <span className="px-2 py-0.5 rounded bg-surface-hover border border-strong text-secondary text-[11px]">
                         {item.triggerType}
                       </span>
                     </td>
 
-                    <td className="py-3 px-4 text-slate-400">{item.lastRun}</td>
+                    <td className="py-3 px-4 text-muted">{item.lastRun}</td>
 
                     <td className="py-3 px-4">
                       <div className="flex items-center gap-2.5">
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-label={`Toggle status for ${item.name}`}
-                          aria-checked={isActive}
-                          onClick={() => onToggleStatus(item.id)}
-                          className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
-                            isActive ? "bg-cyan-500" : "bg-slate-700"
-                          }`}
-                        >
-                          <span
-                            className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                              isActive ? "translate-x-4" : "translate-x-0"
+                        {item.archived && (
+                          <span className="px-1.5 py-0.5 rounded-full border border-strong bg-surface-hover text-[10px] font-medium text-muted">
+                            Archived
+                          </span>
+                        )}
+                        {canMutate && !item.archived && item.reviewStatus !== "REJECTED" && (
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-label={`Toggle status for ${item.name}`}
+                            aria-checked={isActive}
+                            onClick={() => onToggleStatus(item.id)}
+                            className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
+                              isActive ? "bg-accent-primary" : "bg-strong"
                             }`}
-                          />
-                        </button>
+                          >
+                            <span
+                              className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
+                                isActive ? "translate-x-4" : "translate-x-0"
+                              }`}
+                            />
+                          </button>
+                        )}
                         <span
                           className={`text-xs font-medium capitalize select-none ${
-                            isActive ? "text-emerald-400" : "text-rose-400"
+                            !canMutate || item.archived
+                              ? "text-muted"
+                              : isActive
+                                ? "text-success"
+                                : "text-danger"
                           }`}
                         >
-                          {item.status}
+                          {item.archived ? "archived" : item.status}
                         </span>
+                        {item.reviewStatus === "PENDING" && (
+                          <span className="px-1.5 py-0.5 rounded-full border border-warning/40 bg-warning/10 text-[10px] font-medium text-warning">
+                            Review needed
+                          </span>
+                        )}
+                        {item.reviewStatus === "REJECTED" && (
+                          <span
+                            title="A rejected template cannot be approved"
+                            className="px-1.5 py-0.5 rounded-full border border-danger/40 bg-danger/10 text-[10px] font-medium text-danger"
+                          >
+                            Rejected
+                          </span>
+                        )}
                       </div>
                     </td>
 
                     <td className="py-3 px-4 text-right">
-                      <button
-                        type="button"
-                        aria-label={`Actions for ${item.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
+                      <div className="flex items-center justify-end gap-1.5">
+                      {onReview && (
+                        <button
+                          type="button"
+                          onClick={() => onReview(item.id)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-subtle text-[11px] text-secondary hover:bg-surface-hover hover:text-primary transition-colors"
+                        >
+                          <FiEye className="w-3 h-3" />
+                          Review
+                        </button>
+                      )}
+                      {canMutate && (
+                        <button
+                          type="button"
+                          aria-label={`Actions for ${item.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
 
-                          if (activeMenu?.item.id === item.id) {
-                            setActiveMenu(null);
-                            return;
-                          }
+                            if (activeMenu?.item.id === item.id) {
+                              setActiveMenu(null);
+                              return;
+                            }
 
-                          const rect = e.currentTarget.getBoundingClientRect();
-                          const menuWidth = 160;
-                          const top = rect.bottom + 6;
-                          const left = rect.right - menuWidth;
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const menuWidth = 160;
+                            const top = rect.bottom + 6;
+                            const left = rect.right - menuWidth;
 
-                          setActiveMenu({
-                            item,
-                            position: { top, left },
-                          });
-                        }}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
-                      >
-                        <FiMoreVertical className="w-4 h-4 pointer-events-none" />
-                      </button>
+                            setActiveMenu({
+                              item,
+                              position: { top, left },
+                            });
+                          }}
+                          className="p-1.5 rounded-lg text-muted hover:text-secondary hover:bg-surface-hover transition-colors"
+                        >
+                          <FiMoreVertical className="w-4 h-4 pointer-events-none" />
+                        </button>
+                      )}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -243,22 +323,22 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
 
       {/* Pagination Footer */}
       {workflows.length > ITEMS_PER_PAGE && (
-        <div className="px-4 py-3 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
+        <div className="px-4 py-3 border-t border-subtle flex flex-col gap-2 text-xs text-muted sm:flex-row sm:items-center sm:justify-between">
           <span>
-            Showing <strong className="text-slate-200">{startIndex + 1}</strong>{" "}
+            Showing <strong className="text-secondary">{startIndex + 1}</strong>{" "}
             to{" "}
-            <strong className="text-slate-200">
+            <strong className="text-secondary">
               {Math.min(startIndex + ITEMS_PER_PAGE, workflows.length)}
             </strong>{" "}
-            of <strong className="text-slate-200">{workflows.length}</strong>
+            of <strong className="text-secondary">{workflows.length}</strong>
           </span>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               disabled={currentPage === 1}
               onClick={() => setCurrentPage((prev) => Math.max(prev - 1, 1))}
-              className="p-1.5 rounded-md border border-slate-800 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-slate-300 disabled:cursor-not-allowed transition-colors"
+              className="p-1.5 rounded-md border border-subtle text-secondary hover:bg-surface-hover hover:text-primary disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-secondary disabled:cursor-not-allowed transition-colors"
               aria-label="Previous Page"
             >
               <FiChevronLeft className="w-4 h-4" />
@@ -271,8 +351,8 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
                 onClick={() => setCurrentPage(page)}
                 className={`min-w-7 h-7 px-2 rounded-md text-xs font-medium border transition-colors ${
                   currentPage === page
-                    ? "bg-cyan-500/10 border-cyan-500/30 text-cyan-400"
-                    : "border-slate-800 text-slate-400 hover:text-white hover:bg-slate-800"
+                    ? "bg-accent-primary/10 border-accent-primary/30 text-accent-primary"
+                    : "border-subtle text-muted hover:text-primary hover:bg-surface-hover"
                 }`}
               >
                 {page}
@@ -285,7 +365,7 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
               onClick={() =>
                 setCurrentPage((prev) => Math.min(prev + 1, totalPages))
               }
-              className="p-1.5 rounded-md border border-slate-800 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-slate-300 disabled:cursor-not-allowed transition-colors"
+              className="p-1.5 rounded-md border border-subtle text-secondary hover:bg-surface-hover hover:text-primary disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-secondary disabled:cursor-not-allowed transition-colors"
               aria-label="Next Page"
             >
               <FiChevronRight className="w-4 h-4" />
@@ -301,6 +381,31 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
           position={activeMenu.position}
           onClose={() => setActiveMenu(null)}
           options={[
+            ...(onReview
+              ? [
+                  {
+                    label: "Review & version history",
+                    icon: FiEye,
+                    onClick: () => {
+                      onReview?.(activeMenu.item.id);
+                      setActiveMenu(null);
+                    },
+                  },
+                ]
+              : []),
+            // An approved template is frozen: renaming it needs a new version.
+            ...(onRename && activeMenu.item.reviewStatus !== "APPROVED"
+              ? [
+                  {
+                    label: "Rename",
+                    icon: FiEdit2,
+                    onClick: () => {
+                      setRenameTarget(activeMenu.item);
+                      setActiveMenu(null);
+                    },
+                  },
+                ]
+              : []),
             {
               label: "Duplicate",
               icon: FiCopy,
@@ -311,13 +416,61 @@ export const WorkflowTable: React.FC<WorkflowTableProps> = ({
               icon: FiDownload,
               onClick: () => onExportJson(activeMenu.item),
             },
-            {
-              label: "Delete",
-              icon: FiTrash2,
-              variant: "danger",
-              onClick: () => onDelete(activeMenu.item.id),
-            },
+            // Only an approved template can be deactivated or archived; a
+            // draft waits for review instead (P3.2 F6). Deactivate keeps the
+            // workflow in this list; Archive moves it to the archived view.
+            ...(activeMenu.item.reviewStatus === "APPROVED" && !activeMenu.item.archived
+              ? [
+                  {
+                    label: "Deactivate",
+                    icon: FiTrash2,
+                    onClick: () => onDelete(activeMenu.item.id),
+                  },
+                ]
+              : []),
+            ...(onArchive &&
+            activeMenu.item.reviewStatus === "APPROVED" &&
+            !activeMenu.item.archived
+              ? [
+                  {
+                    label: "Archive",
+                    icon: FiArchive,
+                    variant: "danger" as const,
+                    onClick: () => {
+                      onArchive(activeMenu.item.id);
+                      setActiveMenu(null);
+                    },
+                  },
+                ]
+              : []),
+            ...(onPermanentDelete
+              ? [
+                  {
+                    label: "Permanently Delete",
+                    icon: FiTrash2,
+                    variant: "danger" as const,
+                    onClick: () => {
+                      onPermanentDelete(activeMenu.item.id);
+                      setActiveMenu(null);
+                    },
+                  },
+                ]
+              : []),
           ]}
+        />
+      )}
+
+      {/* Rename Dialog (three-dots menu → Rename) — mounted per-open so the
+          draft always seeds from the selected workflow's current name. */}
+      {renameTarget && (
+        <RenameModal
+          isOpen
+          initialValue={renameTarget.name}
+          onSubmit={(newName) => {
+            onRename?.(renameTarget.id, newName);
+            setRenameTarget(null);
+          }}
+          onCancel={() => setRenameTarget(null)}
         />
       )}
     </div>

@@ -1,15 +1,9 @@
 import React, { useState } from "react";
 import {
-  FiLock,
-  FiMail,
-  FiUser,
-  FiArrowRight,
   FiShield,
-  FiAlertCircle,
   FiArrowLeft,
   FiCheckCircle,
 } from "react-icons/fi";
-import { FcGoogle } from "react-icons/fc";
 
 interface SignUpProps {
   // If an invite token exists in URL or props, the form locks to that email & role
@@ -19,80 +13,83 @@ interface SignUpProps {
   onNavigateToLogin: () => void;
 }
 
+/** Official Google "G" mark (4-color) for the enterprise SSO button. */
+const GoogleGIcon: React.FC<{ className?: string }> = ({
+  className = "w-4 h-4",
+}) => (
+  <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+    <path
+      fill="#4285F4"
+      d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.27-4.74 3.27-8.1z"
+    />
+    <path
+      fill="#34A853"
+      d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M5.84 14.1c-.22-.66-.35-1.36-.35-2.1s.13-1.44.35-2.1V7.06H2.18A10.97 10.97 0 0 0 1 12c0 1.77.43 3.45 1.18 4.94l3.66-2.84z"
+    />
+    <path
+      fill="#EA4335"
+      d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
+    />
+  </svg>
+);
+
 export const SignUp: React.FC<SignUpProps> = ({
   inviteToken,
   isInitialAdminSetup = true, // Default to true for prototyping initial setup
   onSignUpSuccess,
   onNavigateToLogin,
 }) => {
-  const [fullName, setFullName] = useState("");
-  const [email, setEmail] = useState(
-    inviteToken ? "invited.colleague@axiomflow.internal" : "",
-  );
-  const [password, setPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [isAuthing, setIsAuthing] = useState(false);
 
   // If invited, role is predetermined by the inviter; if initial admin, it's admin
   const assignedRole: "admin" | "staff" | "auditor" = isInitialAdminSetup
     ? "admin"
     : "staff";
 
-  const handleSignUpSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-
-    if (!fullName || !email || !password || !confirmPassword) {
-      setError("Please fill in all fields.");
-      return;
-    }
-
-    if (password !== confirmPassword) {
-      setError("Passwords do not match.");
-      return;
-    }
-
-    if (password.length < 8) {
-      setError("Password must be at least 8 characters long.");
-      return;
-    }
-
-    // =========================================================================
-    // TODO: BACKEND SIGN-UP & INVITATION VALIDATION LOGIC
-    // 1. If isInitialAdminSetup:
-    //    - Verify instance DB has 0 admins.
-    //    - Hash password and create Root Admin user (role: 'admin').
-    // 2. If inviteToken:
-    //    - POST /api/auth/register-invite with { token, fullName, password }
-    //    - Verify token is valid & not expired.
-    //    - Consume token and create user with the assigned role from DB.
-    // 3. Return session/JWT cookie.
-    // =========================================================================
-
-    // Prototyping mock: Route into dashboard with the target role
-    onSignUpSuccess(assignedRole);
-  };
-
+  // TODO[BACKEND]: Google Workspace SSO integration point — start the Google
+  // OAuth 2.0 flow here (Google Identity Services popup or redirect), send the
+  // authorization code plus the invite token / initial-admin flag to
+  // POST /api/auth/google on Express, then extract the JWT access token from
+  // the backend response (res.data.token) and store it before calling
+  // onSignUpSuccess with the role claim decoded from that JWT.
   const handleGoogleSignUp = () => {
+    if (isAuthing) return;
+    setIsAuthing(true);
+
     // =========================================================================
-    // TODO: GOOGLE SSO LINKING
-    // 1. If initial admin: Link Google ID to primary Root Admin.
-    // 2. If inviteToken: Link Google ID to the specific invited email address.
+    // TODO: GOOGLE OAUTH + PROVISIONING LOGIC
+    // 1. Trigger OAuth2 popup or redirect flow with the Google provider.
+    // 2. If initial admin: link the Google ID to the primary Root Admin, but
+    //    only while the instance database still has zero admins.
+    // 3. If inviteToken: verify the token is valid & unexpired, then link the
+    //    Google ID to the invited corporate address and consume the token.
+    // 4. Whitelist check: reject personal Google accounts; only corporate
+    //    domain accounts or invited users may enter.
     // =========================================================================
-    onSignUpSuccess(assignedRole);
+
+    // Prototyping mock: brief Google Workspace round-trip, then enter with the
+    // target role.
+    window.setTimeout(() => {
+      setIsAuthing(false);
+      onSignUpSuccess(assignedRole);
+    }, 1600);
   };
 
   return (
-    <div className="h-screen w-screen bg-[#0b0f19] flex items-center justify-center p-4 select-none relative overflow-hidden">
+    <div className="h-screen w-screen bg-background flex items-center justify-center p-4 select-none relative overflow-hidden">
       {/* Background Ambience */}
-      <div className="absolute top-1/4 left-1/2 -translate-x-1/2 w-96 h-96 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
+      <div className="absolute top-1/4 left-1/2 -translate-x-1/2 w-96 h-96 bg-accent-primary/10 rounded-full blur-3xl pointer-events-none" />
 
-      <div className="w-full max-w-md bg-[#0f172a] border border-slate-800 rounded-2xl shadow-2xl p-8 relative z-10">
+      <div className="w-full max-w-md bg-surface border border-subtle rounded-2xl shadow-2xl p-8 relative z-10">
         {/* Back to Login link */}
         <button
           type="button"
           onClick={onNavigateToLogin}
-          className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-cyan-400 transition-colors mb-6"
+          className="inline-flex items-center gap-1.5 text-xs text-muted hover:text-accent-primary transition-colors mb-6"
         >
           <FiArrowLeft className="w-3.5 h-3.5" />
           <span>Back to sign in</span>
@@ -100,15 +97,15 @@ export const SignUp: React.FC<SignUpProps> = ({
 
         {/* Header */}
         <div className="text-center mb-6">
-          <div className="inline-flex h-12 w-12 rounded-xl bg-cyan-500 items-center justify-center font-bold text-slate-950 shadow-lg shadow-cyan-500/20 mb-3 text-lg">
+          <div className="inline-flex h-12 w-12 rounded-xl bg-accent-primary items-center justify-center font-bold text-accent-contrast shadow-lg shadow-accent-primary/40 mb-3 text-lg">
             C
           </div>
-          <h2 className="text-xl font-bold text-white tracking-tight">
+          <h2 className="text-xl font-bold text-primary tracking-tight">
             {isInitialAdminSetup
               ? "Initialize Instance Admin"
               : "Accept Invitation & Register"}
           </h2>
-          <p className="text-xs text-slate-400 mt-1">
+          <p className="text-xs text-muted mt-1">
             {isInitialAdminSetup
               ? "Configure the primary root account for this CASE deployment."
               : "Complete your profile to join your workspace team."}
@@ -118,130 +115,56 @@ export const SignUp: React.FC<SignUpProps> = ({
         {/* Setup Badge */}
         <div className="mb-5 flex justify-center">
           {isInitialAdminSetup ? (
-            <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-cyan-400 bg-cyan-500/10 px-3 py-1 rounded-full border border-cyan-500/20">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-accent-primary bg-accent-primary/10 px-3 py-1 rounded-full border border-accent-primary/20">
               <FiShield className="w-3.5 h-3.5" />
               <span>Role: Primary Host Admin</span>
             </div>
           ) : (
-            <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-full border border-emerald-500/20">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-success bg-success/10 px-3 py-1 rounded-full border border-success/20">
               <FiCheckCircle className="w-3.5 h-3.5" />
               <span>Invited as: {assignedRole.toUpperCase()}</span>
             </div>
           )}
         </div>
 
-        {/* Error Alert */}
-        {error && (
-          <div className="mb-4 p-3 bg-rose-500/10 border border-rose-500/20 rounded-lg flex items-center gap-2 text-rose-400 text-xs">
-            <FiAlertCircle className="w-4 h-4 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        {/* Registration Form */}
-        <form onSubmit={handleSignUpSubmit} className="space-y-3.5">
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">
-              Full Legal Name
-            </label>
-            <div className="relative">
-              <FiUser className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                required
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                placeholder="Amirul Hakimi"
-                className="w-full bg-slate-900 border border-slate-800 rounded-lg pl-9 pr-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500 transition-colors"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">
-              Corporate Email Address
-            </label>
-            <div className="relative">
-              <FiMail className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="email"
-                required
-                disabled={Boolean(inviteToken)} // Invited email is fixed by admin token
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="admin@axiomflow.internal"
-                className={`w-full bg-slate-900 border border-slate-800 rounded-lg pl-9 pr-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500 transition-colors ${
-                  inviteToken ? "opacity-60 cursor-not-allowed" : ""
-                }`}
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">
-              Password
-            </label>
-            <div className="relative">
-              <FiLock className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••••••"
-                className="w-full bg-slate-900 border border-slate-800 rounded-lg pl-9 pr-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500 transition-colors"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">
-              Confirm Password
-            </label>
-            <div className="relative">
-              <FiLock className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="password"
-                required
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="••••••••••••"
-                className="w-full bg-slate-900 border border-slate-800 rounded-lg pl-9 pr-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500 transition-colors"
-              />
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            className="w-full py-2.5 px-4 mt-2 bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-semibold text-xs rounded-lg transition-all shadow-md shadow-cyan-400/20 flex items-center justify-center gap-2 active:scale-[0.99]"
-          >
-            <span>
-              {isInitialAdminSetup
-                ? "Initialize & Launch Platform"
-                : "Complete Registration"}
-            </span>
-            <FiArrowRight className="w-3.5 h-3.5 stroke-[2.5]" />
-          </button>
-        </form>
-
-        {/* Google SSO Alternative */}
-        <div className="relative my-5 text-center">
-          <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-slate-800" />
-          </div>
-          <span className="relative bg-[#0f172a] px-2 text-[10px] uppercase font-semibold text-slate-500">
-            or connect with
-          </span>
-        </div>
-
+        {/* Google Workspace OAuth — the only way to provision an account */}
         <button
           type="button"
           onClick={handleGoogleSignUp}
-          className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800/80 border border-slate-800 hover:border-slate-700 text-slate-200 font-medium text-xs rounded-lg transition-colors flex items-center justify-center gap-2.5"
+          disabled={isAuthing}
+          aria-busy={isAuthing}
+          className="w-full py-3 px-4 bg-white hover:bg-[#f8f9fa] active:bg-[#f1f3f4] disabled:cursor-wait border border-[#dadce0] rounded-lg font-medium text-sm text-[#3c4043] shadow-sm transition-colors flex items-center justify-center gap-3"
         >
-          <FcGoogle className="w-4 h-4" />
-          <span>Sign up with Google</span>
+          {isAuthing ? (
+            <>
+              <span className="w-4 h-4 border-2 border-[#dadce0] border-t-[#3c4043] rounded-full animate-spin" />
+              <span>Authenticating via Google Workspace...</span>
+            </>
+          ) : (
+            <>
+              <GoogleGIcon className="w-[18px] h-[18px]" />
+              <span>Sign in with Google</span>
+            </>
+          )}
         </button>
+
+        {/* Access policy copy */}
+        <p className="mt-4 text-center text-[11px] text-muted leading-relaxed">
+          Provisioning is restricted to whitelisted corporate Google accounts
+          and users holding a valid invitation — personal Google accounts are
+          not permitted.
+        </p>
+
+        {/* Invitation lock notice */}
+        {inviteToken && (
+          <p className="mt-3 text-center text-[11px] text-muted leading-relaxed">
+            This invitation is locked to{" "}
+            <span className="text-secondary font-medium">
+              invited.colleague@axiomflow.internal
+            </span>{" "}
+            — sign in with that Google account.
+          </p>
+        )}
       </div>
     </div>
   );
