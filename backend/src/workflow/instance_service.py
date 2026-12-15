@@ -112,6 +112,16 @@ def working_copy_changes(
     return changes or ["steps.layout"]
 
 
+def _working_copy_hash(steps: list[dict[str, Any]]) -> str:
+    """Canonical hash of this run's executable working copy.
+
+    The optional template purpose belongs to the template hash used for
+    matching and template immutability. A run snapshot stores only steps, so
+    Gate 1 approval and execution hash those same steps with the same rules.
+    """
+    return compute_template_hash(steps)
+
+
 def execution_id_of(value: str) -> str:
     """Normalise the id Ingress supplied; it becomes the instance and thread id."""
     try:
@@ -851,8 +861,10 @@ class InstanceService:
                 )
 
         steps = [step_to_json(item) for item in template["steps"]]
-        template_hash = template.get("templateHash") or compute_template_hash(steps)
-        executed_hash = compute_template_hash(steps)
+        source_hash = template.get("templateHash") or compute_template_hash(
+            steps, template.get("purpose")
+        )
+        working_copy_hash = _working_copy_hash(steps)
 
         async with self._db.transaction() as tx:
             if tx is not None:
@@ -883,8 +895,10 @@ class InstanceService:
                     )
                 template = current
                 steps = [step_to_json(item) for item in template["steps"]]
-                template_hash = template.get("templateHash") or compute_template_hash(steps)
-                executed_hash = compute_template_hash(steps)
+                source_hash = template.get("templateHash") or compute_template_hash(
+                    steps, template.get("purpose")
+                )
+                working_copy_hash = _working_copy_hash(steps)
             if source == "WEB_APP" and tx is not None:
                 # Start Node design revision 4 §2/§4: one active manual run per
                 # operator per template. The advisory lock, the lookup and the
@@ -904,8 +918,8 @@ class InstanceService:
                     steps=steps,
                     input_data=dict(case_input or {}),
                     created_by=user.user_id,
-                    approved_template_hash=template_hash,
-                    executed_template_hash=executed_hash,
+                    approved_template_hash=working_copy_hash,
+                    executed_template_hash=working_copy_hash,
                     source=source,
                     instance_id=instance_id,
                     ai_decision=ai_decision,
@@ -956,7 +970,7 @@ class InstanceService:
                         "ai_template_id": ai_template_id,
                         "template_id": template["templateId"],
                         "template_version": template["version"],
-                        "source_template_hash": template_hash,
+                        "source_template_hash": source_hash,
                     },
                     session=tx,
                 )
@@ -969,7 +983,7 @@ class InstanceService:
                     "template_version": template["version"],
                     "working_copy_id": instance["instanceId"],
                     "revision": 0,
-                    "content_hash": executed_hash,
+                    "content_hash": working_copy_hash,
                 },
                 source=source,
                 session=tx,
@@ -1048,8 +1062,8 @@ class InstanceService:
                     {"structural": [], "businessRules": issues},
                 )
             edited = normalise_steps(steps)
-            previous_hash = compute_template_hash(instance["steps"])
-            content_hash = compute_template_hash(edited)
+            previous_hash = _working_copy_hash(instance["steps"])
+            content_hash = _working_copy_hash(edited)
             if content_hash == previous_hash:
                 # Nothing that runs changed (e.g. nodes were only moved).
                 return await self.detail(instance_id)
@@ -1167,7 +1181,7 @@ class InstanceService:
                 # §S2: the working copy must still be the content Gate 1
                 # approves. The row is locked here, so nothing can change it
                 # between this check and the resume that follows the commit.
-                working_copy_hash = compute_template_hash(instance["steps"])
+                working_copy_hash = _working_copy_hash(instance["steps"])
                 if instance["approvedTemplateHash"] != working_copy_hash:
                     # Only identifiers, hashes and a reason code: never the
                     # template content itself.
