@@ -65,6 +65,8 @@ async def test_timeout_falls_back_to_the_grounded_lexical_result() -> None:
     assert result.status == baseline.status
     assert result.template_id == baseline.template_id
     assert result.method == TOKEN_METHOD
+    # The run view can say keyword matching chose because the model timed out.
+    assert result.fallback_reason == "OLLAMA_TIMEOUT"
 
 
 @pytest.mark.anyio
@@ -73,6 +75,7 @@ async def test_unavailable_model_cannot_invent_a_choice() -> None:
 
     assert result.status == NO_MATCH
     assert result.template_id is None
+    assert result.fallback_reason == "OLLAMA_UNAVAILABLE"
 
 
 @pytest.mark.anyio

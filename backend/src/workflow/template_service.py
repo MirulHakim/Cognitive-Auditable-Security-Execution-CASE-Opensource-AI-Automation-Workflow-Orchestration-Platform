@@ -141,6 +141,8 @@ def _score_fields(match: MatchResult) -> dict[str, Any]:
         "lexicalSimilarity": match.similarity,
         "matchedTerms": match.matched_terms,
         "ambiguous": match.ambiguous,
+        # Set only when the model call failed and keyword matching decided.
+        "fallbackReason": match.fallback_reason,
     }
 
 

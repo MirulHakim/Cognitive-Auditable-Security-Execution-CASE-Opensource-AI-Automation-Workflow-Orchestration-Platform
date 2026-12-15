@@ -84,6 +84,10 @@ def ai_decision_of(decision: Mapping[str, Any]) -> dict[str, Any]:
         "lexicalSimilarity": decision.get("lexicalSimilarity"),
         "matchedTerms": decision.get("matchedTerms"),
         "ambiguous": bool(decision.get("ambiguous")),
+        # Set only when keyword matching decided because the model call raised
+        # LlmUnavailable (e.g. OLLAMA_TIMEOUT, OLLAMA_UNAVAILABLE). Null when
+        # the AI answered.
+        "fallbackReason": decision.get("fallbackReason"),
     }
 
 

@@ -39,7 +39,7 @@ import json
 import logging
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Iterable
 
 from .budget import (
@@ -347,6 +347,10 @@ class MatchResult:
     similarity: str | None = None
     matched_terms: int | None = None
     ambiguous: bool = False
+    # Set only when the model call raised LlmUnavailable (timeout, outage,
+    # missing SDK, unusable answer) and the keyword score decided instead. The
+    # run view uses the reason code to explain the outage. Null otherwise.
+    fallback_reason: str | None = None
 
     @property
     def matched(self) -> bool:
@@ -875,7 +879,7 @@ async def match_template(
         )
     except LlmUnavailable as exc:
         logger.info("template.match.fallback reason=%s", exc.reason_code)
-        return baseline
+        return replace(baseline, fallback_reason=exc.reason_code)
 
     if not isinstance(raw, dict):
         return baseline

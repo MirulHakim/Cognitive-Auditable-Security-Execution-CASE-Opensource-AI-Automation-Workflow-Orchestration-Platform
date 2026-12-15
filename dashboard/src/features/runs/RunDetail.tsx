@@ -21,7 +21,7 @@ import {
   FiShield,
   FiDownload,
 } from "react-icons/fi";
-import { reasonText } from "./reasonCodes";
+import { fallbackText, reasonText } from "./reasonCodes";
 import {
   cancelInstance,
   downloadInstanceDocument,
@@ -210,6 +210,8 @@ const AiDecisionCard: React.FC<{ decision: AiDecision; templateName: string }> =
   templateName,
 }) => {
   const byKeywords = decision.method === "TOKENS";
+  // Shown only when keyword matching decided because the model call failed.
+  const fallbackNotice = byKeywords ? fallbackText(decision.fallbackReason) : null;
   const basis =
     decision.confidenceBasis ?? (byKeywords ? "LEXICAL_SIMILARITY" : "MODEL_ESTIMATE");
   const modelScore = scoreText(decision.modelConfidence ?? (byKeywords ? null : decision.confidence));
@@ -337,6 +339,14 @@ const AiDecisionCard: React.FC<{ decision: AiDecision; templateName: string }> =
         <p className="mt-2 text-xs text-secondary">
           <span className="font-semibold">Why: </span>
           {decision.explanation}
+        </p>
+      )}
+      {fallbackNotice && (
+        <p
+          data-testid="ai-fallback-note"
+          className="mt-2 rounded-md border border-warning/30 bg-warning/10 p-2 text-xs text-warning"
+        >
+          {fallbackNotice}
         </p>
       )}
     </div>

@@ -22,3 +22,25 @@ export function reasonText(
   if (!code) return null;
   return REASON_TEXT[code] ?? fallback ?? null;
 }
+
+/**
+ * Plain words for why keyword matching decided because the model call failed.
+ * The codes come from the AI client's failure reasons. An unknown code is
+ * never printed as-is: it gets a safe sentence.
+ */
+const FALLBACK_TEXT: Record<string, string> = {
+  OLLAMA_UNAVAILABLE:
+    "The AI model was not reachable, so keyword matching chose this workflow instead.",
+  OLLAMA_TIMEOUT:
+    "The AI model took too long to answer, so keyword matching chose this workflow instead.",
+  OLLAMA_SDK_MISSING:
+    "The AI client is not installed on this server, so keyword matching chose this workflow instead.",
+};
+const FALLBACK_UNKNOWN =
+  "The AI model did not give a usable answer, so keyword matching chose this workflow instead.";
+
+/** The outage note for a keyword fallback, or null when the AI answered. */
+export function fallbackText(code: string | null | undefined): string | null {
+  if (!code) return null;
+  return FALLBACK_TEXT[code] ?? FALLBACK_UNKNOWN;
+}

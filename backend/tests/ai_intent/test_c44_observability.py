@@ -59,6 +59,21 @@ def test_a_drafted_decision_keeps_the_refusal_reason() -> None:
     assert decision["noMatchExplanation"] == "No template fits."
 
 
+def test_a_keyword_fallback_keeps_the_model_failure_reason() -> None:
+    decision = ai_decision_of(
+        {
+            "confidence": "0.25",
+            "explanation": "Chosen by keyword overlap.",
+            "intentLabel": None,
+            "method": "TOKENS",
+            "fallbackReason": "OLLAMA_TIMEOUT",
+        }
+    )
+
+    assert decision["fallbackReason"] == "OLLAMA_TIMEOUT"
+    assert decision["method"] == "TOKENS"
+
+
 def test_the_reason_code_is_a_code_not_free_text() -> None:
     decision = ai_decision_of({"reason": "BELOW_THRESHOLD"})
     assert decision["reasonCode"] == "BELOW_THRESHOLD"

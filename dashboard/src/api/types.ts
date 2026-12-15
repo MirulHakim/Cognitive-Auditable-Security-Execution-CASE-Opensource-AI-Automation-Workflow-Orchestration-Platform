@@ -469,6 +469,11 @@ export interface AiDecision {
    */
   reasonCode?: string | null;
   /**
+   * Set only when keyword matching chose because the model call failed (for
+   * example OLLAMA_UNAVAILABLE or OLLAMA_TIMEOUT). Null when the AI answered.
+   */
+  fallbackReason?: string | null;
+  /**
    * True when no approved template fitted and the AI drafted this one. Then
    * `confidence` is how sure the AI was that nothing fits (not shown as a match
    * score), `explanation` says why the draft fits, and `noMatchExplanation`
