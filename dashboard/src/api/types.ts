@@ -455,19 +455,31 @@ export interface AiDecision {
   /**
    * Which score `confidence` is. "MODEL_ESTIMATE" is the model's own answer and
    * is not calibrated. "LEXICAL_SIMILARITY" is word overlap with the template,
-   * also not a probability. Older runs have no basis; the method decides.
+   * also not a probability. "MATCHING_EVIDENCE" is a score built from template
+   * fit, matched terms and the lead over the next best workflow; it is not a
+   * calibrated probability either. Older runs have no basis; the method decides.
    */
-  confidenceBasis?: "MODEL_ESTIMATE" | "LEXICAL_SIMILARITY" | null;
+  confidenceBasis?: "MODEL_ESTIMATE" | "LEXICAL_SIMILARITY" | "MATCHING_EVIDENCE" | null;
   modelConfidence?: string | null;
   lexicalSimilarity?: string | null;
   /** How many request terms also occur in the template's own steps/settings. */
   matchedTerms?: number | null;
+  /**
+   * Lead of the chosen template over the next best candidate. Set only with a
+   * "MATCHING_EVIDENCE" score.
+   */
+  scoreMargin?: string | null;
   ambiguous?: boolean;
   /**
    * Why matching refused: NO_CONFIDENT_MATCH, BELOW_THRESHOLD,
    * NO_TOKEN_GROUNDING or AMBIGUOUS_MATCH. Null for an accepted match.
    */
   reasonCode?: string | null;
+  /**
+   * Set only when keyword matching chose because the model call failed (for
+   * example OLLAMA_UNAVAILABLE or OLLAMA_TIMEOUT). Null when the AI answered.
+   */
+  fallbackReason?: string | null;
   /**
    * True when no approved template fitted and the AI drafted this one. Then
    * `confidence` is how sure the AI was that nothing fits (not shown as a match

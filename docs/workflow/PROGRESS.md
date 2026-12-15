@@ -759,9 +759,10 @@ reports no whitespace errors and `git diff --cached` is empty. Nothing is staged
    `backend/src/workflow/documents.py`. *Fix:* unify on one class, keep failure codes stable.
 10. **Environment-only paths are unverified (P1).** WeasyPrint native libraries are absent
     (ReportLab fallback), live Gmail/Telegram sends have never run, and on Windows the API only
-    starts through `backend/run.py` (Selector loop). Tesseract 5.4.0 is now installed, so OCR
-    runs locally with `eng`/`osd` only; `msa` is absent and returns `OCR_LANGUAGE_UNAVAILABLE`
-    (503) by design. See §0.1.
+    starts through `backend/run.py` (Selector loop). Tesseract 5.4.0 is installed with the
+    `eng`, `msa` and `osd` language packs, so OCR runs locally for English and Malay. In a
+    PDF, only pages with no text layer go to OCR; pages with text keep their text. See §0.1
+    and §13.
 11. **Provenance is an in-process mirror (P2).** It reports `UNKNOWN` after a restart; Audit
     remains the durable source. *Fix:* read the seal status back from Audit.
 12. **`UNIFICATION_PLAN.md` D1 is stale** for develop's `012` manual auto-approval decision
@@ -920,3 +921,69 @@ Base `b199d5a7`; upstream `origin/develop` `fc8d1691`. Nothing staged or committ
 - **Concurrency:** 6 concurrent live calls: 0 errors, 0 cross-request answers,
   16.27 s wall, mean 9.76 s. Local sample only, not production evidence.
 - Full report: `C4_4_PHASE2_REPORT.md`.
+
+---
+
+## 13. Latest verification and open gaps (2026-12-15)
+
+This section supersedes the older test counts and gap lists above. On `feature/ai-intent-2`
+the OCR, draft timeout and fallback visibility work is committed; the C5 confidence work is
+in the working tree.
+
+### Test counts (measured 2026-12-15)
+
+| Check | Result |
+|---|---|
+| Backend full suite (`pytest tests -q`, real isolated PostgreSQL) | **2039 passed**, 0 failed, 0 skipped, 4 warnings |
+| Dashboard tests (`npx vitest run`) | **265 passed**, 32 files |
+| Dashboard typecheck (`npx tsc -b`) | exit 0 |
+| `git diff --check` | clean |
+| C5 live matching run (`qwen3.5:9b`, 104 labelled cases) | 91 / 104 correct (87.5%), 0 model errors, 0 keyword fallbacks |
+| Local OCR tools | Tesseract 5.4.0 with `eng`, `msa`, `osd`; scanned PDF OCR tests pass |
+
+### Recent commits
+
+- `23e32447` scanned PDF OCR: `file_reader.py` (real Tesseract engine), with
+  `CASE_OCR_PDF_DPI` and `CASE_OCR_PDF_MAX_PAGES`.
+- `6925ed34` draft latency: per-call timeout (`OLLAMA_DRAFT_TIMEOUT_MS`, default 120 s) and
+  dashboard draft budget 300 s.
+- `a631a598` keyword fallback visibility: `fallbackReason` in the match result, payload and
+  run card.
+
+### Uncommitted: C5 evidence-based matching confidence
+
+- C5 evidence-based matching confidence: `confidenceBasis = MATCHING_EVIDENCE` for an
+  accepted LLM match; model estimate kept in `modelConfidence`; `scoreMargin` added; dashboard
+  shows evidence score, model estimate, template fit and lead.
+- C5 labelled set, harness and live runner: `confidence_dataset.py` (c5-1.0, 104 cases),
+  `confidence_evaluation.py`, `confidence_live_evaluation.py`, two new test files.
+- Report: `docs/workflow/C5_EVIDENCE_CONFIDENCE.md`.
+
+### Open gaps
+
+1. **C5 is uncommitted.** The OCR, draft timeout and fallback visibility commits are local
+   and not pushed. The C5 work is in the working tree only. The untracked JPEG in
+   `backend/src/document_generators/attachments/` was left alone.
+2. **C5 confidence is not calibrated.** On the 74 accepted live matches the evidence score
+   varies (38 values, 0.11–0.78) but is strongly underconfident: ECE 0.6228, Brier 0.4124,
+   accuracy 1.0 in every non-empty bin. No threshold changed (0.15 / 0.20 / 2 tokens / 0.03).
+3. **Labels are author-written.** The C4.4 and C5 sets need owner review. C5 is frozen,
+   single-author and one model at one temperature.
+4. **Recall loss on the C5 set.** 10 MATCH cases were rejected live (4 `NO_CONFIDENT_MATCH`,
+   6 `NO_TOKEN_GROUNDING`); no request was sent to a wrong template.
+5. **Ambiguous reason label.** 3 of 4 AMBIGUOUS cases were rejected safely, but with
+   `NO_CONFIDENT_MATCH` or `NO_TOKEN_GROUNDING`, not `AMBIGUOUS_MATCH`.
+6. **Near-ties between different rows** remain an open limitation (C4.4 Phase 2); Gate 1 is
+   the control. No wider similarity guard is in place.
+7. **Dashboard sign-in** still needs the external gateway. The delivery ledger has API routes
+   but no dashboard panel; the unreferenced duplicate node closure and unused `/api/nodes`
+   remain (item 8 above).
+8. **Code cleanup:** two `DocumentError` classes remain (item 9); provenance is still an
+   in-process mirror (item 11).
+9. **Live external actions never ran:** no real Gmail or Telegram send, no Google sign-in.
+   WeasyPrint native libraries are absent, so PDF templates use the ReportLab fallback.
+   OCR now runs locally with `eng` and `msa`.
+10. **Publishing blockers remain:** 4,537 tracked files under `venv/` and `.venv/` (P0, needs
+    owner approval), the branch is not pushed, and P2 low items from §0.1 are still open
+    (tag-like text left literal, one-pixel aspect-ratio rounding in `_upscale`).
+11. **`UNIFICATION_PLAN.md` D1** is still stale for the `012` auto-approval decision (item 12).

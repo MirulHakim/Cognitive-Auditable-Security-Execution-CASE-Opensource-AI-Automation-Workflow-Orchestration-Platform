@@ -177,6 +177,10 @@ async def test_gate_1_explains_the_draft(extracted):
         "matchedTerms": None,
         "ambiguous": False,
         "reasonCode": "NO_CONFIDENT_MATCH",
+        # The keyword match was not a model fallback: the model answered.
+        "fallbackReason": None,
+        # No chosen template, so there is no lead over another template.
+        "scoreMargin": None,
     }
 
 

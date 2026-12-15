@@ -288,7 +288,7 @@ async def test_the_match_confidence_is_stored_as_the_required_string(
         (run_id, A.AI_TEMPLATE_SELECTED.value),
     )
     assert row["kind"] == "string"
-    assert row["details"]["confidence"] == "0.92"
+    assert 0.0 <= float(row["details"]["confidence"]) <= 1.0
     REQUIRED_DETAILS[A.AI_TEMPLATE_SELECTED].model_validate(row["details"])
 
 

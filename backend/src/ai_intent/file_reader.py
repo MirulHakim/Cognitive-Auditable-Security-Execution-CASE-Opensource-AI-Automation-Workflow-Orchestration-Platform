@@ -1,8 +1,10 @@
 """CASE — reading the document a person uploaded at an intake step.
 
-PDF keeps its text layer (pypdf) and a scanned PDF without one is reported as
-unreadable instead of silently running OCR on its pages. An image goes through
-Tesseract with pytesseract. DOCX and XLSX are read with the libraries the
+PDF keeps its text layer (pypdf). A scanned PDF without a usable text layer
+renders each page to an image (PyMuPDF) and sends it through the same OCR path
+as an uploaded photo. The page count, rendered pixels and total OCR time are
+bounded, and a missing engine or language pack is a clear 503. An image goes
+through Tesseract with pytesseract. DOCX and XLSX are read with the libraries the
 project already installs for generation (`python-docx`, `openpyxl`), and their
 text is flattened into one string with explicit structure markers so the
 existing AI path needs no new contract:
@@ -44,6 +46,7 @@ import threading
 import zipfile
 from contextlib import contextmanager
 from datetime import date, datetime, time
+from time import monotonic
 from pathlib import Path
 from typing import Any
 
@@ -93,6 +96,9 @@ _FORMAT_LABELS = {
 # for a person, never a reason to reject the file or to trust it more.
 OCR_LOW_CONFIDENCE = 60.0
 OCR_UPSCALE_CAP = 3.0
+# Bounds for the render resolution of a scanned PDF page.
+PDF_DPI_MIN = 72
+PDF_DPI_MAX = 400
 
 # Installed language sets, keyed by (binary, tessdata folder). Listing the
 # languages runs the binary, so the answer is kept for the life of the process.
@@ -222,7 +228,7 @@ def _check_ooxml_archive(kind: str, data: bytes) -> None:
         ) from None
 
 
-def _read_pdf(data: bytes) -> tuple[str, int]:
+def _read_pdf(data: bytes) -> tuple[list[str], int]:
     try:
         from pypdf import PdfReader
     except Exception:  # pragma: no cover
@@ -231,13 +237,12 @@ def _read_pdf(data: bytes) -> tuple[str, int]:
         reader = PdfReader(io.BytesIO(data))
         if reader.is_encrypted:
             raise FileReadError("PDF_ENCRYPTED", "The PDF is password protected.")
-        pages = len(reader.pages)
-        text = "\n".join((page.extract_text() or "") for page in reader.pages)
+        texts = [(page.extract_text() or "") for page in reader.pages]
     except FileReadError:
         raise
     except Exception:
         raise FileReadError("PDF_UNREADABLE", "That PDF could not be read.") from None
-    return text, pages
+    return texts, len(texts)
 
 
 @contextmanager
@@ -422,7 +427,12 @@ def _reading(data: dict[str, Any]) -> tuple[str, float | None]:
     return text, confidence
 
 
-def _ocr_image(data: bytes) -> dict[str, Any]:
+def _ocr_image(data: bytes, *, timeout_seconds: float | None = None) -> dict[str, Any]:
+    """OCR one image through Tesseract with pytesseract.
+
+    `timeout_seconds` overrides the configured bound for this call, so a
+    multi-page scan can share one time budget across its pages.
+    """
     if not _setting("ocr_enabled", True):
         raise FileReadError("OCR_DISABLED", "OCR is disabled on this server.", 503)
     try:
@@ -444,6 +454,8 @@ def _ocr_image(data: bytes) -> dict[str, Any]:
         timeout = float(_setting("ocr_timeout_seconds", 60.0) or 0)
     except (TypeError, ValueError):
         timeout = 0.0
+    if timeout_seconds is not None:
+        timeout = max(0.0, float(timeout_seconds))
 
     # `Image.open` reads the header only, so the size is known before the
     # bitmap is decoded. The guard runs here to keep a large or compressed
@@ -492,6 +504,140 @@ def _ocr_image(data: bytes) -> dict[str, Any]:
     return {
         "text": text,
         "confidence": confidence,
+        "language": language,
+        "languagesRequested": requested,
+        "languageFallback": fell_back,
+    }
+
+
+def _render_pdf_page(pymupdf: Any, page: Any, zoom: float, max_pixels: int) -> Any | None:
+    """Render one PDF page as a pixmap that fits `max_pixels`.
+
+    The zoom is lowered before rendering when the page would exceed the pixel
+    guard, so a large page costs bounded memory instead of being refused.
+    Returns None for a page with no usable size.
+    """
+    rect = page.rect
+    width = float(rect.width)
+    height = float(rect.height)
+    if width <= 0 or height <= 0:
+        return None
+    if max_pixels > 0 and width * height * zoom * zoom > max_pixels:
+        # A small margin keeps integer pixel rounding inside the guard.
+        zoom = math.sqrt((max_pixels * 0.98) / (width * height))
+    pixmap = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+    if max_pixels > 0 and pixmap.width * pixmap.height > max_pixels:
+        # Rounding the raster up can still cross the guard: render once more
+        # at the zoom the real pixel count allows.
+        factor = math.sqrt((max_pixels * 0.98) / (pixmap.width * pixmap.height))
+        pixmap = page.get_pixmap(
+            matrix=pymupdf.Matrix(zoom * factor, zoom * factor), alpha=False
+        )
+    return pixmap
+
+
+def _ocr_scanned_pdf(data: bytes, page_texts: list[str]) -> dict[str, Any]:
+    """OCR only the PDF pages that have no text layer.
+
+    A typed page keeps its own text as it is. A page without a text layer is
+    rendered and read through the image OCR path. The result keeps page order,
+    so a mixed PDF (typed and scanned pages) loses nothing.
+
+    Three bounds apply before and during the read:
+    * pages: a PDF over `ocr_pdf_max_pages` is refused (413), so a long scan is
+      never partly read and never holds a worker for minutes;
+    * pixels: each page is rendered at `ocr_pdf_dpi` and reduced to fit
+      `ocr_max_pixels`, then passes the same guard as an image upload;
+    * time: all pages share one `ocr_timeout_seconds` budget, and each page
+      receives only what is left of it.
+
+    A missing renderer, a disabled OCR setting, a missing Tesseract binary or
+    a missing language pack raises the same clear 503 as an image upload.
+    """
+    try:
+        import pymupdf
+    except Exception:  # pragma: no cover - dependency is pinned
+        raise FileReadError(
+            "PDF_RENDERER_UNAVAILABLE",
+            "Scanned PDF reading is not available.",
+            503,
+        ) from None
+
+    dpi = int(_setting("ocr_pdf_dpi", 200) or 200)
+    dpi = max(PDF_DPI_MIN, min(PDF_DPI_MAX, dpi))
+    zoom = dpi / 72.0
+    max_pixels = int(_setting("ocr_max_pixels", 40_000_000) or 0)
+    try:
+        budget = float(_setting("ocr_timeout_seconds", 60.0) or 0)
+    except (TypeError, ValueError):
+        budget = 0.0
+    deadline = monotonic() + budget if budget > 0 else None
+
+    try:
+        document = pymupdf.open(stream=data, filetype="pdf")
+    except Exception:
+        raise FileReadError("PDF_UNREADABLE", "That PDF could not be read.") from None
+
+    texts: list[str] = []
+    scores: list[float] = []
+    language = ""
+    requested = ""
+    fell_back = False
+    try:
+        if getattr(document, "needs_pass", False):
+            raise FileReadError("PDF_ENCRYPTED", "The PDF is password protected.")
+        # The renderer is the authority on how many pages will be rendered, so
+        # the page limit applies to its count, not only to the first reader's.
+        pages = len(document)
+        limit = max(1, int(_setting("ocr_pdf_max_pages", 10) or 10))
+        if pages > limit:
+            raise FileReadError(
+                "PDF_TOO_MANY_PAGES",
+                f"This scanned PDF has {pages} pages. The OCR reader handles up to {limit} pages.",
+                413,
+            )
+        for index in range(pages):
+            # Keep a typed page as it is and spend OCR time only on scans.
+            existing = str(page_texts[index] or "") if index < len(page_texts) else ""
+            if existing.strip():
+                texts.append(existing.strip())
+                continue
+            timeout = 0.0
+            if deadline is not None:
+                timeout = deadline - monotonic()
+                if timeout <= 0:
+                    raise FileReadError(
+                        "OCR_TIMEOUT",
+                        "OCR took too long on that PDF. Upload fewer or smaller pages.",
+                        503,
+                    )
+            try:
+                pixmap = _render_pdf_page(pymupdf, document[index], zoom, max_pixels)
+            except Exception:
+                raise FileReadError(
+                    "PDF_UNREADABLE", "That PDF could not be read."
+                ) from None
+            if pixmap is None:
+                continue
+            ocr = _ocr_image(pixmap.tobytes("png"), timeout_seconds=timeout)
+            text = str(ocr.get("text") or "").strip()
+            if text:
+                texts.append(text)
+            if ocr.get("confidence") is not None:
+                scores.append(float(ocr["confidence"]))
+            language = language or str(ocr.get("language") or "")
+            requested = requested or str(ocr.get("languagesRequested") or "")
+            fell_back = fell_back or bool(ocr.get("languageFallback"))
+    finally:
+        try:
+            document.close()
+        except Exception:  # pragma: no cover - closing is best effort
+            pass
+
+    return {
+        "text": "\n".join(texts),
+        "pages": pages,
+        "confidence": round(sum(scores) / len(scores), 2) if scores else None,
         "language": language,
         "languagesRequested": requested,
         "languageFallback": fell_back,
@@ -748,11 +894,19 @@ def read_upload(
     pages = 1
     ocr: dict[str, Any] | None = None
     if kind == "pdf":
-        text, pages = _read_pdf(data)
-        if len(text.strip()) < 20:
-            # A scanned PDF: OCR is deliberately not attempted here, so the
-            # operator is told the text layer is missing instead of guessing.
-            method = "pdf-no-text"
+        page_texts, pages = _read_pdf(data)
+        has_text = [bool(item.strip()) for item in page_texts]
+        if all(has_text):
+            # Every page has a text layer: leave the text as it is.
+            text = "\n".join(page_texts)
+        else:
+            # At least one page has no text layer: OCR only those pages and
+            # keep the typed pages as they are. A missing engine or language
+            # pack is a clear 503, never a silent gap in the document.
+            ocr = _ocr_scanned_pdf(data, page_texts)
+            text = str(ocr.get("text") or "")
+            pages = int(ocr.get("pages") or pages)
+            method = "pdf-ocr"
     elif kind == "docx":
         text, pages = _read_docx(data)
         method = "docx-text"
@@ -778,6 +932,8 @@ def read_upload(
             message = "The workbook has no cell values to read."
         elif method == "csv-text":
             message = "The CSV file has no rows to read."
+        elif method == "pdf-ocr":
+            message = "The scanned PDF has no readable text. Upload a clearer scan."
         else:
             message = (
                 "The file has no readable text. Upload a clearer scan or a PDF with a text layer."
@@ -785,7 +941,7 @@ def read_upload(
         raise FileReadError(
             "NO_READABLE_TEXT",
             message,
-            503 if method == "pdf-no-text" else 422,
+            503 if method == "pdf-ocr" else 422,
         )
 
     limit = int(_setting("max_text_chars", 40_000) or 0)

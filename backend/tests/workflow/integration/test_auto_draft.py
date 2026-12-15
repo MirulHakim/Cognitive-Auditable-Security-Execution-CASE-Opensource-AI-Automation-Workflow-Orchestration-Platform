@@ -292,6 +292,9 @@ async def test_a_matched_request_keeps_its_ai_decision_on_the_run(
     assert result["status"] == "STARTED"
     detail = await stack.instance_service.detail(run_id)
     decision = detail["pendingApproval"]["aiDecision"]
-    assert decision["confidence"] == "0.91"
+    assert decision["modelConfidence"] == "0.91"
+    assert decision["confidenceBasis"] == "MATCHING_EVIDENCE"
+    assert 0.0 <= float(decision["confidence"]) <= 1.0
+    assert decision["confidence"] != decision["modelConfidence"]
     assert decision["explanation"] == "The request is a refund, which this template handles."
     assert decision["method"] == "LLM"

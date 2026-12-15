@@ -564,9 +564,10 @@ export async function generateTemplate(prompt: string): Promise<GenerateResult> 
     "/api/templates/generate",
     { method: "POST", body: JSON.stringify({ prompt }) },
     true,
-    // Generation waits for one model call, a possible bounded retry and the
-    // stored validation. Three minutes is longer than both attempts together.
-    180_000,
+    // Generation waits for a draft call and a possible repair call (each up to
+    // OLLAMA_DRAFT_TIMEOUT_MS: 120 s default, 140 s maximum) plus validation.
+    // Five minutes outlasts both calls so the UI never abandons a cold draft.
+    300_000,
   );
 
   if ("needsClarification" in payload) {

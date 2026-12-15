@@ -76,7 +76,7 @@ def test_the_keyword_no_match_keeps_its_similarity_and_no_model_score() -> None:
 
 
 @pytest.mark.anyio
-async def test_a_model_match_keeps_both_scores_apart() -> None:
+async def test_a_model_match_reports_evidence_beside_the_model_estimate() -> None:
     templates = [_template("t-1", "Invoice payment approval")]
     llm = _StubLlm({"templateId": "t-1", "confidence": 0.95})
 
@@ -86,12 +86,15 @@ async def test_a_model_match_keeps_both_scores_apart() -> None:
 
     assert match.matched is True
     assert match.method == LLM_METHOD
-    assert match.confidence == "0.95"
+    # The reported confidence is the evidence score, not the model's estimate.
     assert match.model_confidence == "0.95"
+    assert 0.0 <= float(match.confidence) <= 1.0
+    assert match.confidence != match.model_confidence
     # The keyword similarity is evidence beside the model's estimate.
     assert match.similarity is not None
     assert float(match.similarity) < float(match.model_confidence)
     assert match.matched_terms and match.matched_terms >= 2
+    assert match.score_margin is not None
 
 
 @pytest.mark.anyio

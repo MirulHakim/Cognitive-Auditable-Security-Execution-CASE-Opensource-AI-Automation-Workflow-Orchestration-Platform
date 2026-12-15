@@ -422,7 +422,8 @@ async def test_ai_template_selection_uses_the_exact_contract(
     assert HASH.fullmatch(details["source_template_hash"])
     assert isinstance(details["confidence"], str)
     assert DECIMAL.fullmatch(details["confidence"])
-    assert details["confidence"] == "0.92"
+    # The reported score is evidence-based, not the model's own 0.92 estimate.
+    assert details["confidence"] != "0.92"
 
     assert selected["actor_id"] == "choose-model"
     assert selected["actor_role"] == "AI"

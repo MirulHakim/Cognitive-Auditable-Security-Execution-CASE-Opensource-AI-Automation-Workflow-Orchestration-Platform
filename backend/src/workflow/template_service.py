@@ -26,6 +26,7 @@ from ..ai_intent.drafter import (
 )
 from ..ai_intent.llm import LlmClient, LlmUnavailable
 from ..ai_intent.matcher import (
+    EVIDENCE_MATCH_BASIS,
     LLM_METHOD,
     NO_MATCH,
     TOKEN_METHOD,
@@ -126,6 +127,18 @@ def _hash_comment(comments: str | None) -> str | None:
     return sha256_hex(comments.strip()) if comments and comments.strip() else None
 
 
+def _confidence_basis(match: MatchResult) -> str:
+    """Where the reported `confidence` came from.
+
+    A model-chosen match reports the evidence-based score (fit, matched terms,
+    margin). A model refusal reports the model's own estimate. The keyword path
+    reports its lexical similarity.
+    """
+    if match.method != LLM_METHOD:
+        return "LEXICAL_SIMILARITY"
+    return EVIDENCE_MATCH_BASIS if match.matched else "MODEL_ESTIMATE"
+
+
 def _score_fields(match: MatchResult) -> dict[str, Any]:
     """Keep the evidence apart instead of presenting one invented probability.
 
@@ -134,13 +147,15 @@ def _score_fields(match: MatchResult) -> dict[str, Any]:
     evidence beside it. A missing value stays null; nothing is filled in.
     """
     return {
-        "confidenceBasis": (
-            "MODEL_ESTIMATE" if match.method == LLM_METHOD else "LEXICAL_SIMILARITY"
-        ),
+        "confidenceBasis": _confidence_basis(match),
         "modelConfidence": match.model_confidence,
         "lexicalSimilarity": match.similarity,
         "matchedTerms": match.matched_terms,
         "ambiguous": match.ambiguous,
+        # Set only when the model call failed and keyword matching decided.
+        "fallbackReason": match.fallback_reason,
+        # Set with an evidence-based confidence: lead over the next best row.
+        "scoreMargin": match.score_margin,
     }
 
 
@@ -179,6 +194,13 @@ def _generation_failure_message(reason_code: str) -> str:
     """A clear, safe message for one drafting failure; never the raw engine text."""
     return GENERATION_FAILURE_MESSAGES.get(
         str(reason_code or "").upper(), "AI template generation failed. Try again."
+    )
+
+def _generation_upstream_error(exc: LlmUnavailable) -> Exception:
+    """One clean 502 for a failed draft or repair call, with the safe reason."""
+    return upstream(
+        _generation_failure_message(exc.reason_code),
+        {"reason": exc.reason_code},
     )
 
 
@@ -397,10 +419,7 @@ class TemplateService:
         try:
             draft, question = await draft_template(prompt, catalogue, self._llm)
         except LlmUnavailable as exc:
-            raise upstream(
-                _generation_failure_message(exc.reason_code),
-                {"reason": exc.reason_code},
-            ) from None
+            raise _generation_upstream_error(exc) from None
         if question is not None:
             return {"needsClarification": True, "question": question}
 
@@ -436,7 +455,12 @@ class TemplateService:
         if issues:
             # The model may complete its own draft once; the server never
             # fills in an instruction, recipient or endpoint itself.
-            repaired = await repair_draft(prompt, draft, issues, self._llm)
+            try:
+                repaired = await repair_draft(prompt, draft, issues, self._llm)
+            except LlmUnavailable as exc:
+                # A timeout or outage on the repair call gets the same clean
+                # 502 as a failed draft call, never an unhandled error.
+                raise _generation_upstream_error(exc) from None
             if repaired is not None:
                 repaired = _grounded_draft_purpose(repaired, prompt)
                 try:

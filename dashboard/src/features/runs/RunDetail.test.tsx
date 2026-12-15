@@ -778,6 +778,78 @@ describe("RunDetail Gate 1 AI decision", () => {
     expect(card).toHaveTextContent("Chosen by keyword match");
     expect(card).toHaveTextContent("Keyword similarity: 0.25");
     expect(card).toHaveTextContent("not a probability");
+    // No fallback reason was recorded, so no outage note is shown.
+    expect(screen.queryByTestId("ai-fallback-note")).not.toBeInTheDocument();
+  });
+
+  it("says when keyword matching chose because the AI model was unreachable", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.25",
+            explanation: "Chosen by keyword overlap.",
+            intentLabel: null,
+            method: "TOKENS",
+            fallbackReason: "OLLAMA_UNAVAILABLE",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Chosen by keyword match");
+    expect(card).toHaveTextContent(
+      "The AI model was not reachable, so keyword matching chose this workflow instead.",
+    );
+    expect(card).not.toHaveTextContent("OLLAMA_UNAVAILABLE");
+  });
+
+  it("explains a model timeout with plain words, not the raw code", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.25",
+            explanation: "Chosen by keyword overlap.",
+            intentLabel: null,
+            method: "TOKENS",
+            fallbackReason: "OLLAMA_TIMEOUT",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(screen.getByTestId("ai-fallback-note")).toHaveTextContent(
+      "The AI model took too long to answer, so keyword matching chose this workflow instead.",
+    );
+    expect(card).not.toHaveTextContent("OLLAMA_TIMEOUT");
+  });
+
+  it("uses a safe sentence for a fallback code it does not know", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.25",
+            explanation: "Chosen by keyword overlap.",
+            intentLabel: null,
+            method: "TOKENS",
+            fallbackReason: "OLLAMA_SOMETHING_NEW",
+          },
+        },
+      }),
+    );
+
+    const note = await screen.findByTestId("ai-fallback-note");
+    expect(note).toHaveTextContent(
+      "The AI model did not give a usable answer, so keyword matching chose this workflow instead.",
+    );
+    expect(note).not.toHaveTextContent("OLLAMA_SOMETHING_NEW");
   });
 
   it("separates the model estimate from the word overlap, and shows the evidence", async () => {
@@ -803,6 +875,35 @@ describe("RunDetail Gate 1 AI decision", () => {
     expect(card).toHaveTextContent("AI self-rated confidence: 0.95");
     expect(card).toHaveTextContent("Word overlap with this workflow: 0.34");
     expect(card).toHaveTextContent("5 request terms also occur in this workflow's steps");
+    expect(card).toHaveTextContent("Match accepted");
+  });
+
+  it("shows the evidence score beside the model estimate, fit and lead", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.63",
+            confidenceBasis: "MATCHING_EVIDENCE",
+            modelConfidence: "0.95",
+            lexicalSimilarity: "0.90",
+            matchedTerms: 3,
+            scoreMargin: "0.00",
+            explanation: "The steps review the invoice.",
+            intentLabel: "invoice request",
+            method: "LLM",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Matching evidence score: 0.63");
+    expect(card).toHaveTextContent("AI self-rated confidence: 0.95");
+    expect(card).toHaveTextContent("Template fit: 0.90");
+    expect(card).toHaveTextContent("Lead over the next best workflow: 0.00");
+    expect(card).toHaveTextContent("3 request terms also occur");
     expect(card).toHaveTextContent("Match accepted");
   });
 

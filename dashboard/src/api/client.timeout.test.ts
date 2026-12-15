@@ -5,10 +5,10 @@ import { ApiError, generateTemplate } from "./client";
  * C-SAM-P2 follow-up C — the request timeout must cover the whole call.
  *
  * These tests use fake timers and controlled promises, so they never wait for a
- * real delay. `generateTemplate` is the caller with the 180-second budget.
+ * real delay. `generateTemplate` is the caller with the 300-second budget.
  */
 
-const TIMEOUT_MS = 180_000;
+const TIMEOUT_MS = 300_000;
 const fetchMock = vi.fn();
 
 function jsonResponse(payload: unknown, status = 200): Response {

@@ -171,6 +171,7 @@ class LlmClient:
         json_mode: bool = False,
         format_schema: dict[str, Any] | None = None,
         model: str | None = None,
+        timeout_seconds: float | None = None,
         retry_transient: bool = True,
     ) -> str:
         try:
@@ -194,6 +195,14 @@ class LlmClient:
             "num_ctx": self.settings.num_ctx,
             "num_predict": self.settings.num_predict,
         }
+        # A caller may set its own bound for this call (a cold draft needs more
+        # than the matching timeout). A timeout under that explicit bound is not
+        # retried, because a retry would double the wait the caller allowed.
+        timeout = (
+            max(0.001, float(timeout_seconds))
+            if timeout_seconds is not None
+            else self.settings.timeout_seconds
+        )
         base_url, runtime_model, token = self._target()
         attempts = MAX_ATTEMPTS if retry_transient else 1
         response: Any = None
@@ -201,7 +210,7 @@ class LlmClient:
             try:
                 client = AsyncClient(
                     host=base_url,
-                    timeout=self.settings.timeout_seconds,
+                    timeout=timeout,
                     headers=self._auth_headers(token),
                 )
                 response = await client.chat(
@@ -220,7 +229,14 @@ class LlmClient:
             except Exception as exc:
                 name = type(exc).__name__.lower()
                 reason = "OLLAMA_TIMEOUT" if "timeout" in name else "OLLAMA_UNAVAILABLE"
-                if attempt < attempts and _is_transient(exc):
+                timed_out_at_caller_bound = (
+                    reason == "OLLAMA_TIMEOUT" and timeout_seconds is not None
+                )
+                if (
+                    attempt < attempts
+                    and _is_transient(exc)
+                    and not timed_out_at_caller_bound
+                ):
                     logger.info("llm.retry attempt=%d reason=%s", attempt, reason)
                     if RETRY_DELAY_SECONDS:
                         await asyncio.sleep(RETRY_DELAY_SECONDS)
@@ -236,6 +252,7 @@ class LlmClient:
         system: str | None = None,
         temperature: float | None = None,
         model: str | None = None,
+        timeout_seconds: float | None = None,
         retry_transient: bool = True,
     ) -> str:
         messages = []
@@ -243,7 +260,11 @@ class LlmClient:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
         return await self._chat(
-            messages, temperature=temperature, model=model, retry_transient=retry_transient
+            messages,
+            temperature=temperature,
+            model=model,
+            timeout_seconds=timeout_seconds,
+            retry_transient=retry_transient,
         )
 
     async def generate_json(
@@ -253,6 +274,7 @@ class LlmClient:
         system: str | None = None,
         temperature: float | None = None,
         model: str | None = None,
+        timeout_seconds: float | None = None,
         retry_transient: bool = True,
     ) -> Any:
         raw = await self._chat(
@@ -261,6 +283,7 @@ class LlmClient:
             temperature=temperature,
             json_mode=True,
             model=model,
+            timeout_seconds=timeout_seconds,
             retry_transient=retry_transient,
         )
         return _loads(raw)
@@ -273,6 +296,7 @@ class LlmClient:
         system: str | None = None,
         temperature: float | None = None,
         model: str | None = None,
+        timeout_seconds: float | None = None,
         retry_transient: bool = True,
     ) -> _ModelT:
         """Ask for one object shaped by a Pydantic schema (document generators).
@@ -288,6 +312,7 @@ class LlmClient:
             temperature=temperature,
             format_schema=schema.model_json_schema(),
             model=model,
+            timeout_seconds=timeout_seconds,
             retry_transient=retry_transient,
         )
         return schema.model_validate(_loads(raw))

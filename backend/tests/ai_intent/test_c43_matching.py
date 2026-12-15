@@ -337,7 +337,10 @@ async def test_a_model_confidence_at_its_own_floor_is_still_grounded():
     assert result.matched
     assert result.template_id == "leave"
     assert result.method == "LLM"
-    assert result.confidence == "0.20"
+    # A model estimate at its floor is accepted; the reported score is evidence.
+    assert result.model_confidence == "0.20"
+    assert 0.0 <= float(result.confidence) <= 1.0
+    assert result.confidence != result.model_confidence
 
 
 @pytest.mark.anyio
