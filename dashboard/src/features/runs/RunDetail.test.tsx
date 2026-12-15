@@ -878,6 +878,35 @@ describe("RunDetail Gate 1 AI decision", () => {
     expect(card).toHaveTextContent("Match accepted");
   });
 
+  it("shows the evidence score beside the model estimate, fit and lead", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.63",
+            confidenceBasis: "MATCHING_EVIDENCE",
+            modelConfidence: "0.95",
+            lexicalSimilarity: "0.90",
+            matchedTerms: 3,
+            scoreMargin: "0.00",
+            explanation: "The steps review the invoice.",
+            intentLabel: "invoice request",
+            method: "LLM",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Matching evidence score: 0.63");
+    expect(card).toHaveTextContent("AI self-rated confidence: 0.95");
+    expect(card).toHaveTextContent("Template fit: 0.90");
+    expect(card).toHaveTextContent("Lead over the next best workflow: 0.00");
+    expect(card).toHaveTextContent("3 request terms also occur");
+    expect(card).toHaveTextContent("Match accepted");
+  });
+
   it("shows the keyword score only when the model gave no estimate", async () => {
     renderDetail(
       withRuns([], {

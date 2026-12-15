@@ -214,10 +214,17 @@ const AiDecisionCard: React.FC<{ decision: AiDecision; templateName: string }> =
   const fallbackNotice = byKeywords ? fallbackText(decision.fallbackReason) : null;
   const basis =
     decision.confidenceBasis ?? (byKeywords ? "LEXICAL_SIMILARITY" : "MODEL_ESTIMATE");
-  const modelScore = scoreText(decision.modelConfidence ?? (byKeywords ? null : decision.confidence));
+  const evidenceBased = basis === "MATCHING_EVIDENCE";
+  const modelScore = scoreText(
+    decision.modelConfidence ?? (byKeywords || evidenceBased ? null : decision.confidence),
+  );
   const similarity = scoreText(
     decision.lexicalSimilarity ?? (byKeywords ? decision.confidence : null),
   );
+  // Only an evidence-based score uses `confidence` directly; the model estimate
+  // stays beside it in `modelConfidence`.
+  const evidenceScore = scoreText(evidenceBased ? decision.confidence : null);
+  const scoreMargin = scoreText(decision.scoreMargin);
   if (decision.drafted) {
     return (
       <div
@@ -325,6 +332,31 @@ const AiDecisionCard: React.FC<{ decision: AiDecision; templateName: string }> =
           <p>
             <span className="font-semibold">Word overlap with this workflow: </span>
             {similarity}.
+          </p>
+        )}
+        {evidenceBased && evidenceScore && (
+          <p>
+            <span className="font-semibold">Matching evidence score: </span>
+            {evidenceScore} — built from template fit, matched terms and the lead over
+            other workflows, not a probability.
+          </p>
+        )}
+        {evidenceBased && modelScore && (
+          <p>
+            <span className="font-semibold">AI self-rated confidence: </span>
+            {modelScore} — an uncalibrated model estimate, not a probability.
+          </p>
+        )}
+        {evidenceBased && similarity && (
+          <p>
+            <span className="font-semibold">Template fit: </span>
+            {similarity} — word overlap with this workflow, not a probability.
+          </p>
+        )}
+        {evidenceBased && scoreMargin && (
+          <p>
+            <span className="font-semibold">Lead over the next best workflow: </span>
+            {scoreMargin}.
           </p>
         )}
         {typeof decision.matchedTerms === "number" && decision.matchedTerms > 0 && (

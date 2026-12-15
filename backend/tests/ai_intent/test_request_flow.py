@@ -130,8 +130,10 @@ async def test_llm_matcher_uses_the_model_choice_and_a_string_confidence():
 
     assert match.matched is True
     assert match.template_id == "t-2"
-    assert match.confidence_string() == "0.87"
+    assert match.model_confidence == "0.87"
     assert isinstance(match.confidence, str)
+    assert 0.0 <= float(match.confidence_string()) <= 1.0
+    assert match.confidence_string() != match.model_confidence
     assert match.method == LLM_METHOD
     assert match.intent_label == "complaint"
 
@@ -188,7 +190,11 @@ async def test_selection_is_recorded_under_the_request_execution_id():
     )
 
     assert result["matched"] is True
-    assert result["confidence"] == "0.90"
+    assert result["modelConfidence"] == "0.90"
+    assert result["confidenceBasis"] == "MATCHING_EVIDENCE"
+    assert 0.0 <= float(result["confidence"]) <= 1.0
+    assert result["confidence"] != result["modelConfidence"]
+    assert result["scoreMargin"] is not None
     events = await repository.list_events(WS)
     assert [event.action for event in events] == ["AI_TEMPLATE_SELECTED"]
     assert events[0].execution_id == run_id

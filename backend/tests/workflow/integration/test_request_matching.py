@@ -127,7 +127,11 @@ async def test_an_active_approved_template_is_matched_and_run(
     assert preview["matched"] is True
     assert preview["templateId"] == template["templateId"]
     assert preview["method"] == "LLM"
-    assert preview["confidence"] == "0.92"
+    assert preview["modelConfidence"] == "0.92"
+    assert preview["confidenceBasis"] == "MATCHING_EVIDENCE"
+    assert 0.0 <= float(preview["confidence"]) <= 1.0
+    assert preview["confidence"] != preview["modelConfidence"]
+    assert preview["scoreMargin"] is not None
     assert preview["candidatesChecked"] >= 1
 
     result = await _run(stack, user, name, run_id=run_id)

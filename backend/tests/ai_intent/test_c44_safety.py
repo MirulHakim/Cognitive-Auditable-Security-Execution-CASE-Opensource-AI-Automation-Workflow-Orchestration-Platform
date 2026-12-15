@@ -173,7 +173,8 @@ async def test_concurrent_identical_requests_are_deterministic() -> None:
     )
 
     assert {r.template_id for r in results} == {"maintenance"}
-    assert {r.confidence for r in results} == {"0.90"}
+    assert {r.model_confidence for r in results} == {"0.90"}
+    assert len({r.confidence for r in results}) == 1
 
 
 @pytest.mark.anyio

@@ -88,6 +88,9 @@ def ai_decision_of(decision: Mapping[str, Any]) -> dict[str, Any]:
         # LlmUnavailable (e.g. OLLAMA_TIMEOUT, OLLAMA_UNAVAILABLE). Null when
         # the AI answered.
         "fallbackReason": decision.get("fallbackReason"),
+        # Evidence-based confidence only: lead of the chosen template over the
+        # next best candidate. Null on the keyword path and on model refusals.
+        "scoreMargin": decision.get("scoreMargin"),
     }
 
 

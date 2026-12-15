@@ -76,6 +76,23 @@ AMBIGUITY_MARGIN = 0.03
 # clearly fits the request better. A gap larger than this keeps the content
 # winner, so a broad purpose cannot override incompatible requirements.
 PURPOSE_CONTENT_SWING = 0.10
+# Confidence for a model-chosen match. The model's own estimate was 0.95 in
+# every live run, so the reported confidence is computed from matching evidence
+# instead. The parts (each 0..1) are:
+#   fit    — the chosen template's weighted word overlap with the request (the
+#            same lexical F1 the keyword path scores);
+#   terms  — request terms in the template's own content, scored
+#            shared / (shared + EVIDENCE_TERMS_HALF);
+#   margin — the chosen template's lead over the next best candidate, full at
+#            EVIDENCE_MARGIN_FULL, and 1.0 when there is no other candidate.
+# It is reported only: no threshold gates on it, and the model floor still
+# gates the model's own estimate.
+EVIDENCE_MATCH_BASIS = "MATCHING_EVIDENCE"
+EVIDENCE_FIT_WEIGHT = 0.5
+EVIDENCE_TERMS_WEIGHT = 0.3
+EVIDENCE_MARGIN_WEIGHT = 0.2
+EVIDENCE_TERMS_HALF = 2.0
+EVIDENCE_MARGIN_FULL = 0.20
 LLM_METHOD = "LLM"
 TOKEN_METHOD = "TOKENS"
 
@@ -351,6 +368,9 @@ class MatchResult:
     # missing SDK, unusable answer) and the keyword score decided instead. The
     # run view uses the reason code to explain the outage. Null otherwise.
     fallback_reason: str | None = None
+    # Lead of the chosen template over the next best candidate in the weighted
+    # word-overlap ranking. Set with an evidence-based confidence only.
+    score_margin: str | None = None
 
     @property
     def matched(self) -> bool:
@@ -634,6 +654,45 @@ def _prefer_content_winner(
             item for item in full if _template_id(item[1]) != content_winner
         ]
     return full
+
+
+def matching_evidence_confidence(
+    request_text: str,
+    candidates: list[dict[str, Any]],
+    chosen: dict[str, Any],
+    matched_terms: int,
+) -> tuple[str, str, str]:
+    """Confidence for a chosen template from matching evidence, not the model.
+
+    Returns ``(confidence, fit, margin)`` as two-decimal strings. The score
+    varies with three pieces of evidence the keyword scorer already computes:
+    the chosen template's word overlap with the request (``fit``), how many
+    request terms its own content shares (``matched_terms``, purpose excluded),
+    and its lead over the next best candidate (``margin``).
+    """
+    scores = {
+        _template_id(template): score
+        for score, template, _weighted in _ranked(request_text, candidates)
+    }
+    chosen_id = _template_id(chosen)
+    fit = max(0.0, min(1.0, scores.get(chosen_id, 0.0)))
+    others = [score for other, score in scores.items() if other != chosen_id]
+    if others:
+        margin = max(0.0, fit - max(others))
+        lead = min(1.0, margin / EVIDENCE_MARGIN_FULL)
+    else:
+        # No competing candidate: there is no tie to lose.
+        margin = fit
+        lead = 1.0
+    terms = max(0, int(matched_terms))
+    shared = terms / (terms + EVIDENCE_TERMS_HALF) if terms else 0.0
+    score = (
+        EVIDENCE_FIT_WEIGHT * fit
+        + EVIDENCE_TERMS_WEIGHT * shared
+        + EVIDENCE_MARGIN_WEIGHT * lead
+    )
+    score = max(0.0, min(1.0, score))
+    return f"{score:.2f}", f"{fit:.2f}", f"{margin:.2f}"
 
 
 def match_tokens(request_text: str, templates: Iterable[dict[str, Any]]) -> MatchResult:
@@ -994,6 +1053,12 @@ async def match_template(
             ambiguous=True,
         )
 
+    # The model chose this template, but the reported confidence is built from
+    # the matching evidence, so it varies with fit, matched terms and margin.
+    # The model's own estimate stays beside it in `model_confidence`.
+    evidence_confidence, fit, margin = matching_evidence_confidence(
+        request_text, candidates, chosen, shared
+    )
     return MatchResult(
         status=MATCH,
         template_id=_template_id(chosen),
@@ -1001,12 +1066,15 @@ async def match_template(
         source_template_hash=str(
             chosen.get("templateHash") or chosen.get("template_hash") or ""
         ),
-        confidence=model_confidence,
+        confidence=evidence_confidence,
         candidates_checked=len(candidates),
         intent_label=intent_label,
         method=LLM_METHOD,
         explanation=explanation or MODEL_MATCH_EXPLANATION,
-        **evidence,
+        model_confidence=model_confidence,
+        similarity=fit,
+        matched_terms=shared,
+        score_margin=margin,
     )
 
 
@@ -1029,6 +1097,13 @@ __all__ = [
     "MIN_SHARED_TOKENS",
     "AMBIGUITY_MARGIN",
     "PURPOSE_CONTENT_SWING",
+    "EVIDENCE_MATCH_BASIS",
+    "EVIDENCE_FIT_WEIGHT",
+    "EVIDENCE_TERMS_WEIGHT",
+    "EVIDENCE_MARGIN_WEIGHT",
+    "EVIDENCE_TERMS_HALF",
+    "EVIDENCE_MARGIN_FULL",
+    "matching_evidence_confidence",
     "AMBIGUOUS_MATCH",
     "PROMPT_CATALOGUE_BUDGET",
     "REQUEST_PROMPT_LIMIT",

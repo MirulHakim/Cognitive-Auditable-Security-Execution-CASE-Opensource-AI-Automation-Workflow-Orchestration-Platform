@@ -26,6 +26,7 @@ from ..ai_intent.drafter import (
 )
 from ..ai_intent.llm import LlmClient, LlmUnavailable
 from ..ai_intent.matcher import (
+    EVIDENCE_MATCH_BASIS,
     LLM_METHOD,
     NO_MATCH,
     TOKEN_METHOD,
@@ -126,6 +127,18 @@ def _hash_comment(comments: str | None) -> str | None:
     return sha256_hex(comments.strip()) if comments and comments.strip() else None
 
 
+def _confidence_basis(match: MatchResult) -> str:
+    """Where the reported `confidence` came from.
+
+    A model-chosen match reports the evidence-based score (fit, matched terms,
+    margin). A model refusal reports the model's own estimate. The keyword path
+    reports its lexical similarity.
+    """
+    if match.method != LLM_METHOD:
+        return "LEXICAL_SIMILARITY"
+    return EVIDENCE_MATCH_BASIS if match.matched else "MODEL_ESTIMATE"
+
+
 def _score_fields(match: MatchResult) -> dict[str, Any]:
     """Keep the evidence apart instead of presenting one invented probability.
 
@@ -134,15 +147,15 @@ def _score_fields(match: MatchResult) -> dict[str, Any]:
     evidence beside it. A missing value stays null; nothing is filled in.
     """
     return {
-        "confidenceBasis": (
-            "MODEL_ESTIMATE" if match.method == LLM_METHOD else "LEXICAL_SIMILARITY"
-        ),
+        "confidenceBasis": _confidence_basis(match),
         "modelConfidence": match.model_confidence,
         "lexicalSimilarity": match.similarity,
         "matchedTerms": match.matched_terms,
         "ambiguous": match.ambiguous,
         # Set only when the model call failed and keyword matching decided.
         "fallbackReason": match.fallback_reason,
+        # Set with an evidence-based confidence: lead over the next best row.
+        "scoreMargin": match.score_margin,
     }
 
 
