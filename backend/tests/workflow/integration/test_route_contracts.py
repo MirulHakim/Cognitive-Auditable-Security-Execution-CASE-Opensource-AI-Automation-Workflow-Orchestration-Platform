@@ -421,6 +421,7 @@ async def test_intake_accepts_a_pdf_and_pauses_at_gate_two(
         ("OCR_UNAVAILABLE", 503),
         ("PDF_READER_UNAVAILABLE", 503),
         ("NO_READABLE_TEXT", 503),
+        ("PDF_TOO_MANY_PAGES", 413),
         ("FILE_TOO_LARGE", 413),
     ],
 )

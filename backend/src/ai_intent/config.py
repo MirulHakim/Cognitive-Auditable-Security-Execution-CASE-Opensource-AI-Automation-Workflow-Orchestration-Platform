@@ -61,6 +61,11 @@ class AiSettings:
     # Empty keeps the system tessdata folder; a value selects the folder that
     # holds the downloaded language packs (see scripts/fetch_ocr_languages.py).
     tessdata_dir: str = ""
+    # Scanned PDF: each page is rendered to an image at this DPI and goes
+    # through the image OCR path. The page cap keeps one file from holding a
+    # worker for minutes; a larger scan is refused, not cut.
+    ocr_pdf_dpi: int = 200
+    ocr_pdf_max_pages: int = 10
     # Sent as Ollama's `options.num_ctx` and `options.num_predict` on every
     # call. They have defaults so an existing AiSettings(...) keeps working.
     num_ctx: int = DEFAULT_NUM_CTX
@@ -105,6 +110,9 @@ def get_ai_settings() -> AiSettings:
         tesseract_cmd=(os.getenv("CASE_TESSERACT_CMD") or "").strip(),
         ocr_timeout_seconds=_float("CASE_OCR_TIMEOUT_SECONDS", 60.0, low=5.0, high=600.0),
         tessdata_dir=(os.getenv("CASE_TESSDATA_DIR") or "").strip(),
+        # 200 DPI keeps an A4 page near 4 MP, inside the default pixel guard.
+        ocr_pdf_dpi=_int("CASE_OCR_PDF_DPI", 200, low=72, high=400),
+        ocr_pdf_max_pages=_int("CASE_OCR_PDF_MAX_PAGES", 10, low=1, high=100),
         num_ctx=num_ctx,
         num_predict=num_predict,
     )
