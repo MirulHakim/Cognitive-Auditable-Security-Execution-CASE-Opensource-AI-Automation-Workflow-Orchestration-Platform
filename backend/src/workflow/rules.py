@@ -324,45 +324,30 @@ def validate_business_rules(
                     )
                 )
 
-        # A manual send names its destination(s) now, so every target must be
-        # usable before the template is saved. AI mode resolves them at run time
-        # and Gate 2 checks each one against the whitelist.
-        if kind in {"gmail", "telegram"} and str(
-            config.get("recipientMode") or "manual"
-        ).lower() == "manual":
-            if kind == "gmail":
-                key, channel, noun, example = (
-                    "emailRecipient",
-                    "GMAIL",
-                    "Gmail",
-                    "Enter a full email address, e.g. name@company.com.",
-                )
-                required = "This Gmail step needs a recipient."
-                invalid = example
-            else:
-                key, channel, noun = "telegramChatId", "TELEGRAM", "Telegram"
-                required = "This Telegram step needs a chat id or username."
-                invalid = "Enter a numeric Telegram id, @handle, tg:<id>, or chat id."
-            recipients = _recipient_items(config.get(key))
-            if not recipients:
+        # A manual Gmail send names its destination now, so the address must be
+        # usable before the template is saved. AI mode resolves it at run time
+        # and Gate 2 checks it against the whitelist.
+        if kind == "gmail" and str(config.get("recipientMode") or "manual").lower() == "manual":
+            recipient = str(config.get("emailRecipient") or "").strip()
+            if not recipient:
                 issues.append(
                     _violation(
-                        f"{kind}-recipient-required", required, step_id(step)
+                        "gmail-recipient-required",
+                        "This Gmail step needs a recipient.",
+                        step_id(step),
                     )
                 )
             else:
-                for recipient in recipients:
-                    try:
-                        normalize_identifier(channel, "EXACT", recipient)
-                    except WhitelistValidationError:
-                        issues.append(
-                            _violation(
-                                f"{kind}-recipient-invalid",
-                                invalid,
-                                step_id(step),
-                            )
+                try:
+                    normalize_identifier("GMAIL", "EXACT", recipient)
+                except WhitelistValidationError:
+                    issues.append(
+                        _violation(
+                            "gmail-recipient-invalid",
+                            "Enter a full email address, e.g. name@company.com.",
+                            step_id(step),
                         )
-                        break
+                    )
 
         if kind == "intake" and not config.get("acceptedFileTypes"):
             issues.append(
@@ -440,18 +425,6 @@ def validate_business_rules(
                 )
 
     return issues
-
-
-def _recipient_items(value: Any) -> list[str]:
-    if value is None:
-        return []
-    if isinstance(value, (list, tuple)):
-        return [str(item).strip() for item in value if str(item or "").strip()]
-    return [
-        part.strip()
-        for part in re.split(r"[,;\n]+", str(value))
-        if part.strip()
-    ]
 
 
 _SPACE = re.compile(r"\s+")
@@ -534,15 +507,13 @@ def validate_ai_draft(
                 )
         if step.type in {"gmail", "telegram"}:
             key = "emailRecipient" if step.type == "gmail" else "telegramChatId"
-            for destination in _recipient_items(own.get(key)):
-                if _norm(destination) in request:
-                    continue
+            destination = str(own.get(key) or "").strip()
+            if destination and _norm(destination) not in request:
                 issues.append(
                     _violation(
                         "recipient-invented",
-                        "The AI cannot invent a recipient; leave it blank or use recipients the request states.",
+                        "The AI cannot invent a recipient; leave it blank or use one the request states.",
                         step.id,
                     )
                 )
-                break
     return issues

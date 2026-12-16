@@ -112,7 +112,8 @@ if (-not (Test-Path $EnvFile)) {
     Say "First run: created backend\.env with generated secrets."
     Set-EnvValue $EnvFile "AUTH_JWT_SECRET" (New-RandomBase64Url 48)
     Set-EnvValue $EnvFile "VAULT_MASTER_KEY" (New-RandomHex 32)
-    Set-EnvValue $EnvFile "APP_BASE_URL" "http://localhost:5174"
+    Set-EnvValue $EnvFile "AUTH_PUBLIC_URL" "http://localhost:5174"
+    Set-EnvValue $EnvFile "AUTH_GOOGLE_REDIRECT_URI" "http://localhost:5174/api/auth/google/callback"
 
     Write-Host ""
     Write-Host "Google OAuth is the only thing needed before sign-in." -ForegroundColor Cyan

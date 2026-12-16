@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { FiAlertCircle, FiLock } from "react-icons/fi";
 import { FcGoogle } from "react-icons/fc";
-import { getAuthConfig, startGoogleSignIn } from "../../api/client";
+import { startGoogleSignIn } from "../../api/client";
 import { useSession } from "../../context/SessionContext";
 
 const AUTH_FAILURE_COPY: Record<string, string> = {
@@ -74,26 +74,9 @@ function clearAuthErrorFromUrl(): void {
 export const Login: React.FC = () => {
   const { error: sessionError } = useSession();
   const [error, setError] = useState<string | null>(readAuthError);
-  // null while loading; on a failed probe keep the button so the backend can
-  // answer with its own clear GOOGLE_NOT_CONFIGURED error.
-  const [googleConfigured, setGoogleConfigured] = useState<boolean | null>(null);
 
   useEffect(() => {
     clearAuthErrorFromUrl();
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    getAuthConfig()
-      .then((config) => {
-        if (!cancelled) setGoogleConfigured(config.googleConfigured);
-      })
-      .catch(() => {
-        if (!cancelled) setGoogleConfigured(true);
-      });
-    return () => {
-      cancelled = true;
-    };
   }, []);
 
   return (
@@ -121,30 +104,17 @@ export const Login: React.FC = () => {
           </div>
         )}
 
-        {googleConfigured === false ? (
-          <div
-            role="status"
-            className="rounded-lg border border-subtle bg-surface-hover px-3.5 py-3 text-xs leading-relaxed text-muted"
-          >
-            Google sign-in is not configured on this server. Set
-            <code className="mx-1 text-primary">GOOGLE_CLIENT_ID</code> and
-            <code className="mx-1 text-primary">GOOGLE_CLIENT_SECRET</code> in
-            <code className="mx-1 text-primary">backend/.env</code> and restart
-            the backend.
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => {
-              setError(null);
-              startGoogleSignIn();
-            }}
-            className="w-full min-h-11 inline-flex items-center justify-center gap-2.5 py-2.5 rounded-lg bg-surface-hover border border-strong hover:border-accent-primary/60 text-primary font-semibold text-sm transition-colors shadow-sm"
-          >
-            <FcGoogle className="w-5 h-5" />
-            <span>Continue with Google</span>
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => {
+            setError(null);
+            startGoogleSignIn();
+          }}
+          className="w-full min-h-11 inline-flex items-center justify-center gap-2.5 py-2.5 rounded-lg bg-surface-hover border border-strong hover:border-accent-primary/60 text-primary font-semibold text-sm transition-colors shadow-sm"
+        >
+          <FcGoogle className="w-5 h-5" />
+          <span>Continue with Google</span>
+        </button>
 
         <p className="mt-3 text-center text-[11px] text-faint leading-relaxed">
           Invitation-only: sign in with the Google account an administrator invited.

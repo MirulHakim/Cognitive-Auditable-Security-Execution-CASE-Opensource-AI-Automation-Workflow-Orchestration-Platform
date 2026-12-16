@@ -1029,63 +1029,6 @@ async def test_outbound_audit_records_a_recipient_hash_not_the_address():
     assert "Invoice approval" not in str(delivered.details)
 
 
-async def test_multi_target_audit_records_only_counts_and_hashes():
-    repo = InMemoryAuditRepository()
-    audit = AuditService(repo)
-    service = InstanceService(
-        None, None, _ReconcileInstances(), None, _StubLlm(), vault=None, audit=audit
-    )
-    user = CurrentUser(
-        user_id=OPERATOR_ID,
-        role=Role.OPERATOR,
-        workspace_id=UUID(WS),
-        email="operator@example.com",
-        display_name="Operator",
-    )
-    result = {
-        "events": [
-            {
-                "stepId": "send-1",
-                "stepType": "gmail",
-                "status": "COMPLETED",
-                "performedBy": None,
-                "result": {
-                    "channel": "GMAIL",
-                    "delivered": True,
-                    "mode": "live",
-                    "recipientMode": "ai",
-                    "destinationMode": "AI_DECIDED",
-                    "recipientHash": "a" * 64,
-                    "recipientCount": 2,
-                    "recipientHashes": ["a" * 64, "d" * 64],
-                    "recipientChangedByHuman": False,
-                    "attachmentCount": 0,
-                    "attachmentIds": [],
-                },
-            }
-        ],
-        "finalStatus": "DELIVERED",
-        "outcome": "RUNNING",
-        "cursor": 2,
-        "steps": [
-            {
-                "id": "send-1",
-                "type": "gmail",
-                "config": {"recipientMode": "ai"},
-            }
-        ],
-    }
-    await service._reconcile("run-multi-audit", result, user, set())
-    events = await repo.list_events(service.settings.workspace_id)
-    delivered = next(e for e in events if e.action == "JOB_DELIVERED")
-    assert delivered.details["recipient_count"] == 2
-    assert delivered.details["recipient_hashes"] == ["a" * 64, "d" * 64]
-    assert delivered.details["destination_mode"] == "AI_DECIDED"
-    serialized = str(delivered.details).lower()
-    for raw in ("alice@example.com", "bob@example.com", "@alice", "tg:12345"):
-        assert raw not in serialized
-
-
 async def test_failed_ai_delivery_records_channel_mode_and_error():
     repo = InMemoryAuditRepository()
     audit = AuditService(repo)

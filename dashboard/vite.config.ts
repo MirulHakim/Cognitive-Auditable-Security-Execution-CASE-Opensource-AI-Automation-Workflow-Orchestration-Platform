@@ -23,15 +23,11 @@ export default defineConfig({
   server: {
     port: 5174,
     proxy: apiProxy,
-    // Tailscale serve and reverse proxies reach Vite with the public host name
-    // in the Host header. Accept it instead of Vite's localhost-only default.
-    allowedHosts: true,
   },
   // `npm run preview` serves the built bundle; the same proxy keeps /api on one
   // origin, so a production-style run needs no CORS entry and no VITE_API_BASE.
   preview: {
     port: 4174,
     proxy: apiProxy,
-    allowedHosts: true,
   },
 });

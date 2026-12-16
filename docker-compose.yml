@@ -13,11 +13,6 @@
 #
 # Use 127.0.0.1, not "localhost": the published port is IPv4 only, and on
 # Windows "localhost" tries IPv6 (::1) first, where psycopg's async connect hangs.
-#
-# Remote access (Tailscale or a custom domain): keep Tailscale OUT of Compose.
-# Put APP_BASE_URL and Google OAuth keys in backend/.env, then run
-# `tailscale serve --bg 5174` (or a tunnel/reverse proxy) on the host. Ports stay
-# bound to 127.0.0.1, so only the host proxy can reach them.
 
 services:
   postgres:

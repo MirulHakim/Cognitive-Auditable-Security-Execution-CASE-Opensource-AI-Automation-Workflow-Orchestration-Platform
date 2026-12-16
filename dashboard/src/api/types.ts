@@ -427,16 +427,6 @@ export interface DeliveryPreview {
   /** What the send will use if the reviewer keeps the AI or configured choice. */
   suggestedRecipient?: string;
   recipient?: string;
-  /** Every resolved target, with optional labels/rationale from the AI or whitelist. */
-  recipients?: Array<{
-    recipient: string;
-    label?: string | null;
-    rationale?: string | null;
-    allowed?: boolean;
-    reasonCode?: string | null;
-  }>;
-  recipientCount?: number;
-  rationale?: string | null;
   subject?: string;
   bodyPreview?: string;
   attachments?: string[];

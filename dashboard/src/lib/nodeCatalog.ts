@@ -611,18 +611,9 @@ export const FALLBACK_NODES: NodeDefinition[] = [
     description: NODE_META.gmail.description,
     badge: "END",
     isTerminal: true,
-    defaults: { recipientMode: "manual", emailRecipient: [], subject: "", body: "" },
+    defaults: { emailRecipient: "", subject: "", body: "" },
     fields: [
-      field("recipientMode", "Who picks the destination", "select", {
-        options: ["manual", "ai"],
-        optionLabels: { manual: "I choose the recipient", ai: "The AI chooses" },
-        default: "manual",
-      }),
-      field("emailRecipient", "To", "chips", {
-        default: [],
-        placeholder: "name@workspace.local",
-        help: "One or more email addresses. Gate 2 shows every recipient.",
-      }),
+      field("emailRecipient", "To", "text", { placeholder: "name@workspace.local" }),
       field("subject", "Subject", "text", { placeholder: "Case outcome" }),
       field("body", "Message", "textarea"),
     ],
@@ -634,18 +625,9 @@ export const FALLBACK_NODES: NodeDefinition[] = [
     description: NODE_META.telegram.description,
     badge: "END",
     isTerminal: true,
-    defaults: { recipientMode: "manual", telegramChatId: [], telegramMessage: "" },
+    defaults: { telegramChatId: "", telegramMessage: "" },
     fields: [
-      field("recipientMode", "Who picks the destination", "select", {
-        options: ["manual", "ai"],
-        optionLabels: { manual: "I choose the recipient", ai: "The AI chooses" },
-        default: "manual",
-      }),
-      field("telegramChatId", "Chat", "chips", {
-        default: [],
-        placeholder: "-100123456",
-        help: "One or more ids, tg:<id> or @usernames. Gate 2 shows every recipient.",
-      }),
+      field("telegramChatId", "Chat", "text", { placeholder: "-100123456" }),
       field("telegramMessage", "Message", "textarea"),
     ],
   },

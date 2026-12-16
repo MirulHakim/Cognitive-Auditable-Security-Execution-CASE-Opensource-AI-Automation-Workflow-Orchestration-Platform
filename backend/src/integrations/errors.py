@@ -25,15 +25,12 @@ class DeliveryError(Exception):
         *,
         retryable: bool = False,
         may_have_sent: bool = False,
-        details: dict[str, object] | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.retryable = retryable
         self.may_have_sent = may_have_sent
-        # Safe per-target outcome summary (hashes/counts only, never recipients).
-        self.details = details
 
 
 __all__ = ["DeliveryError"]

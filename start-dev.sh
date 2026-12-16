@@ -89,7 +89,8 @@ if [ ! -f "$ENV_FILE" ]; then
     cyan "First run: created backend/.env with generated secrets."
     set_env_value AUTH_JWT_SECRET "$(random_base64url 48)"
     set_env_value VAULT_MASTER_KEY "$(random_hex 32)"
-    set_env_value APP_BASE_URL "http://localhost:5174"
+    set_env_value AUTH_PUBLIC_URL "http://localhost:5174"
+    set_env_value AUTH_GOOGLE_REDIRECT_URI "http://localhost:5174/api/auth/google/callback"
 
     printf '\nGoogle OAuth is the only thing needed before sign-in.\n'
     printf 'Google Cloud Console -> APIs & Services -> Credentials -> Web client.\n'

@@ -620,11 +620,11 @@ NODE_CATALOGUE: list[NodeDefinition] = [
                 option_labels=_RECIPIENT_MODE_LABELS,
                 default="manual",
                 help=(
-                    "Manual: add one or more addresses below. AI: the last AI step ends "
-                    'with {"to", "subject", "body"} (or a recipients list) and this step uses it.'
+                    "Manual: fill in the address below. AI: the last AI step ends with "
+                    '{"to", "subject", "body"} and this step uses it.'
                 ),
             ),
-            _f("emailRecipient", "To", "chips", placeholder="name@workspace.local"),
+            _f("emailRecipient", "To", placeholder="name@workspace.local"),
             _f("subject", "Subject", placeholder="Case outcome"),
             _f("body", "Message", "textarea"),
         ],
@@ -652,11 +652,11 @@ NODE_CATALOGUE: list[NodeDefinition] = [
                 option_labels=_RECIPIENT_MODE_LABELS,
                 default="manual",
                 help=(
-                    "Manual: add one or more chat ids or usernames below. AI: the last AI "
-                    'step ends with {"chat_id", "text"} (or a recipients list) and this step uses it.'
+                    "Manual: fill in the chat id below. AI: the last AI step ends with "
+                    '{"chat_id", "text"} and this step uses it.'
                 ),
             ),
-            _f("telegramChatId", "Chat", "chips", placeholder="-100123456"),
+            _f("telegramChatId", "Chat", placeholder="-100123456"),
             _f("telegramMessage", "Message", "textarea"),
         ],
     ),
@@ -807,35 +807,23 @@ class RespondRequest(BaseModel):
 
     approved: bool
     comments: str | None = Field(default=None, max_length=2000)
-    # Gate 2 only: step id -> the recipient(s) the reviewer chose. A string
-    # keeps old single-target clients working; a list approves every target.
-    # A step left out keeps the AI or configured destination list. Every value
-    # is checked against the layered whitelist before the run resumes.
-    deliveries: dict[str, str | list[str]] | None = None
+    # Gate 2 only: step id -> the recipient the reviewer chose. A step left out
+    # keeps the AI or configured destination. Every value is checked against
+    # the layered whitelist before the run resumes.
+    deliveries: dict[str, str] | None = None
 
     @field_validator("deliveries")
     @classmethod
     def _clean_deliveries(
-        cls, value: dict[str, str | list[str]] | None
-    ) -> dict[str, str | list[str]] | None:
+        cls, value: dict[str, str] | None
+    ) -> dict[str, str] | None:
         if value is None:
             return None
-        clean: dict[str, str | list[str]] = {}
+        clean: dict[str, str] = {}
         for key, recipient in value.items():
             step_id = str(key or "").strip()
             if not step_id or len(step_id) > 64:
                 raise ValueError("Each delivery step id must be 1-64 characters.")
-            if isinstance(recipient, list):
-                if not recipient or len(recipient) > 50:
-                    raise ValueError("Choose between 1 and 50 recipients per step.")
-                items: list[str] = []
-                for item in recipient:
-                    chosen = str(item or "").strip()
-                    if not chosen or len(chosen) > 320:
-                        raise ValueError("Choose a recipient of 1-320 characters.")
-                    items.append(chosen)
-                clean[step_id] = items
-                continue
             chosen = str(recipient or "").strip()
             if not chosen or len(chosen) > 320:
                 raise ValueError("Choose a recipient of 1-320 characters.")

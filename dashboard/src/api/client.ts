@@ -64,11 +64,6 @@ export function startGoogleSignIn(): void {
   window.location.assign(`${BASE}/api/auth/google/start`);
 }
 
-/** Non-secret provider flags. Lets the login screen hide Google when unset. */
-export function getAuthConfig(): Promise<{ googleConfigured: boolean }> {
-  return request<{ googleConfigured: boolean }>("/api/auth/config");
-}
-
 let refreshInFlight: Promise<boolean> | null = null;
 
 /**
@@ -685,8 +680,8 @@ export function respondInstance(
   body: {
     approved: boolean;
     comments?: string;
-    /** Gate 2 only: step id -> the whitelisted recipient(s) the reviewer chose. */
-    deliveries?: Record<string, string | string[]>;
+    /** Gate 2 only: step id -> the whitelisted recipient the reviewer chose. */
+    deliveries?: Record<string, string>;
   },
 ): Promise<InstanceDetail> {
   return request<InstanceDetail>(`/api/instances/${id}/respond`, {

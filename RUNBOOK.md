@@ -105,54 +105,26 @@ SMTP is optional at this stage: the first-login wizard can seal a platform
 mailbox in PostgreSQL, or you can skip it and print invitation links in the
 backend log with `AUTH_DEV_LOG_MAGIC_LINKS=true`.
 
-### 1.4 Public URL and Google OAuth redirect URI
+### 1.4 Google OAuth redirect URI
 
-Set one public address in `backend/.env` (no trailing slash). It drives the
-Google callback, invitation links, login redirects and CORS:
+In Google Cloud Console → APIs & Services → Credentials → your **Web** client →
+**Authorized redirect URIs**, add exactly:
+
+```text
+http://localhost:5174/api/auth/google/callback
+```
+
+and keep these in `backend/.env`:
 
 ```dotenv
-APP_BASE_URL=http://localhost:5174
+AUTH_GOOGLE_REDIRECT_URI=http://localhost:5174/api/auth/google/callback
+AUTH_PUBLIC_URL=http://localhost:5174
+DASHBOARD_URL=http://localhost:5174
 ```
 
-For a Tailscale host use `https://<machine>.<tailnet>.ts.net`; for a custom
-domain or Cloudflare Tunnel use `https://case.example.com`. Then set
-`AUTH_COOKIE_SECURE=true` for any HTTPS address.
-
-In Google Cloud Console → APIs & Services → Credentials → your **Web** client:
-
-- **Authorized JavaScript origins**: add `APP_BASE_URL` (for example
-  `http://localhost:5174` or `https://<machine>.<tailnet>.ts.net`).
-- **Authorized redirect URIs**: add `${APP_BASE_URL}/api/auth/google/callback`
-  (for example `http://localhost:5174/api/auth/google/callback`).
-
-`GOOGLE_REDIRECT_URI` is optional: when blank it defaults to
-`${APP_BASE_URL}/api/auth/google/callback`. `CORS_ORIGINS` is also optional and
-adds extra comma-separated origins; `APP_BASE_URL` is always allowed.
-
-`GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` may be left blank. The backend
-still starts and the login screen hides the Google button with a short note.
-CASE has no email/password login: Google sign-in is the only sign-in method.
-
-The callback travels through the dashboard proxy to FastAPI on `:8000`, so the
-browser stays on one origin.
-
-#### Tailscale (host-level, no Tailscale container)
-
-Keep `docker compose` publishing only `127.0.0.1` (the default). Run Tailscale
-on the host and proxy to the dashboard port:
-
-```bash
-tailscale serve --bg 5174
-```
-
-Then open the printed `https://<machine>.<tailnet>.ts.net` URL. Do not add a
-Tailscale daemon or sidecar to Compose.
-
-#### Custom domain / Cloudflare Tunnel
-
-Point your tunnel or reverse proxy at `http://127.0.0.1:5174`. Set
-`APP_BASE_URL=https://case.example.com` and `AUTH_COOKIE_SECURE=true`, then
-register `https://case.example.com/api/auth/google/callback` in Google Console.
+The callback travels through the Vite proxy to FastAPI on `:8000`, so the
+browser stays on one origin. A `:8000` callback also works, but then
+`AUTH_GOOGLE_REDIRECT_URI` and the console entry must both say `:8000`.
 
 ---
 
@@ -404,8 +376,8 @@ admin and `/setup` runs from a clean slate.
 | `/health` database `false` | Check `DATABASE_URL`, container health, port `5433` |
 | `column ... does not exist` after a pull | Migrations are behind: `cd backend && python -m src.storage.migrate` |
 | Dashboard calls 401 | Sign in with Google; `x-operator-id` no longer authenticates |
-| Google `redirect_uri_mismatch` | Console URI must equal `${APP_BASE_URL}/api/auth/google/callback` (or `GOOGLE_REDIRECT_URI` if set) exactly |
-| CORS error | Set `APP_BASE_URL` to the browser origin, or add extras to `CORS_ORIGINS` |
+| Google `redirect_uri_mismatch` | Console URI must equal `AUTH_GOOGLE_REDIRECT_URI` exactly (`:5174` by default) |
+| CORS error | Add the browser origin to `CORS_ORIGINS` (defaults include `:5174` and `:4174`) |
 | AI `502` | Start Ollama and pull `OLLAMA_MODEL`; everything else still runs |
 | AI error `OLLAMA_TRUNCATED` | The answer hit `OLLAMA_NUM_PREDICT`; raise it (and `OLLAMA_NUM_CTX`) in `backend/.env` and restart the backend |
 | AI error `OLLAMA_PROMPT_TOO_LARGE` | The request cannot fit `OLLAMA_NUM_CTX`; raise it, or shorten the request. Matching falls back to its keyword score instead |
