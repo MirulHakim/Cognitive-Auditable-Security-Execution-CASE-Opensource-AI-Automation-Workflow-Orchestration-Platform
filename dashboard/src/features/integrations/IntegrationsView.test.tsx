@@ -1,6 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { VaultStatus } from "../../api/types";
+import type { VaultConnectionState, VaultStatus } from "../../api/types";
 import { IntegrationsView } from "./IntegrationsView";
 
 const api = vi.hoisted(() => ({
@@ -8,6 +8,8 @@ const api = vi.hoisted(() => ({
   getIngressStatus: vi.fn(),
   connectVaultSecret: vi.fn(),
   disconnectVaultSecret: vi.fn(),
+  createTelegramLink: vi.fn(),
+  unlinkTelegramAccount: vi.fn(),
 }));
 
 vi.mock("../../api/client", () => ({
@@ -20,9 +22,19 @@ vi.mock("../../components/tour/useTour", () => ({
   useSectionTour: () => ({ replay: () => undefined }),
 }));
 
-function status(state: "OK" | "REJECTED"): VaultStatus {
+function status(
+  state: VaultConnectionState,
+  telegramState?: VaultConnectionState,
+): VaultStatus {
   return {
-    telegram: { connected: false, label: null, updatedAt: null },
+    telegram: telegramState
+      ? {
+          connected: true,
+          label: "@CaseAlertsBot",
+          updatedAt: "2026-12-14T09:00:00Z",
+          state: telegramState,
+        }
+      : { connected: false, label: null, updatedAt: null },
     gmail: {
       connected: true,
       label: "op***@example.com",
@@ -78,6 +90,25 @@ describe("IntegrationsView vault refresh", () => {
     // A failed read is not evidence of a bad password.
     expect(screen.getByText("Linked")).toBeInTheDocument();
     expect(screen.queryByText("Needs reconnect")).not.toBeInTheDocument();
+  });
+
+  it("shows the live Telegram token check and distinguishes an outage", async () => {
+    api.getVaultStatus.mockResolvedValueOnce(status("OK", "REJECTED"));
+    render(<IntegrationsView />);
+    await flush();
+
+    expect(screen.getByText("Needs reconnect")).toBeInTheDocument();
+    expect(screen.getByTestId("telegram-reconnect")).toHaveTextContent(
+      /no longer accepts/,
+    );
+
+    api.getVaultStatus.mockResolvedValue(status("OK", "UNREACHABLE"));
+    await flush(30_000);
+
+    expect(screen.getByText("Unreachable")).toBeInTheDocument();
+    expect(screen.getByTestId("telegram-unverified")).toHaveTextContent(
+      /could not reach Telegram/,
+    );
   });
 
   it("does not start a second read while one is still running", async () => {

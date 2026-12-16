@@ -32,7 +32,7 @@ from psycopg.conninfo import make_conninfo
 
 from src.audit.repository import PostgresAuditRepository
 from src.audit.service import AuditService
-from src.security.whitelist import identifier_hash
+from src.security.whitelist import WhitelistStore, identifier_hash
 from src.security.models import CurrentUser, Role
 from src.storage.database import Database
 from src.storage.migrate import apply_migrations
@@ -102,7 +102,12 @@ def build_stack(database: Database, checkpointer: Any, llm: StubLlm | None = Non
     audit = AuditService(PostgresAuditRepository(database))
     templates = TemplateRepo(database)
     instances = InstanceRepo(database)
-    engine = WorkflowEngine(checkpointer=checkpointer, llm=client, vault=None)
+    engine = WorkflowEngine(
+        checkpointer=checkpointer,
+        llm=client,
+        vault=None,
+        whitelist=WhitelistStore(database),
+    )
     return Stack(
         db=database,
         templates=templates,
@@ -316,7 +321,12 @@ async def fenced(pg_urls: PgUrls, db: Database, fence) -> AsyncIterator[FencedSt
         audit = AuditService(PostgresAuditRepository(db))
         templates = TemplateRepo(db)
         instances = InstanceRepo(db)
-        engine = WorkflowEngine(checkpointer=saver, llm=client, vault=None)
+        engine = WorkflowEngine(
+            checkpointer=saver,
+            llm=client,
+            vault=None,
+            whitelist=WhitelistStore(db),
+        )
         leases = LeaseRepo(db, ttl_seconds=60, owner="test-owner")
         service = InstanceService(
             db,

@@ -9,6 +9,7 @@ here. Delivery network calls are mocked at the module boundary.
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 from contextlib import asynccontextmanager
@@ -35,7 +36,13 @@ from src.security.whitelist import IngressGate, entry_matches_sender
 from src.workflow.engine import WorkflowEngine
 from src.workflow.instance_service import InstanceService
 from src.workflow import attachments as attachments_module
-from src.workflow.outbound import DeliveryError, deliver_terminal, resolve_plan
+from src.workflow import inbound_attachments as inbound_staging
+from src.workflow.outbound import (
+    DeliveryError,
+    build_delivery_snapshot,
+    deliver_terminal,
+    resolve_plan,
+)
 from src.workflow.routes import upload_attachment
 from src.workflow.config import get_workflow_settings
 from src.workflow.template_service import TemplateService
@@ -136,6 +143,41 @@ def _gmail_message(sender: str = "finance@company.com") -> dict[str, Any]:
     message.set_content("Please approve the invoice.")
     raw = base64.urlsafe_b64encode(message.as_bytes()).decode("ascii").rstrip("=")
     return {"id": "msg-1", "raw": raw}
+
+
+def _gmail_message_with_attachment(
+    sender: str = "finance@company.com", *, content: bytes = b"Attachment secret body."
+) -> dict[str, Any]:
+    message = EmailMessage()
+    message["From"] = sender
+    message["To"] = "ops@company.com"
+    message["Subject"] = "Invoice approval"
+    message["Date"] = "Mon, 30 Nov 2026 09:00:00 +0000"
+    message.set_content("Please approve the invoice.")
+    message.add_attachment(
+        content, maintype="text", subtype="plain", filename="secret.txt"
+    )
+    raw = base64.urlsafe_b64encode(message.as_bytes()).decode("ascii").rstrip("=")
+    return {"id": "msg-with-attachment", "raw": raw}
+
+
+def _telegram_document_update(user_id: int = 555, update_id: int = 101) -> dict[str, Any]:
+    return {
+        "update_id": update_id,
+        "message": {
+            "message_id": 8,
+            "date": int(datetime.now(timezone.utc).timestamp()),
+            "chat": {"id": user_id},
+            "from": {"id": user_id, "username": "tester", "first_name": "Tester"},
+            "caption": "Please process this file",
+            "document": {
+                "file_id": "file-1",
+                "file_name": "secret.txt",
+                "mime_type": "text/plain",
+                "file_size": 5,
+            },
+        },
+    }
 
 
 def _template(
@@ -282,6 +324,98 @@ async def test_gmail_any_whitelisted_sender_triggers_an_email_workflow():
     assert outcome.triggered == ["tpl-1"]
     assert starter.calls[0]["source"] == "GMAIL"
     assert starter.calls[0]["case_input"]["subject"] == "Invoice approval"
+
+
+async def test_gmail_attachment_is_staged_without_reading_its_content(tmp_path, monkeypatch):
+    root = tmp_path / "inbound"
+    root.mkdir()
+    monkeypatch.setattr(inbound_staging, "inbound_root", lambda: root)
+    content = b"Attachment secret body."
+
+    def fail_read(**kwargs: Any) -> dict[str, Any]:
+        raise AssertionError("ingress must not read attachment content before Gate 1")
+
+    monkeypatch.setattr("src.ai_intent.file_reader.read_upload", fail_read)
+    dispatcher, starter, _ = _dispatcher(
+        rows=[
+            _row(
+                channel="GMAIL",
+                match_type="EXACT",
+                value="finance@company.com",
+                scope="WORKSPACE",
+            )
+        ],
+        templates=[_template(kind="trigger_email")],
+    )
+
+    outcome = await dispatcher.handle(
+        channel="GMAIL",
+        raw=_gmail_message_with_attachment(content=content),
+        operator=_operator(),
+    )
+
+    assert outcome.triggered == ["tpl-1"]
+    refs = starter.calls[0]["attachments"]
+    assert len(refs) == 1
+    ref = refs[0]
+    assert set(ref) == {"stagingId", "fileName", "mimeType", "bytes", "fileHash"}
+    assert ref["fileName"] == "secret.txt"
+    assert ref["mimeType"] == "text/plain"
+    assert ref["bytes"] == len(content)
+    assert ref["fileHash"] == hashlib.sha256(content).hexdigest()
+    assert root.joinpath(ref["stagingId"]).read_bytes() == content
+
+
+async def test_telegram_document_is_downloaded_and_staged_only_after_whitelist(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "inbound"
+    root.mkdir()
+    monkeypatch.setattr(inbound_staging, "inbound_root", lambda: root)
+    calls: list[tuple[str, str]] = []
+    content = b"hello"
+
+    async def fake_fetch(token: str, file_id: str) -> bytes:
+        calls.append((token, file_id))
+        return content
+
+    monkeypatch.setattr("src.ingress.sources.fetch_telegram_file", fake_fetch)
+
+    blocked_dispatcher, blocked_starter, _ = _dispatcher(
+        rows=[], templates=[_template()]
+    )
+    blocked = await blocked_dispatcher.handle(
+        channel="TELEGRAM",
+        raw=_telegram_document_update(999),
+        operator=_operator(),
+        telegram_token="123:secret-token",
+    )
+    assert blocked.blocked is True
+    assert calls == []
+    assert blocked_starter.calls == []
+    assert list(root.iterdir()) == []
+
+    dispatcher, starter, _ = _dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[_template()],
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM",
+        raw=_telegram_document_update(555),
+        operator=_operator(),
+        telegram_token="123:secret-token",
+    )
+
+    assert outcome.triggered == ["tpl-1"]
+    assert calls == [("123:secret-token", "file-1")]
+    refs = starter.calls[0]["attachments"]
+    assert len(refs) == 1
+    ref = refs[0]
+    assert ref["fileName"] == "secret.txt"
+    assert ref["mimeType"] == "text/plain"
+    assert ref["fileHash"] == hashlib.sha256(content).hexdigest()
+    assert "text" not in ref
+    assert root.joinpath(ref["stagingId"]).read_bytes() == content
 
 
 # ---------------------------------------------------------------------------
@@ -531,13 +665,46 @@ async def test_telegram_step_decrypts_the_vault_and_calls_send_message(monkeypat
     _FakeAsyncClient.posts = []
     monkeypatch.setattr("src.workflow.outbound.httpx.AsyncClient", _FakeAsyncClient)
     vault = FakeVault({"telegram": "123456:abcdefghij"})
-    engine = WorkflowEngine(checkpointer=MemorySaver(), llm=_StubLlm(), vault=vault)
-
-    result = await _run_to_delivery(engine, _terminal_state("run-telegram", "telegram"))
+    allowed_row = _row(
+        channel="TELEGRAM",
+        match_type="EXACT",
+        value="-100123456",
+    )
+    allowed_row["workspace_id"] = str(get_workflow_settings().workspace_id)
+    whitelist = FakeWhitelistStore([allowed_row])
+    engine = WorkflowEngine(
+        checkpointer=MemorySaver(), llm=_StubLlm(), vault=vault, whitelist=whitelist
+    )
+    state = _terminal_state("run-telegram", "telegram")
+    await engine.start(state)
+    await engine.resume(
+        state["instanceId"],
+        {"approved": True, "by": OPERATOR_ID, "comments": None},
+    )
+    plan = resolve_plan(
+        state["steps"][-1],
+        case_input=state["input"],
+        ai_text="",
+        prior_events=state["events"],
+    )
+    snapshot = build_delivery_snapshot(
+        plan, instance_id=state["instanceId"], step_id="send-1"
+    )
+    result = await engine.resume(
+        state["instanceId"],
+        {
+            "approved": True,
+            "by": OPERATOR_ID,
+            "comments": None,
+            "deliverySnapshots": {"send-1": snapshot},
+        },
+    )
 
     event = next(e for e in result["events"] if e["stepType"] == "telegram")
     assert event["result"]["delivered"] is True
     assert event["result"]["mode"] == "live"
+    assert event["result"]["integrityVerified"] is True
+    assert event["result"]["snapshotHash"] == snapshot["snapshotHash"]
     assert vault.calls == [(OPERATOR_ID, "telegram")]
     url, payload = _FakeAsyncClient.posts[0]
     assert url.endswith("/bot123456:abcdefghij/sendMessage")

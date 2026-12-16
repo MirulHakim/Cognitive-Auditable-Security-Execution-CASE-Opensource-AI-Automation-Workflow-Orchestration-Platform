@@ -652,8 +652,9 @@ NODE_CATALOGUE: list[NodeDefinition] = [
                 option_labels=_RECIPIENT_MODE_LABELS,
                 default="manual",
                 help=(
-                    "Manual: fill in the chat id below. AI: the last AI step ends with "
-                    '{"chat_id", "text"} and this step uses it.'
+                    "Manual: fill in the chat id below. AI: the last AI step writes "
+                    '{"text"} and the recipient is resolved from the configured chat id '
+                    "or the workspace/personal whitelist."
                 ),
             ),
             _f("telegramChatId", "Chat", placeholder="-100123456"),

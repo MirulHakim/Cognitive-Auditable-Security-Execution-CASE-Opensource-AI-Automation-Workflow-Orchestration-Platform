@@ -7,12 +7,12 @@
 > `backend/src/audit/port.py|catalogue.py|errors.py`). The file is **tracked** in this
 > branch (committed by `f4bd2632`, absent from `develop`); it is kept as the task boundary.
 
-## 0. Current status (post-develop-merge review, 2026-12-05) — authoritative
+## 0. Historical status (post-develop-merge review, 2026-12-05) — superseded by §14
 
-The `origin/develop` merge (`6fe62e52`) is staged and uncommitted on `feature/ai-intent-2`,
-and the counts below were run on that merged working tree. Task 8 (2026-12-04) established
-the module state. This section supersedes the older counts and status claims elsewhere in
-this document.
+The `origin/develop` merge (`6fe62e52`) was staged and uncommitted on `feature/ai-intent-2`
+at that time, and the counts below were run on that merged working tree. Task 8 (2026-12-04)
+established the module state. This section is kept as a historical milestone; the current
+status, live evidence and test counts are in §14.
 
 - **Schema:** migrations `001`–`014`; `014_workflow_deliveries.sql` adds the durable
   delivery ledger. The Workflow tables are `005`–`006` and `011`–`014`.
@@ -924,11 +924,11 @@ Base `b199d5a7`; upstream `origin/develop` `fc8d1691`. Nothing staged or committ
 
 ---
 
-## 13. Latest verification and open gaps (2026-12-15)
+## 13. Previous verification and open gaps (2026-12-15) — superseded by §14
 
-This section supersedes the older test counts and gap lists above. On `feature/ai-intent-2`
-the OCR, draft timeout and fallback visibility work is committed; the C5 confidence work is
-in the working tree.
+This section records the state before the P1 roadmap-gap closure in §14. On
+`feature/ai-intent-2` the OCR, draft timeout and fallback visibility work was committed;
+the C5 confidence work was in the working tree.
 
 ### Test counts (measured 2026-12-15)
 
@@ -986,4 +986,94 @@ in the working tree.
 10. **Publishing blockers remain:** 4,537 tracked files under `venv/` and `.venv/` (P0, needs
     owner approval), the branch is not pushed, and P2 low items from §0.1 are still open
     (tag-like text left literal, one-pixel aspect-ratio rounding in `_upscale`).
-11. **`UNIFICATION_PLAN.md` D1** is still stale for the `012` auto-approval decision (item 12).
+11. **`UNIFICATION_PLAN.md` D1** was revalidated on 2026-12-15 and is **not stale** (see §14): `initial_review` returns `PENDING` for MANUAL and AI_DRAFTED; migration `012` only approved historical rows. No D1 edit was needed.
+
+---
+
+## 14. P1 roadmap-gap closure and final readiness (2026-12-15) — authoritative
+
+This section supersedes §0 and §13 for current status. Nothing was staged, committed or
+pushed. `backend/src/audit/` and `docs/audit/` were not modified.
+
+### Implemented in this pass
+
+- **Telegram private-account linking** (migration
+  `022_telegram_account_linking.sql`): single-use, 10-minute deep-link tokens stored as
+  SHA-256 hashes; `TelegramLinkService`; `POST/DELETE /api/auth/telegram/link`;
+  authenticated private `/start <token>` redemption in the ingress worker; username
+  capture and change detection; duplicate/cross-operator/replay/expiry refusals;
+  unlink/revocation on disconnect and bot label change. Redemption and username refresh
+  require the matching bot label. Link revocation runs in the same transaction as the
+  vault change. The whitelist remains the source of recipient authorisation; linking
+  never grants permission.
+- **Outbound and Gate 2 integrity:** a whitelisted linked `@username` displays as the
+  username, resolves to the stored numeric Telegram id internally after fresh `getChat`
+  validation, and binds the approved snapshot to that numeric id. A missing, changed or
+  removed `getChat` username fails with `TELEGRAM_USERNAME_CHANGED`. Public usernames stay
+  `@username`; unlinked private usernames fail with the connect-to-CASE-bot message;
+  numeric chat ids keep existing support.
+- **Dashboard:** Integrations shows linked/unlinked status, link and unlink actions, and
+  the deep-link URL; a spent link is hidden once the account is linked. Run details labels
+  a linked private recipient as "Linked Telegram account". Manual intake text now states
+  one file per intake and scans use OCR; the editor intake help says the same.
+- **Confidence:** revalidated evidence score (template fit, shared terms, margin),
+  separate `modelConfidence`, near-duplicate guard and Gate 1 control. No threshold,
+  dataset or formula change was made; C5 remains uncalibrated and author-labelled.
+  A missing or malformed model confidence now uses the keyword baseline with
+  `OLLAMA_INVALID_JSON`.
+- **OCR, PDF and MIME gaps closed:** `CASE_OCR_PDF_MAX_PAGES` applies to every PDF
+  before text extraction; any missing requested OCR language pack returns 503
+  `OCR_LANGUAGE_UNAVAILABLE`; the declared MIME type is metadata only and never
+  picks the reader.
+- **Manual intake:** retains the intentional single-file contract (`INTAKE_MULTIPLE_FILES`
+  for multiple files); inbound Gmail/Telegram multi-attachment staging is unchanged.
+- **Docs:** `README.md` corrected for attachment metadata, scanned-PDF OCR and
+  `CASE_OCR_LANG`/Tesseract, supported formats, Generate with AI and integration status,
+  single-file manual intake, and test counts; roadmap created at `ROADMAP.md`.
+
+### Live verification (controlled, 2026-12-15)
+
+- **Ollama Generate with AI** through the running backend route and real `qwen3.5:9b`
+  (`temperature 0.2`): valid English 200 in 24.803 s (4 steps, `PENDING`/inactive, no
+  invented recipient/endpoint, start refused 409, saved 200); valid Malay 200 in 23.772 s
+  (6 steps, `PENDING`/inactive, start refused, saved 200); vague/missing-essentials requests
+  returned clarification 200 (2.456 s and 2.408 s); a mixed-language request returned 422
+  after 45.422 s when repair still invented a document template id — no template was
+  created. No failed generation created a template.
+- **Gmail ingress:** a real self-sent message reached the running IMAP listener, created a
+  `PAUSED` instance at Gate 1 in ~30.25 s (latest claim `COMPLETED`, detail 200, 2 steps),
+  then was cancelled and the temporary template/whitelist entry removed.
+- **Telegram ingress:** live listener status `ACTIVE`, successful polling every ~3 s,
+  queue 0, no errors. No fresh human-sent inbound update was available; earlier live
+  runs remain recorded in the database.
+- **Not live-verified (external):** no human Telegram `/start <token>` or linked-private
+  outbound; no authorised public channel/supergroup destination for `@username` outbound;
+  no fresh Gmail outbound probe or generated-document delivery to a linked human account;
+  no Google sign-in. Bot-to-bot delivery is not counted as human verification.
+
+### Test results (measured 2026-12-15)
+
+| Check | Result |
+|---|---|
+| Backend full suite (`pytest tests -q`, real isolated PostgreSQL) | **2186 passed**, 0 failed, 0 skipped, 4 warnings |
+| New Telegram linking/ingress tests + security/integrations/workflow focused set | 287 passed |
+| Confidence/C4.4/C5 focused tests | 56 passed |
+| Dashboard tests (`npx vitest run`) | **276 passed**, 33 files |
+| Dashboard typecheck (`npx tsc -b`) and build (`npm run build`) | exit 0 |
+| C5 live matching run (`qwen3.5:9b`, 104 labelled cases, prior run) | 91/104 correct (87.5%), 0 model errors; precision 1.00, recall 0.88, ECE 0.6228, Brier 0.4124 |
+
+### Remaining open work
+
+1. **Externally blocked live checks:** Telegram human `/start`, linked-private outbound,
+   generated-document delivery to a linked human account, public channel/supergroup
+   `@username` outbound, fresh Gmail outbound, and Google sign-in.
+2. **Confidence calibration:** not calibrated; 104-case C5 and C4.4 sets are author-written
+   and frozen, no independent label review yet. Recommend a documented owner acceptance
+   decision rather than threshold tuning on this sample.
+3. **Telegram ingress human proof:** polling is live and health-checked, but a fresh
+   human-initiated inbound message is still needed for end-to-end proof.
+4. **Existing deferred items:** dashboard delivery-ledger panel, duplicate node closure,
+   two `DocumentError` classes, provenance in-process mirror, tagged dependency trees in
+   the branch, and P2 low OCR prompt/rounding items.
+
+See [`ROADMAP.md`](ROADMAP.md) for the phase/task acceptance matrix.

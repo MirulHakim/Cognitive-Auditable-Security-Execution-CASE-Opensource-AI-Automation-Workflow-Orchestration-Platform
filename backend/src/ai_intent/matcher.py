@@ -364,9 +364,9 @@ class MatchResult:
     similarity: str | None = None
     matched_terms: int | None = None
     ambiguous: bool = False
-    # Set only when the model call raised LlmUnavailable (timeout, outage,
-    # missing SDK, unusable answer) and the keyword score decided instead. The
-    # run view uses the reason code to explain the outage. Null otherwise.
+    # Set when the model answer is unavailable or unusable (outage, timeout,
+    # invalid JSON, unknown id, ungrounded choice) and the keyword path decided
+    # instead. The run view uses the code to explain the fallback. Null otherwise.
     fallback_reason: str | None = None
     # Lead of the chosen template over the next best candidate in the weighted
     # word-overlap ranking. Set with an evidence-based confidence only.
@@ -928,7 +928,7 @@ async def match_template(
             "template.match.fallback reason=OLLAMA_PROMPT_TOO_LARGE request_chars=%d",
             len(request_text or ""),
         )
-        return baseline
+        return replace(baseline, fallback_reason="OLLAMA_PROMPT_TOO_LARGE")
 
     try:
         raw = await llm.generate_json(
@@ -941,13 +941,18 @@ async def match_template(
         return replace(baseline, fallback_reason=exc.reason_code)
 
     if not isinstance(raw, dict):
-        return baseline
+        return replace(baseline, fallback_reason="OLLAMA_INVALID_JSON")
 
     intent_label = _intent_label(raw.get("intentLabel") or raw.get("intent_label"))
     explanation = _explanation(raw.get("reason"))
     chosen_id = raw.get("templateId", raw.get("template_id"))
 
-    model_confidence = _confidence_string(raw.get("confidence"), baseline.confidence)
+    model_confidence = _confidence_string(raw.get("confidence"), "")
+    if not model_confidence:
+        # A missing or malformed estimate is not a model decision. The lexical
+        # baseline answers, and no model confidence is recorded.
+        logger.warning("template.match.fallback reason=OLLAMA_INVALID_JSON confidence=invalid")
+        return replace(baseline, fallback_reason="OLLAMA_INVALID_JSON")
     # The evidence stays apart from the deciding score. The model's estimate and
     # the keyword overlap are both shown, never merged into one number.
     evidence = {
@@ -974,7 +979,7 @@ async def match_template(
     if chosen is None:
         # An id outside the candidate list is a hallucination, not a decision.
         logger.warning("template.match.unknown_id fallback=TOKENS")
-        return baseline
+        return replace(baseline, fallback_reason="OLLAMA_UNKNOWN_TEMPLATE_ID")
 
     # The model's own confidence, not the lexical score: its floor is separate.
     if float(model_confidence) < MODEL_CONFIDENCE_THRESHOLD:
@@ -1008,7 +1013,7 @@ async def match_template(
     if shared < 2 and strongest < _FIELD_WEIGHTS["instruction"]:
         logger.warning("template.match.ungrounded fallback=TOKENS")
         if baseline.matched:
-            return baseline
+            return replace(baseline, fallback_reason="MODEL_UNGROUNDED")
         return MatchResult(
             status=NO_MATCH,
             template_id=None,

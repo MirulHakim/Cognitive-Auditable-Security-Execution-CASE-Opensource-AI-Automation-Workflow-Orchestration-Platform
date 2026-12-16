@@ -62,13 +62,15 @@ def _automatic_delivery_contract(state: dict[str, Any], current_step: dict[str, 
     if "gmail" in automatic_channels:
         fields.extend(['"to": "email address", "subject": "subject", "body": "message text for the recipient"'])
     if "telegram" in automatic_channels:
-        fields.extend(['"chat_id": "Telegram chat id", "text": "message text for that chat"'])
+        fields.extend(['"text": "Telegram message text or document caption"'])
     return (
         "\n\nAutomatic delivery handoff: this is the last AI step before an automatic send. "
         "Return one JSON object containing the relevant fields below, with no Markdown fences:\n"
         "{" + ", ".join(fields) + "}\n"
-        "Use only recipient addresses or chat ids explicitly supported by the case data or prior steps; "
+        "Use only recipient addresses explicitly supported by the case data or prior steps for Gmail; "
         "never guess or invent a destination. If no destination is present, leave its value empty. "
+        "For Telegram, the workflow resolves the authorised recipient from its configured chat id or whitelist; "
+        "do not invent or output a chat_id. "
         "Put the approved deliverable/message text in body/text and include a concise subject for Gmail. "
         "The workflow's generated Document-step files will be attached automatically after the reviewer approves."
     )
@@ -478,6 +480,9 @@ def attachment_event(step: dict[str, Any], submission: dict[str, Any]) -> dict[s
             "text": preview,
             "aiSummary": submission.get("aiSummary"),
             "fileHash": submission.get("fileHash"),
+            "fileHashes": submission.get("fileHashes"),
+            "attachmentCount": int(submission.get("attachmentCount") or 0),
+            "source": submission.get("source"),
             "factCount": int(submission.get("factCount") or 0),
             "extractionStatus": submission.get("extractionStatus") or "SKIPPED",
             # How the file was read. Stored on the step run so the Runs window

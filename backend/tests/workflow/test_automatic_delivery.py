@@ -32,7 +32,17 @@ def test_contract_covers_both_channels_when_both_are_automatic():
     )
     contract = _automatic_delivery_contract(state, {"id": "ai-1", "type": "llm_agent"})
     assert '"to"' in contract
-    assert '"chat_id"' in contract
+    assert '"text"' in contract
+    assert '"chat_id"' not in contract
+
+
+def test_telegram_contract_does_not_ask_the_ai_for_a_chat_id():
+    contract = _automatic_delivery_contract(
+        _state(terminal="telegram"), {"id": "ai-1", "type": "llm_agent"}
+    )
+    assert '"text"' in contract
+    assert '"chat_id"' not in contract
+    assert "whitelist" in contract
 
 
 def test_manual_sends_do_not_change_the_ai_answer():

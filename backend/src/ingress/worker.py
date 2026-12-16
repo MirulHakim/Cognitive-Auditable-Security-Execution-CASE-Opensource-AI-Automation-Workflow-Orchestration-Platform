@@ -38,9 +38,15 @@ from typing import Any, Callable
 from ..audit.catalogue import AuditAction
 from ..audit.port import AuditLogger
 from ..security.services import VaultService
+from ..security.store import SecurityStore
+from ..security.telegram_links import (
+    TelegramLinkService,
+    normalize_telegram_username,
+)
 from ..security.whitelist import IngressGate, WhitelistStore, log_pending_mapping
 from ..standardization.utils import sha256_hex
 from ..storage.database import Database
+from .attachments import has_telegram_attachments
 from .config import IngressSettings
 from .dispatcher import IngressDispatcher, IngressOutcome, TemplateProvider
 from .identity import account_key, message_identity
@@ -104,6 +110,7 @@ class IngressRuntime:
     # Telegram token would otherwise write a row every few seconds). Memory only:
     # a restart records a still-broken credential once more.
     failures: dict[tuple[str, str], str] = field(default_factory=dict)
+    links: SecurityStore | None = None
 
 
 def build_ingress_runtime(
@@ -127,6 +134,7 @@ def build_ingress_runtime(
         start_request=start_request,
         existing_workflow=existing_workflow,
         audit=audit,
+        gmail_auth_required=settings.gmail_auth_required,
     )
     return IngressRuntime(
         workspace_id=workspace_id,
@@ -144,6 +152,7 @@ def build_ingress_runtime(
         ),
         leases=LeaseStore(database, ttl_seconds=settings.lease_seconds),
         owner=_process_owner(),
+        links=SecurityStore(database),
     )
 
 
@@ -287,6 +296,7 @@ async def _dispatch_claimed(
     account: str,
     raw: dict[str, Any],
     templates: list[dict[str, Any]],
+    telegram_token: str | None = None,
 ) -> bool:
     """Dispatch one claimed message; return True when the cursor may move on.
 
@@ -313,16 +323,26 @@ async def _dispatch_claimed(
 
     outcome: IngressOutcome | None = None
     try:
-        outcome = await runtime.dispatcher.handle(
-            channel=channel,
-            raw=raw,
-            operator=operator,
-            templates=templates,
+        dispatch_kwargs: dict[str, Any] = {
+            "channel": channel,
+            "raw": raw,
+            "operator": operator,
+            "templates": templates,
             # The claim is the message's identity: the dispatcher derives one
             # deterministic run per template from it, so a replay adopts the run
             # the first attempt created instead of starting a second one.
-            claim_id=claim.claim_id if claim is not None else None,
-        )
+            "claim_id": claim.claim_id if claim is not None else None,
+        }
+        # The decrypted bot token is handed over only for a message that
+        # actually carries a Telegram file. Text-only messages keep the exact
+        # call shape older test doubles and callers expect.
+        if (
+            channel == "TELEGRAM"
+            and telegram_token
+            and has_telegram_attachments(raw)
+        ):
+            dispatch_kwargs["telegram_token"] = telegram_token
+        outcome = await runtime.dispatcher.handle(**dispatch_kwargs)
     except Exception:
         logger.warning("ingress message failed channel=%s", channel)
         if claim is not None and claim.claim_id:
@@ -375,6 +395,99 @@ async def _dispatch_claimed(
     return True
 
 
+def _telegram_private_sender(raw: dict[str, Any]) -> dict[str, Any] | None:
+    message = raw.get("message") if isinstance(raw, dict) else None
+    if not isinstance(message, dict):
+        return None
+    chat = message.get("chat") if isinstance(message.get("chat"), dict) else {}
+    sender = message.get("from") if isinstance(message.get("from"), dict) else {}
+    if chat.get("type") != "private" or not sender.get("id") or sender.get("is_bot"):
+        return None
+    return {
+        "chat_id": chat.get("id") or sender.get("id"),
+        "user_id": sender.get("id"),
+        "username": normalize_telegram_username(sender.get("username")),
+        "text": str(message.get("text") or "").strip(),
+    }
+
+
+async def _telegram_link_reply(token: str, chat_id: Any, text: str) -> None:
+    try:
+        from ..integrations.telegram import send_telegram
+
+        await send_telegram(secret=token, chat_id=str(chat_id), text=text)
+    except Exception:
+        logger.info("telegram link confirmation could not be delivered")
+
+
+async def _handle_telegram_link_update(
+    runtime: IngressRuntime,
+    *,
+    operator_id: str,
+    label: str | None,
+    raw: dict[str, Any],
+    token: str,
+) -> bool:
+    sender = _telegram_private_sender(raw)
+    if sender is None:
+        return False
+    command, _, supplied = sender["text"].partition(" ")
+    if command.lower() != "/start":
+        return False
+    supplied = supplied.strip()
+    if not supplied:
+        await _telegram_link_reply(
+            token,
+            sender["chat_id"],
+            "Open CASE Integrations and create a Telegram connection link, then open it again.",
+        )
+        return True
+    if runtime.links is None:
+        return False
+    service = TelegramLinkService(runtime.vault, runtime.links)
+    status = await service.redeem_start(
+        operator_id=operator_id,
+        bot_username=label,
+        token=supplied,
+        telegram_user_id=sender["user_id"],
+        telegram_username=sender["username"],
+    )
+    if status == "OK":
+        reply = (
+            f"Linked @{sender['username']} to CASE. You can receive approved "
+            "workflow deliveries if an operator authorises you."
+        )
+    elif status == "USERNAME_REQUIRED":
+        reply = "Set a Telegram username in Telegram, then open a new CASE connection link."
+    elif status == "ALREADY_LINKED":
+        reply = "This Telegram account is already linked to another CASE member."
+    else:
+        reply = "This CASE connection link is invalid, expired or already used. Create a new link in CASE Integrations."
+    await _telegram_link_reply(token, sender["chat_id"], reply)
+    return True
+
+
+async def _refresh_telegram_link_username(
+    runtime: IngressRuntime,
+    *,
+    operator_id: str,
+    label: str | None,
+    raw: dict[str, Any],
+) -> None:
+    sender = _telegram_private_sender(raw)
+    if sender is None or sender["username"] is None or runtime.links is None:
+        return
+    try:
+        await runtime.links.refresh_telegram_link_username(
+            operator_id=operator_id,
+            bot_username=label,
+            telegram_user_id=int(sender["user_id"]),
+            telegram_username=sender["username"],
+        )
+    except Exception:
+        logger.info("telegram linked username refresh failed")
+
+
 async def _telegram_operator(
     runtime: IngressRuntime, operator: dict[str, Any], templates: list[dict[str, Any]]
 ) -> None:
@@ -401,6 +514,13 @@ async def _telegram_operator(
     if not token:
         return
 
+    label = None
+    label_getter = getattr(runtime.vault, "credential_label", None)
+    if label_getter is not None:
+        try:
+            label = await label_getter(operator_id, "telegram")
+        except Exception:
+            label = None
     account = account_key("TELEGRAM", token)
     if not await _holds_lease(runtime, operator_id=operator_id, channel="TELEGRAM", account=account):
         return
@@ -441,13 +561,20 @@ async def _telegram_operator(
         polled=True,
     )
     for update in updates:
-        if not await _dispatch_claimed(
+        await _refresh_telegram_link_username(
+            runtime, operator_id=operator_id, label=label, raw=update
+        )
+        handled_by_link = await _handle_telegram_link_update(
+            runtime, operator_id=operator_id, label=label, raw=update, token=token
+        )
+        if not handled_by_link and not await _dispatch_claimed(
             runtime,
             operator=operator,
             channel="TELEGRAM",
             account=account,
             raw=update,
             templates=templates,
+            telegram_token=token,
         ):
             # Not handled yet (busy or retryable): stop here so the cursor stays
             # in front of this update and the next cycle tries it again.

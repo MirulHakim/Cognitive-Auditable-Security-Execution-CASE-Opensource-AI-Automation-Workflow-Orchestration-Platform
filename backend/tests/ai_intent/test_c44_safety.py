@@ -300,3 +300,23 @@ async def test_concurrent_calls_do_not_share_a_choice_or_a_candidate_list() -> N
     assert {result.template_id for result in results[:10]} == {"leave"}
     assert {result.template_id for result in results[10:]} == {"maintenance"}
     assert llm.peak > 1
+
+
+@pytest.mark.anyio
+async def test_malformed_model_answer_marks_keyword_fallback() -> None:
+    result = await _match(LEAK_REQUEST, _ValueLlm(["not", "a", "dict"]))
+
+    assert result.template_id == _baseline(LEAK_REQUEST).template_id
+    assert result.method == TOKEN_METHOD
+    assert result.fallback_reason == "OLLAMA_INVALID_JSON"
+
+
+@pytest.mark.anyio
+async def test_unknown_model_template_marks_keyword_fallback() -> None:
+    result = await _match(
+        LEAK_REQUEST, _ValueLlm({"templateId": "does-not-exist", "confidence": 0.99})
+    )
+
+    assert result.template_id == _baseline(LEAK_REQUEST).template_id
+    assert result.method == TOKEN_METHOD
+    assert result.fallback_reason == "OLLAMA_UNKNOWN_TEMPLATE_ID"

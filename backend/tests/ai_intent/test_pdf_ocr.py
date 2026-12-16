@@ -147,17 +147,18 @@ def _mixed_pdf(*, typed_first: bool = True) -> bytes:
         document.close()
 
 
-def _typed_pdf() -> bytes:
+def _typed_pdf(pages: int = 1) -> bytes:
     """A real PDF that has a typed text layer, so OCR must not run."""
     import pymupdf
 
     document = pymupdf.open()
     try:
-        page = document.new_page(width=595, height=842)
-        page.insert_text(
-            (72, 72),
-            "This typed letter already has a complete text layer of its own.",
-        )
+        for _ in range(pages):
+            page = document.new_page(width=595, height=842)
+            page.insert_text(
+                (72, 72),
+                "This typed letter already has a complete text layer of its own.",
+            )
         return document.tobytes()
     finally:
         document.close()
@@ -253,6 +254,23 @@ def test_a_typed_pdf_keeps_its_text_layer_and_never_calls_ocr(
 
     assert reading["method"] == "pdf-text"
     assert "typed letter" in reading["text"]
+    assert engine.calls == []
+
+
+def test_a_typed_pdf_over_the_page_limit_is_refused_before_text_extraction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _Engine()
+    _install(monkeypatch, engine, ocr_pdf_max_pages=2)
+
+    with pytest.raises(FileReadError) as failure:
+        read_upload(
+            file_name="long.pdf", mime_type="application/pdf", data=_typed_pdf(3)
+        )
+
+    assert failure.value.code == "PDF_TOO_MANY_PAGES"
+    assert failure.value.status_code == 413
+    assert "3" in failure.value.message and "2" in failure.value.message
     assert engine.calls == []
 
 
@@ -392,18 +410,21 @@ def test_a_missing_language_pack_on_a_scanned_pdf_is_a_clear_503(
     assert "msa" in failure.value.message
 
 
-def test_a_scan_with_one_pack_missing_reports_the_fallback(
+def test_a_scan_with_one_pack_missing_is_a_clear_503(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _install(monkeypatch, _Engine(languages=("eng",)), ocr_lang="eng+msa")
+    engine = _Engine(languages=("eng",))
+    _install(monkeypatch, engine, ocr_lang="eng+msa")
 
-    reading = read_upload(
-        file_name="scan.pdf", mime_type="application/pdf", data=_scanned_pdf(1)
-    )
+    with pytest.raises(FileReadError) as failure:
+        read_upload(
+            file_name="scan.pdf", mime_type="application/pdf", data=_scanned_pdf(1)
+        )
 
-    assert reading["language"] == "eng"
-    assert reading["languagesRequested"] == "eng+msa"
-    assert reading["languageFallback"] is True
+    assert failure.value.code == "OCR_LANGUAGE_UNAVAILABLE"
+    assert failure.value.status_code == 503
+    assert "msa" in failure.value.message
+    assert engine.ocr_calls() == []
 
 
 def test_a_scanned_pdf_with_no_readable_text_is_a_503(

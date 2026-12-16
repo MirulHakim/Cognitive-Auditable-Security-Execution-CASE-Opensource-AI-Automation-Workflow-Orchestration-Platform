@@ -32,6 +32,10 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def normalize_bot(value: str | None) -> str:
+    return str(value or "").strip().lstrip("@").lower()
+
+
 def display_name_from_email(email: str) -> str:
     local = (email or "").split("@", 1)[0].replace(".", " ").replace("_", " ").strip()
     return " ".join(part.capitalize() for part in local.split()) or "CASE member"
@@ -719,6 +723,163 @@ class SecurityStore:
                     (operator_id, provider),
                 )
                 return cur.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # Telegram private-account linking
+    # ------------------------------------------------------------------
+
+    async def get_telegram_link(self, operator_id: str) -> dict[str, Any] | None:
+        async with self._db.connection() as conn:
+            row = await _fetchone(
+                conn,
+                "SELECT operator_id, telegram_user_id, telegram_username, bot_username, "
+                "       linked_at, updated_at "
+                "  FROM telegram_account_links WHERE operator_id = %s",
+                (operator_id,),
+            )
+        return dict(row) if row else None
+
+    async def create_telegram_link_token(
+        self,
+        *,
+        operator_id: str,
+        token_hash: str,
+        bot_username: str,
+        expires_at: datetime,
+    ) -> None:
+        async with self._db.transaction() as tx:
+            await tx.execute(
+                "UPDATE telegram_link_tokens "
+                "   SET expires_at = now() "
+                " WHERE operator_id = %s AND consumed_at IS NULL AND expires_at > now()",
+                (operator_id,),
+            )
+            await tx.execute(
+                "INSERT INTO telegram_link_tokens "
+                "  (token_hash, operator_id, bot_username, expires_at) "
+                "VALUES (%s, %s, %s, %s)",
+                (token_hash, operator_id, bot_username, expires_at),
+            )
+
+    async def redeem_telegram_link(
+        self,
+        *,
+        operator_id: str,
+        token_hash: str,
+        bot_username: str,
+        telegram_user_id: int,
+        telegram_username: str,
+    ) -> str:
+        bot = normalize_bot(bot_username)
+        if not bot:
+            return "INVALID"
+        async with self._db.transaction() as tx:
+            row = await _fetchone(
+                tx,
+                "SELECT operator_id, bot_username, expires_at, consumed_at "
+                "  FROM telegram_link_tokens WHERE token_hash = %s FOR UPDATE",
+                (token_hash,),
+            )
+            if row is None:
+                return "INVALID"
+            if str(row["operator_id"]) != str(operator_id):
+                return "INVALID"
+            if str(row["bot_username"]).lower() != bot:
+                return "INVALID"
+            if row.get("consumed_at") is not None:
+                return "USED"
+            if row["expires_at"] <= _utcnow():
+                return "EXPIRED"
+            other = await _fetchone(
+                tx,
+                "SELECT operator_id FROM telegram_account_links "
+                " WHERE telegram_user_id = %s FOR UPDATE",
+                (telegram_user_id,),
+            )
+            if other is not None and str(other["operator_id"]) != str(operator_id):
+                return "ALREADY_LINKED"
+            await tx.execute(
+                "UPDATE telegram_link_tokens SET consumed_at = now() WHERE token_hash = %s",
+                (token_hash,),
+            )
+            await tx.execute(
+                "INSERT INTO telegram_account_links "
+                "  (operator_id, telegram_user_id, telegram_username, bot_username, linked_at, updated_at) "
+                "VALUES (%s, %s, %s, %s, now(), now()) "
+                "ON CONFLICT (operator_id) DO UPDATE "
+                "   SET telegram_user_id = EXCLUDED.telegram_user_id, "
+                "       telegram_username = EXCLUDED.telegram_username, "
+                "       bot_username = EXCLUDED.bot_username, "
+                "       linked_at = now(), "
+                "       updated_at = now()",
+                (operator_id, telegram_user_id, telegram_username, normalize_bot(row["bot_username"])),
+            )
+        return "OK"
+
+    async def refresh_telegram_link_username(
+        self,
+        *,
+        operator_id: str,
+        bot_username: str | None,
+        telegram_user_id: int,
+        telegram_username: str,
+    ) -> bool:
+        """Keep a linked account's stored username current after a Telegram rename."""
+        bot = normalize_bot(bot_username)
+        if not bot or not telegram_username:
+            return False
+        async with self._db.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "UPDATE telegram_account_links "
+                    "   SET telegram_username = %s, updated_at = now() "
+                    " WHERE operator_id = %s AND telegram_user_id = %s "
+                    "   AND lower(bot_username) = %s "
+                    "   AND telegram_username <> %s",
+                    (
+                        telegram_username,
+                        operator_id,
+                        telegram_user_id,
+                        bot,
+                        telegram_username,
+                    ),
+                )
+                return cur.rowcount > 0
+
+    async def find_telegram_link_by_username(
+        self, bot_username: str, username: str
+    ) -> dict[str, Any] | None:
+        bot = normalize_bot(bot_username)
+        if not bot or not username:
+            return None
+        async with self._db.connection() as conn:
+            row = await _fetchone(
+                conn,
+                "SELECT l.operator_id, l.telegram_user_id, l.telegram_username, "
+                "       l.bot_username, l.linked_at, l.updated_at "
+                "  FROM telegram_account_links l "
+                "  JOIN operators o ON o.operator_id = l.operator_id "
+                " WHERE lower(l.bot_username) = %s AND l.telegram_username = %s "
+                "   AND o.revoked_at IS NULL",
+                (bot, username.strip().lstrip("@").lower()),
+            )
+        return dict(row) if row else None
+
+    async def revoke_telegram_link(
+        self, operator_id: str, session: AsyncConnection | None = None
+    ) -> bool:
+        async with self._session(session) as tx:
+            async with tx.cursor() as cur:
+                await cur.execute(
+                    "DELETE FROM telegram_account_links WHERE operator_id = %s",
+                    (operator_id,),
+                )
+                deleted = cur.rowcount > 0
+                await cur.execute(
+                    "DELETE FROM telegram_link_tokens WHERE operator_id = %s",
+                    (operator_id,),
+                )
+        return deleted
 
 
 __all__ = [
