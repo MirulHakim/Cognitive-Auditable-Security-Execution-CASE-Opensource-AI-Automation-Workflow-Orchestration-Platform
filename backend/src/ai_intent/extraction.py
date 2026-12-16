@@ -234,6 +234,20 @@ def _norm(value: str) -> str:
     return _SPACE.sub(" ", (value or "").casefold()).strip()
 
 
+def _grounded_value(value: str, haystack: str) -> bool:
+    """True only when the whole stated value appears as words in the request.
+
+    A plain substring test accepts a fabricated value inside another word
+    (for example "Ali" inside "Malaysia"). Keep alphanumeric boundaries on both
+    sides so the model cannot promote part of a word into a fact.
+    """
+    needle = _norm(value)
+    if not needle:
+        return False
+    pattern = r"(?<![a-z0-9])" + re.escape(needle) + r"(?![a-z0-9])"
+    return re.search(pattern, haystack) is not None
+
+
 def _clean(value: Any, limit: int = 80) -> str:
     return " ".join(str(value or "").split())[:limit].strip()
 
@@ -277,7 +291,7 @@ def _normalise(raw: dict[str, Any], text: str) -> RequestExtraction:
         if fact.field in seen:
             assumptions.append(f"{fact.field}: duplicate field ignored")
             continue
-        if _norm(fact.value) not in haystack:
+        if not _grounded_value(fact.value, haystack):
             # A value the request does not state is an assumption, not a fact.
             assumptions.append(
                 f"{fact.field}: mentioned by the AI but not stated in the request"

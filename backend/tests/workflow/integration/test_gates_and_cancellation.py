@@ -359,6 +359,19 @@ class _VaultWithGmail:
         return "OK"
 
 
+class _VaultWithTelegramState:
+    """A Telegram bot credential the fake provider reports with one state."""
+
+    configured = True
+
+    def __init__(self, state: str) -> None:
+        self.state = state
+
+    async def check_connection(self, operator_id: str, provider: str) -> str:
+        assert provider == "telegram"
+        return self.state
+
+
 async def _start_at_gate2(stack, user, steps: list[WorkflowStep]) -> str:
     """Create, approve and run a template up to its Gate 2 pause."""
     created = await stack.template_service.create("Send to an outside address", steps, user)
@@ -633,6 +646,76 @@ async def test_the_gate2_preview_shows_no_account_state_without_a_vault(stack, u
 
     pending = (await stack.instance_service.detail(instance_id, user=user))["pendingApproval"]
     assert "account" not in pending
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("state", ["OK", "MISSING", "REJECTED", "UNREACHABLE"])
+async def test_the_gate2_preview_shows_the_telegram_account_state(
+    stack, user, state
+) -> None:
+    vault = _VaultWithTelegramState(state)
+    stack.instance_service._vault = vault
+    instance_id = await _start_at_gate2(
+        stack,
+        user,
+        [
+            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(
+                id="send-1",
+                name="Send the outcome",
+                type="telegram",
+                config={
+                    "recipientMode": "manual",
+                    "telegramChatId": "",
+                    "telegramMessage": "",
+                },
+            ),
+        ],
+    )
+
+    pending = (await stack.instance_service.detail(instance_id, user=user))["pendingApproval"]
+    assert pending["telegramAccount"] == {"channel": "TELEGRAM", "state": state}
+    assert "account" not in pending
+
+    # Without a caller there is no account answer to show.
+    anonymous = await stack.instance_service.detail(instance_id)
+    assert "telegramAccount" not in anonymous["pendingApproval"]
+
+
+class _UnconfiguredVault:
+    configured = False
+
+    async def check_connection(self, operator_id: str, provider: str) -> str:
+        raise AssertionError("An unconfigured vault must not be asked for state.")
+
+
+@pytest.mark.anyio
+async def test_the_gate2_preview_shows_no_telegram_state_without_a_vault(stack, user) -> None:
+    stack.instance_service._vault = None
+    instance_id = await _start_at_gate2(
+        stack,
+        user,
+        [
+            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(
+                id="send-1",
+                name="Send the outcome",
+                type="telegram",
+                config={
+                    "recipientMode": "manual",
+                    "telegramChatId": "",
+                    "telegramMessage": "",
+                },
+            ),
+        ],
+    )
+
+    pending = (await stack.instance_service.detail(instance_id, user=user))["pendingApproval"]
+    assert "telegramAccount" not in pending
+
+    stack.instance_service._vault = _UnconfiguredVault()
+    pending = (await stack.instance_service.detail(instance_id, user=user))["pendingApproval"]
+    assert "telegramAccount" not in pending
 
 
 @pytest.mark.anyio

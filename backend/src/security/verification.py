@@ -10,8 +10,9 @@ Nothing here logs, returns or persists the credential. Only the safe label
 (bot @username or a masked address) leaves this module, and it travels to the
 audit `scope_label` / vault metadata, never the secret.
 
-A Gmail transport failure (timeout, DNS, reset) is reported as unreachable, not
-as a rejected password, so a short outage never tells a person to reconnect.
+A transport failure (timeout, DNS, reset) at either provider is reported as
+unreachable, not as a rejected credential, so a short outage never tells a
+person to reconnect.
 
 The Gmail plaintext sealed in the vault is the JSON object
 ``{"email": ..., "app_password": ...}`` so a later mail node has both halves of
@@ -33,11 +34,15 @@ GMAIL_SMTP_PORT = 587
 VERIFY_TIMEOUT_SECONDS = 10.0
 
 INVALID_TELEGRAM_TOKEN = "INVALID_TELEGRAM_TOKEN"
+TELEGRAM_UNREACHABLE = "TELEGRAM_UNREACHABLE"
 INVALID_GMAIL_CREDENTIALS = "INVALID_GMAIL_CREDENTIALS"
 GMAIL_UNREACHABLE = "GMAIL_UNREACHABLE"
 
 INVALID_TELEGRAM_MESSAGE = (
     "Telegram rejected this bot token. Check the token from @BotFather and try again."
+)
+TELEGRAM_UNREACHABLE_MESSAGE = (
+    "Could not reach Telegram to check the bot token. Check the network, then try again."
 )
 INVALID_GMAIL_MESSAGE = (
     "Could not authenticate with Gmail. Verify your email and 16-character Google App Password."
@@ -60,6 +65,10 @@ class CredentialVerificationError(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+def _telegram_unreachable() -> CredentialVerificationError:
+    return CredentialVerificationError(TELEGRAM_UNREACHABLE, TELEGRAM_UNREACHABLE_MESSAGE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,14 +125,17 @@ async def verify_telegram_token(token: str) -> VerifiedCredential:
         async with httpx.AsyncClient(timeout=VERIFY_TIMEOUT_SECONDS) as client:
             response = await client.get(url, headers={"accept": "application/json"})
     except Exception:
-        # Timeouts, DNS failures and resets are all "could not verify".
-        raise CredentialVerificationError(INVALID_TELEGRAM_TOKEN, INVALID_TELEGRAM_MESSAGE) from None
+        # Timeouts, DNS failures and resets do not prove the token is bad.
+        raise _telegram_unreachable() from None
+
+    if response.status_code >= 500 or response.status_code in {408, 429}:
+        raise _telegram_unreachable()
 
     payload: object
     try:
         payload = response.json()
     except ValueError:
-        raise CredentialVerificationError(INVALID_TELEGRAM_TOKEN, INVALID_TELEGRAM_MESSAGE) from None
+        raise _telegram_unreachable() from None
 
     if response.status_code != 200 or not isinstance(payload, dict) or payload.get("ok") is not True:
         raise CredentialVerificationError(INVALID_TELEGRAM_TOKEN, INVALID_TELEGRAM_MESSAGE)
@@ -186,6 +198,8 @@ __all__ = [
     "INVALID_GMAIL_MESSAGE",
     "INVALID_TELEGRAM_MESSAGE",
     "INVALID_TELEGRAM_TOKEN",
+    "TELEGRAM_UNREACHABLE",
+    "TELEGRAM_UNREACHABLE_MESSAGE",
     "gmail_secret",
     "mask_email",
     "normalize_app_password",

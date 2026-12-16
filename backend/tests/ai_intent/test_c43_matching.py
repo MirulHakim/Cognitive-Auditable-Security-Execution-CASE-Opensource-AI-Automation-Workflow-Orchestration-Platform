@@ -397,6 +397,46 @@ async def test_the_separate_model_floor_does_not_weaken_grounding():
     assert result.reason_code == "NO_TOKEN_GROUNDING"
 
 
+@pytest.mark.anyio
+async def test_missing_model_confidence_falls_back_to_the_lexical_baseline():
+    request = "Staff leave application"
+    templates = [_leave(), _maintenance()]
+    baseline = match_tokens(request, templates)
+
+    result = await match_template(
+        request, templates, _BrokenLlm({"templateId": "leave"})
+    )
+
+    assert baseline.matched and baseline.template_id == "leave"
+    assert result.matched and result.method == TOKEN_METHOD
+    assert result.template_id == baseline.template_id
+    assert result.confidence == baseline.confidence
+    assert result.similarity == baseline.similarity
+    assert result.model_confidence is None
+    assert result.fallback_reason == "OLLAMA_INVALID_JSON"
+
+
+@pytest.mark.anyio
+async def test_malformed_model_confidence_falls_back_to_the_lexical_baseline():
+    request = "Staff leave application"
+    templates = [_leave(), _maintenance()]
+    baseline = match_tokens(request, templates)
+
+    result = await match_template(
+        request,
+        templates,
+        _BrokenLlm({"templateId": "leave", "confidence": "high"}),
+    )
+
+    assert baseline.matched and baseline.template_id == "leave"
+    assert result.matched and result.method == TOKEN_METHOD
+    assert result.template_id == baseline.template_id
+    assert result.confidence == baseline.confidence
+    assert result.similarity == baseline.similarity
+    assert result.model_confidence is None
+    assert result.fallback_reason == "OLLAMA_INVALID_JSON"
+
+
 # ---------------------------------------------------------------------------
 # LLM unavailable or malformed: the lexical fallback answers
 # ---------------------------------------------------------------------------

@@ -113,6 +113,21 @@ def _message():
     )
 
 
+def _attachment_message(*, body="", subject=None):
+    return SimpleNamespace(
+        source=MessageSource.GMAIL,
+        subject=subject,
+        body_text=body,
+        attachments=[
+            SimpleNamespace(
+                filename="invoice-2026.pdf",
+                mime_type="application/pdf",
+                size_bytes=1234,
+            )
+        ],
+    )
+
+
 async def _start(templates, instances, *, llm=object(), request_ref=None):
     return await start_request(
         templates=templates,
@@ -128,6 +143,26 @@ async def _start(templates, instances, *, llm=object(), request_ref=None):
 # ---------------------------------------------------------------------------
 # A draft is made and the run waits at Gate 1
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_grounded_facts_cannot_override_the_message_fields(extracted):
+    extracted["result"] = _extraction()
+    extracted["result"].fields = lambda: {
+        "source": "AI-CLAIM",
+        "message": "invented body",
+        "subject": "Hijacked subject",
+        "location": "Jalan Ampang",
+    }
+    instances = _Instances()
+
+    await _start(_Templates(), instances)
+
+    case_input = instances.calls[0]["case_input"]
+    assert case_input["source"] == "GMAIL"
+    assert case_input["subject"] == "Permit"
+    assert case_input["message"] == "I would like a permit for a rooftop beekeeping hive."
+    assert case_input["location"] == "Jalan Ampang"
 
 
 @pytest.mark.anyio
@@ -243,6 +278,87 @@ async def test_missing_details_are_drafted_and_shown_at_gate_1(extracted):
     decision = instances.calls[0]["ai_decision"]
     assert decision["missingDetails"] == ["employee ID", "department"]
     assert decision["clarificationQuestion"] == question
+
+
+def test_request_text_includes_attachment_metadata_only():
+    message = _attachment_message(body="see attached")
+
+    text = request_flow.request_text(message)
+
+    assert text == (
+        "see attached\n\n"
+        "Attachments:\n- invoice-2026.pdf (application/pdf, 1234 bytes)"
+    )
+
+
+@pytest.mark.anyio
+async def test_an_attachment_only_request_is_drafted_not_skipped_as_too_short(extracted):
+    templates, instances = _Templates(), _Instances()
+    message = _attachment_message(body=".")
+
+    result = await start_request(
+        templates=templates,
+        instances=instances,
+        message=message,
+        user=_user(),
+        execution_id=str(uuid4()),
+        request_llm=object(),
+    )
+
+    assert result["status"] == "STARTED"
+    assert result["drafted"] is True
+    assert extracted["calls"] == 1
+    assert "invoice-2026.pdf" in templates.prompts[0]
+    # The stored message stays the sender's own text; attachment metadata is not
+    # copied into the case input.
+    assert instances.calls[0]["case_input"]["message"] == "."
+
+
+@pytest.mark.anyio
+async def test_attachment_metadata_reaches_matching(extracted):
+    class _SpyTemplates(_Templates):
+        def __init__(self):
+            super().__init__()
+            self.text = None
+
+        async def select(self, text, user, *, execution_id=None, selection_values=None):
+            self.text = text
+            return await super().select(text, user, execution_id=execution_id)
+
+    templates = _SpyTemplates()
+    result = await start_request(
+        templates=templates,
+        instances=_Instances(),
+        message=_attachment_message(body="."),
+        user=_user(),
+        execution_id=str(uuid4()),
+        request_llm=object(),
+    )
+
+    assert result["drafted"] is True
+    assert templates.text is not None
+    assert "invoice-2026.pdf" in templates.text
+    assert "application/pdf" in templates.text
+
+
+@pytest.mark.anyio
+async def test_a_match_with_an_attachment_reads_the_validated_fields(extracted):
+    instances = _Instances()
+    message = _attachment_message(body=".")
+
+    result = await start_request(
+        templates=_MatchingTemplates(),
+        instances=instances,
+        message=message,
+        user=_user(),
+        execution_id=str(uuid4()),
+        request_llm=object(),
+    )
+
+    assert result["status"] == "STARTED"
+    assert extracted["calls"] == 1
+    assert extracted["wanted"] == ["location", "leave_end_date"]
+    assert instances.calls[0]["case_input"]["location"] == "Jalan Ampang"
 
 
 @pytest.mark.anyio

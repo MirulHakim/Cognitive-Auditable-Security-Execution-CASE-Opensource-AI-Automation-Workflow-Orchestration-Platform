@@ -149,6 +149,41 @@ def parse_gmail(msg: dict[str, Any], max_body_chars: Optional[int] = None) -> Pa
         raise StandardizationError(f"could not parse Gmail message: {exc}", source="GMAIL") from exc
 
 
+def _unfold_header(value: Any) -> str:
+    return re.sub(r"\r?\n[ \t]+", " ", str(value or "")).strip()
+
+
+def auth_header_values(msg: dict[str, Any]) -> list[str]:
+    """Every Authentication-Results header value, topmost first.
+
+    The receiving boundary prepends its own header, so the first value is the
+    trustworthy one and a sender-supplied copy below it must never be promoted.
+    Raw and full Gmail payloads keep header order; duplicates are not collapsed.
+    """
+    if not isinstance(msg, dict):
+        return []
+    if "raw" in msg:
+        try:
+            raw_bytes = decode_b64url(msg["raw"])
+            em = BytesParser(policy=policy.default).parsebytes(raw_bytes)
+            values = em.get_all("Authentication-Results") or []
+        except Exception:
+            return []
+        return [_unfold_header(value) for value in values]
+    if "payload" in msg:
+        try:
+            payload = msg.get("payload") or {}
+            return [
+                _unfold_header(header.get("value", ""))
+                for header in payload.get("headers", []) or []
+                if isinstance(header, dict)
+                and str(header.get("name", "")).lower() == "authentication-results"
+            ]
+        except Exception:
+            return []
+    return []
+
+
 def auth_results(msg: dict[str, Any]) -> dict[str, Optional[str]]:
     """For ingress: read DKIM/SPF results, e.g. {'dkim': 'pass', 'spf': 'fail'}."""
     header = parse_gmail(msg).auth_results

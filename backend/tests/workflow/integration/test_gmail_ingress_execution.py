@@ -9,6 +9,7 @@ check and reaches COMPLETED through the real dispatcher, whitelist and database.
 from __future__ import annotations
 
 import base64
+import json
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import format_datetime
@@ -24,6 +25,7 @@ from src.ingress.identity import message_identity
 from src.ingress.state import ClaimStore
 from src.security.whitelist import IngressGate, WhitelistStore
 from src.standardization.utils import sha256_hex
+from src.workflow import inbound_attachments as inbound_staging
 from src.workflow.schemas import WorkflowStep
 from src.workflow.template_service import compute_template_hash
 
@@ -38,13 +40,24 @@ OPERATOR = {
 }
 
 
-def _raw_gmail(subject: str) -> dict:
+ATTACHMENT_CONTENT = b"Attachment secret body marker."
+ATTACHMENT_NAME = "secret-name.txt"
+
+
+def _raw_gmail(subject: str, *, attachment: bytes | None = None) -> dict:
     message = EmailMessage()
     message["From"] = SENDER
     message["To"] = "ops@example.com"
     message["Subject"] = subject
     message["Date"] = format_datetime(datetime.now(timezone.utc))
     message.set_content("Please process my leave application.")
+    if attachment is not None:
+        message.add_attachment(
+            attachment,
+            maintype="text",
+            subtype="plain",
+            filename=ATTACHMENT_NAME,
+        )
     encoded = base64.urlsafe_b64encode(message.as_bytes()).decode("ascii").rstrip("=")
     return {"id": f"gmail-{uuid4()}", "raw": encoded}
 
@@ -59,6 +72,19 @@ def _steps() -> list[WorkflowStep]:
             type="gmail",
             config={"emailRecipient": SENDER},
         ),
+    ]
+
+
+def _intake_steps() -> list[WorkflowStep]:
+    return [
+        WorkflowStep(id="trigger-1", name="Email arrives", type="trigger_email"),
+        WorkflowStep(
+            id="intake-1",
+            name="Read the attached file",
+            type="intake",
+            config={"acceptedFileTypes": ["txt"], "instruction": ""},
+        ),
+        WorkflowStep(id="review-1", name="Review the request", type="review"),
     ]
 
 
@@ -157,3 +183,94 @@ async def test_gmail_ingress_approved_purpose_workflow_reaches_completed(
                 (run_id,),
             )
             assert (await cur.fetchone())[0] == 1
+
+
+@pytest.mark.anyio
+async def test_gmail_attachment_is_read_after_gate1_and_audited_without_names(
+    stack, db, user, monkeypatch, tmp_path
+) -> None:
+    root = tmp_path / "inbound_attachments"
+    root.mkdir()
+    monkeypatch.setattr(inbound_staging, "inbound_root", lambda: root)
+    workspace = str(user.workspace_id)
+    created = await stack.template_service.create(
+        "Gmail attachment case", _intake_steps(), user
+    )
+    template = await stack.template_service.approve(
+        created["templateId"], user, "Approved for the test."
+    )
+
+    audit = AuditService(PostgresAuditRepository(db))
+    dispatcher = IngressDispatcher(
+        workspace_id=workspace,
+        gate=IngressGate(WhitelistStore(db), audit=audit, workspace_id=workspace),
+        templates=lambda _operator: [],
+        start_workflow=stack.instance_service.start,
+        existing_workflow=stack.instance_service.detail,
+        audit=audit,
+    )
+    raw = _raw_gmail("Leave application", attachment=ATTACHMENT_CONTENT)
+    claims = ClaimStore(db, stale_seconds=60, max_attempts=3)
+    identity = message_identity("GMAIL", raw)
+    request_ref = sha256_hex(f"GMAIL:{OPERATOR['operator_id']}:{identity.key}")
+    claim = await claims.acquire(
+        workspace_id=workspace,
+        operator_id=OPERATOR["operator_id"],
+        channel="GMAIL",
+        account_key=f"gmail:{SENDER}",
+        message_key=identity.key,
+        message_kind=identity.kind,
+        request_ref=request_ref,
+    )
+    assert claim.acquired is True
+
+    outcome = await dispatcher.handle(
+        channel="GMAIL",
+        raw=raw,
+        operator=OPERATOR,
+        templates=[template],
+        claim_id=claim.claim_id,
+    )
+    assert outcome.triggered == [template["templateId"]]
+    run_id = outcome.executions[0]
+
+    # Before Gate 1 the raw bytes are only staged, not read or audited.
+    before = await _actions(db, run_id)
+    assert "GATE1_APPROVED" not in before
+    assert "ATTACHMENT_EXTRACTED" not in before
+    assert len(list(root.iterdir())) == 1
+
+    paused = await stack.instance_service.respond(
+        run_id, approved=True, comments=None, user=user
+    )
+    assert paused["instance"]["status"] == "PAUSED"
+    assert paused["pendingApproval"]["step"]["id"] == "gate_2"
+    assert list(root.iterdir()) == []
+
+    actions = await _actions(db, run_id)
+    assert actions.index("GATE1_APPROVED") < actions.index("ATTACHMENT_EXTRACTED")
+    intake = next(run for run in paused["stepRuns"] if run["stepId"] == "intake-1")
+    assert intake["result"]["source"] == "INBOUND"
+    assert ATTACHMENT_CONTENT.decode() in intake["result"]["text"]
+
+    async with db.connection() as conn:
+        async with conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                "SELECT details FROM audit_events "
+                "WHERE execution_id = %s AND action = %s",
+                (run_id, "ATTACHMENT_EXTRACTED"),
+            )
+            rows = await cur.fetchall()
+    assert len(rows) == 1
+    details = rows[0]["details"]
+    assert set(details) == {
+        "attachment_count",
+        "file_hashes",
+        "extracted_chars",
+    }
+    assert details["attachment_count"] == 1
+    assert details["file_hashes"] == [sha256_hex(ATTACHMENT_CONTENT)]
+    assert details["extracted_chars"] > 0
+    rendered = json.dumps(details)
+    assert ATTACHMENT_NAME not in rendered
+    assert ATTACHMENT_CONTENT.decode() not in rendered

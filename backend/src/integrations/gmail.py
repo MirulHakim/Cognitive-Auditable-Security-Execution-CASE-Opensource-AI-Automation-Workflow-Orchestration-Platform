@@ -43,19 +43,27 @@ async def send_gmail(
     if not target:
         raise DeliveryError("GMAIL_RECIPIENT_MISSING", "This Gmail step needs a recipient.")
 
-    message = EmailMessage()
-    message["From"] = address
-    message["To"] = target
-    message["Subject"] = subject or "CASE workflow result"
-    message.set_content(body or "")
-    for name, mime_type, data in attachments:
-        maintype, _, subtype = (mime_type or "application/octet-stream").partition("/")
-        message.add_attachment(
-            data,
-            maintype=maintype or "application",
-            subtype=subtype or "octet-stream",
-            filename=name,
-        )
+    try:
+        message = EmailMessage()
+        message["From"] = address
+        message["To"] = target
+        message["Subject"] = subject or "CASE workflow result"
+        message.set_content(body or "")
+        for name, mime_type, data in attachments:
+            maintype, _, subtype = (mime_type or "application/octet-stream").partition("/")
+            message.add_attachment(
+                data,
+                maintype=maintype or "application",
+                subtype=subtype or "octet-stream",
+                filename=name,
+            )
+    except (TypeError, ValueError):
+        # Invalid header text (for example a newline) or attachment metadata
+        # fails before any connection is opened, so nothing was sent.
+        raise DeliveryError(
+            "GMAIL_MESSAGE_INVALID",
+            "The email recipient, subject or attachment is not valid.",
+        ) from None
 
     client = aiosmtplib.SMTP(
         hostname=GMAIL_SMTP_HOST,

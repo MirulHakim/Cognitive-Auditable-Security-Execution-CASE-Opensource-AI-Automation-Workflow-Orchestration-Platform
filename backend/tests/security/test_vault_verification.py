@@ -23,6 +23,7 @@ from src.security.verification import (
     GMAIL_UNREACHABLE,
     INVALID_GMAIL_CREDENTIALS,
     INVALID_TELEGRAM_TOKEN,
+    TELEGRAM_UNREACHABLE,
     CredentialVerificationError,
     VerifiedCredential,
     gmail_secret,
@@ -145,6 +146,51 @@ async def test_telegram_getme_401_is_rejected(monkeypatch):
     assert BOT_TOKEN not in str(exc_info.value)
 
 
+class _UnreachableTelegramClient(_FakeTelegramClient):
+    async def get(self, url: str, **kwargs) -> _FakeResponse:
+        raise OSError("network unreachable")
+
+
+@pytest.mark.anyio
+async def test_telegram_transport_failure_is_unreachable_not_rejected(monkeypatch):
+    monkeypatch.setattr(verification.httpx, "AsyncClient", _UnreachableTelegramClient)
+
+    with pytest.raises(CredentialVerificationError) as exc_info:
+        await verify_telegram_token(BOT_TOKEN)
+    assert exc_info.value.code == TELEGRAM_UNREACHABLE
+    assert "reach Telegram" in exc_info.value.message
+    assert BOT_TOKEN not in str(exc_info.value)
+
+
+@pytest.mark.anyio
+async def test_telegram_server_error_is_unreachable_not_rejected(monkeypatch):
+    monkeypatch.setattr(
+        _FakeTelegramClient, "response", _FakeResponse(503, {"ok": False})
+    )
+    monkeypatch.setattr(verification.httpx, "AsyncClient", _FakeTelegramClient)
+
+    with pytest.raises(CredentialVerificationError) as exc_info:
+        await verify_telegram_token(BOT_TOKEN)
+    assert exc_info.value.code == TELEGRAM_UNREACHABLE
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "response",
+    [
+        _FakeResponse(429, {"ok": False}),
+        _FakeResponse(200, None),
+    ],
+)
+async def test_telegram_rate_limit_or_bad_response_is_unreachable(monkeypatch, response):
+    monkeypatch.setattr(_FakeTelegramClient, "response", response)
+    monkeypatch.setattr(verification.httpx, "AsyncClient", _FakeTelegramClient)
+
+    with pytest.raises(CredentialVerificationError) as exc_info:
+        await verify_telegram_token(BOT_TOKEN)
+    assert exc_info.value.code == TELEGRAM_UNREACHABLE
+
+
 @pytest.mark.anyio
 async def test_telegram_getme_ok_returns_the_bot_label(monkeypatch):
     _FakeTelegramClient.response = _FakeResponse(
@@ -207,6 +253,7 @@ async def test_telegram_vault_encrypts_and_saves_after_a_valid_getme(monkeypatch
     status = await service.status("op-1")
     assert status["telegram"]["connected"] is True
     assert status["telegram"]["label"] == "@CaseAlertsBot"
+    assert status["telegram"]["state"] == "OK"
     assert status["gmail"] == {"connected": False, "label": None, "updatedAt": None}
 
 
@@ -425,6 +472,78 @@ async def test_status_reports_a_rejected_gmail_password(monkeypatch):
     assert status["gmail"]["state"] == "REJECTED"
     # Telegram has no row, so there is no live state to report.
     assert "state" not in status["telegram"]
+
+
+def _seed_telegram_row(
+    store: _FakeVaultStore, *, at: datetime | None = None
+) -> None:
+    sealed = SecretVault("44" * 32).encrypt(
+        BOT_TOKEN, operator_id="op-1", provider="telegram"
+    )
+    store.rows["telegram"] = {
+        "operator_id": "op-1",
+        "provider": "telegram",
+        "cipher_text": sealed.cipher_text,
+        "iv": sealed.iv,
+        "auth_tag": sealed.auth_tag,
+        "updated_at": at or datetime(2026, 1, 1, tzinfo=timezone.utc),
+    }
+
+
+@pytest.mark.anyio
+async def test_check_connection_reports_a_rejected_telegram_token(monkeypatch):
+    async def _rejected(token: str) -> VerifiedCredential:
+        raise CredentialVerificationError(
+            INVALID_TELEGRAM_TOKEN, verification.INVALID_TELEGRAM_MESSAGE
+        )
+
+    monkeypatch.setattr("src.security.services.verify_telegram_token", _rejected)
+    service, store, _repository = _service()
+    _seed_telegram_row(store)
+
+    assert await service.check_connection("op-1", "telegram") == "REJECTED"
+    status = await service.status("op-1")
+    assert status["telegram"]["connected"] is True
+    assert status["telegram"]["state"] == "REJECTED"
+    assert BOT_TOKEN not in json.dumps(status)
+
+
+@pytest.mark.anyio
+async def test_check_connection_reports_unreachable_telegram(monkeypatch):
+    async def _unreachable(token: str) -> VerifiedCredential:
+        raise CredentialVerificationError(
+            TELEGRAM_UNREACHABLE, verification.TELEGRAM_UNREACHABLE_MESSAGE
+        )
+
+    monkeypatch.setattr("src.security.services.verify_telegram_token", _unreachable)
+    service, store, _repository = _service()
+    _seed_telegram_row(store)
+
+    assert await service.check_connection("op-1", "telegram") == "UNREACHABLE"
+    status = await service.status("op-1")
+    assert status["telegram"]["state"] == "UNREACHABLE"
+
+
+@pytest.mark.anyio
+async def test_telegram_unreachable_is_retried_sooner(monkeypatch):
+    import src.security.services as security_services
+
+    calls: list[str] = []
+
+    async def _unreachable(token: str) -> VerifiedCredential:
+        calls.append(token)
+        raise CredentialVerificationError(
+            TELEGRAM_UNREACHABLE, verification.TELEGRAM_UNREACHABLE_MESSAGE
+        )
+
+    monkeypatch.setattr("src.security.services.verify_telegram_token", _unreachable)
+    monkeypatch.setattr(security_services, "CONNECTION_CHECK_RETRY_SECONDS", 0)
+    service, store, _repository = _service()
+    _seed_telegram_row(store)
+
+    assert await service.check_connection("op-1", "telegram") == "UNREACHABLE"
+    assert await service.check_connection("op-1", "telegram") == "UNREACHABLE"
+    assert len(calls) == 2
 
 
 @pytest.mark.anyio

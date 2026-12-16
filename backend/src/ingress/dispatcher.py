@@ -26,6 +26,7 @@ re-implements AI matching/drafting itself.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from dataclasses import dataclass, field
@@ -51,8 +52,11 @@ from ..standardization.adapters.base import StandardizationError
 from ..standardization.adapters.gmail import parse_gmail
 from ..standardization.service import message_content_hash, standardize_message
 from ..standardization.utils import sha256_hex
+from . import attachments as inbound_attachments
+from .gmail_auth import evaluate_gmail_auth
 from ..workflow.config import get_workflow_settings
 from ..workflow.errors import WorkflowError
+from ..workflow.inbound_attachments import discard_staged_attachments
 from ..workflow.schemas import NODE_BY_TYPE, WorkflowStep
 from .identity import AI_REQUEST_KEY, instance_id_for
 
@@ -163,6 +167,7 @@ class IngressDispatcher:
         start_request: RequestFlow | None = None,
         existing_workflow: Callable[[str], Awaitable[Any]] | None = None,
         audit: AuditLogger | None = None,
+        gmail_auth_required: bool = False,
     ) -> None:
         self._workspace_id = workspace_id
         self._gate = gate
@@ -172,6 +177,7 @@ class IngressDispatcher:
         # Reads one stored run, used to adopt it when a message is replayed.
         self._existing = existing_workflow
         self._audit = audit or NullAuditLogger()
+        self._gmail_auth_required = bool(gmail_auth_required)
 
     async def handle(
         self,
@@ -181,6 +187,7 @@ class IngressDispatcher:
         operator: dict[str, Any],
         templates: list[dict[str, Any]] | None = None,
         claim_id: str | None = None,
+        telegram_token: str | None = None,
     ) -> IngressOutcome:
         """Route one message.
 
@@ -243,6 +250,18 @@ class IngressDispatcher:
             # the gate below still decides, and its own rejection is audited.
             logger.warning("ingress audit write failed action=JOB_RECEIVED")
 
+        if channel == "GMAIL" and self._gmail_auth_required and sender:
+            evidence = evaluate_gmail_auth(raw, from_addr=sender)
+            if not evidence.ok:
+                await self._audit_dkim_rejection(
+                    actor=operator_id,
+                    role=role,
+                    request_ref=request_ref,
+                    sender=sender,
+                    reason_code=evidence.reason_code,
+                )
+                return IngressOutcome(blocked=True, reason="BLOCKED_DKIM_SPF_FAILED")
+
         try:
             message = await standardize_message(
                 channel,  # type: ignore[arg-type]
@@ -265,6 +284,27 @@ class IngressDispatcher:
             # to trigger evaluation with a message that was never verified.
             logger.warning("ingress standardization failed channel=%s", channel)
             return IngressOutcome(blocked=True, reason="INGRESS_ERROR")
+
+        # Attachments are fetched only after the whitelist gate accepted the
+        # message. Gmail already carries the bytes in the raw message; Telegram
+        # is asked for its file only now that the sender is authorized. The
+        # bytes are staged per run as opaque references; content is never read
+        # here, only by the intake step after Gate 1.
+        raw_files: list[inbound_attachments.RawAttachment] = []
+        try:
+            if channel == "GMAIL":
+                raw_files = inbound_attachments.gmail_attachments(raw)
+            elif channel == "TELEGRAM" and inbound_attachments.has_telegram_attachments(raw):
+                raw_files = await inbound_attachments.telegram_attachments(
+                    raw, telegram_token
+                )
+        except inbound_attachments.InboundAttachmentError as exc:
+            logger.warning(
+                "ingress attachment extraction failed channel=%s code=%s",
+                channel,
+                exc.code,
+            )
+            return IngressOutcome(blocked=False, reason=exc.code)
 
         if templates is None:
             try:
@@ -347,9 +387,17 @@ class IngressDispatcher:
             }
             if run_id is not None:
                 start_kwargs["instance_id"] = run_id
+            staged: list[dict[str, Any]] | None = None
+            if raw_files:
+                staged = await asyncio.to_thread(
+                    inbound_attachments.stage_attachments, raw_files
+                )
+                start_kwargs["attachments"] = staged
             try:
                 started = await self._start(**start_kwargs)
             except WorkflowError as exc:
+                if staged:
+                    await asyncio.to_thread(discard_staged_attachments, staged)
                 # An expected duplicate-id conflict is the replay: adopt the run
                 # the first attempt created. Any other start failure propagates
                 # so the worker retries and never marks the claim handled.
@@ -365,6 +413,10 @@ class IngressDispatcher:
                 executions.append(str(adopted["instanceId"]))
                 triggered.append(template_id)
                 continue
+            except Exception:
+                if staged:
+                    await asyncio.to_thread(discard_staged_attachments, staged)
+                raise
             instance_id = _instance_id_of(started)
             if instance_id:
                 executions.append(instance_id)
@@ -397,18 +449,29 @@ class IngressDispatcher:
                     "templateId": already.get("templateId"),
                 }
             else:
+                staged = None
                 try:
-                    request = await self._request_flow(
-                        message=message,
-                        user=self._current_user(operator),
-                        execution_id=request_execution_id,
+                    request_kwargs: dict[str, Any] = {
+                        "message": message,
+                        "user": self._current_user(operator),
+                        "execution_id": request_execution_id,
                         # The run records its own JOB_RECEIVED with this ref and the
                         # hash Standardization already logged, so the sealed
                         # provenance objective resolves to this request.
-                        request_ref=request_ref,
-                        std_message_output_hash=message_content_hash(message),
-                    )
+                        "request_ref": request_ref,
+                        "std_message_output_hash": message_content_hash(message),
+                    }
+                    if raw_files:
+                        staged = await asyncio.to_thread(
+                            inbound_attachments.stage_attachments, raw_files
+                        )
+                        request_kwargs["attachments"] = staged
+                    request = await self._request_flow(**request_kwargs)
+                    if staged and str(request.get("status") or "") != "STARTED":
+                        await asyncio.to_thread(discard_staged_attachments, staged)
                 except WorkflowError as exc:
+                    if staged:
+                        await asyncio.to_thread(discard_staged_attachments, staged)
                     adopted = await self._adopt_after_conflict(
                         exc,
                         instance_id=request_execution_id,
@@ -424,6 +487,10 @@ class IngressDispatcher:
                         "instanceId": str(adopted["instanceId"]),
                         "templateId": adopted.get("templateId"),
                     }
+                except Exception:
+                    if staged:
+                        await asyncio.to_thread(discard_staged_attachments, staged)
+                    raise
             if request.get("status") == "STARTED":
                 matched_template = str(request.get("templateId") or "")
                 if matched_template:
@@ -523,6 +590,39 @@ class IngressDispatcher:
             channel=channel,
             request_ref=request_ref,
         )
+
+    async def _audit_dkim_rejection(
+        self,
+        *,
+        actor: str,
+        role: str,
+        request_ref: str,
+        sender: str,
+        reason_code: str,
+    ) -> None:
+        """Audit a DKIM/SPF failure without storing the sender address."""
+        details = {
+            "channel": "GMAIL",
+            "reason_code": reason_code,
+            "identifier_hash": identifier_hash("GMAIL", sender),
+            "request_ref": request_ref,
+        }
+        try:
+            await self._audit.log_event(
+                workspace_id=self._workspace_id,
+                actor=actor,
+                role=role,
+                action=AuditAction.INGRESS_REJECTED_DKIM_FAIL.value,
+                target="ingress:GMAIL",
+                source="GMAIL",
+                outcome="FAILURE",
+                details=details,
+                execution_id=None,
+            )
+        except Exception:
+            logger.warning(
+                "ingress audit write failed action=INGRESS_REJECTED_DKIM_FAIL"
+            )
 
     async def _audit_routing(
         self,

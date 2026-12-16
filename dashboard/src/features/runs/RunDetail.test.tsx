@@ -358,6 +358,7 @@ describe("RunDetail Gate 2 recipient choice", () => {
   function gate2With(
     deliveries: PendingApproval["deliveries"],
     account?: PendingApproval["account"],
+    telegramAccount?: PendingApproval["telegramAccount"],
   ): InstanceDetail {
     const gate2: PendingApproval = {
       kind: "approval",
@@ -367,6 +368,7 @@ describe("RunDetail Gate 2 recipient choice", () => {
       step: { id: "gate_2", name: "Gate 2 — approve delivery", type: "review", description: "" },
       deliveries,
       ...(account ? { account } : {}),
+      ...(telegramAccount ? { telegramAccount } : {}),
     };
     return withRuns([], {
       instance: { ...base.instance, currentStep: "gate_2" },
@@ -599,6 +601,113 @@ describe("RunDetail Gate 2 recipient choice", () => {
     expect(screen.queryByTestId("gmail-account")).not.toBeInTheDocument();
   });
 
+  it("shows a rejected Telegram bot token before the reviewer approves", async () => {
+    renderDetail(
+      gate2With(
+        [
+          {
+            stepId: "send-2",
+            channel: "TELEGRAM",
+            mode: "manual",
+            resolved: true,
+            recipient: "-100123",
+            suggestedRecipient: "-100123",
+            allowed: true,
+            reasonCode: null,
+          },
+        ],
+        undefined,
+        { channel: "TELEGRAM", state: "REJECTED" },
+      ),
+    );
+
+    await screen.findByText(/Recipient set in the workflow/);
+    const warning = screen.getByTestId("telegram-account");
+    expect(warning).toHaveTextContent(/Telegram rejected the stored bot token/);
+    expect(warning).toHaveTextContent(/Reconnect Telegram in Integrations/);
+    expect(warning).toHaveClass("text-danger");
+    expect(screen.queryByTestId("gmail-account")).not.toBeInTheDocument();
+  });
+
+  it("shows a missing Telegram bot before the reviewer approves", async () => {
+    renderDetail(
+      gate2With(
+        [
+          {
+            stepId: "send-2",
+            channel: "TELEGRAM",
+            mode: "manual",
+            resolved: true,
+            recipient: "-100123",
+            suggestedRecipient: "-100123",
+            allowed: true,
+            reasonCode: null,
+          },
+        ],
+        undefined,
+        { channel: "TELEGRAM", state: "MISSING" },
+      ),
+    );
+
+    await screen.findByText(/Recipient set in the workflow/);
+    const warning = screen.getByTestId("telegram-account");
+    expect(warning).toHaveTextContent(/no connected Telegram bot/);
+    expect(warning).toHaveTextContent(/Connect Telegram in Integrations/);
+    expect(warning).toHaveClass("text-danger");
+  });
+
+  it("shows a Telegram outage as a retry, not a reconnect", async () => {
+    renderDetail(
+      gate2With(
+        [
+          {
+            stepId: "send-2",
+            channel: "TELEGRAM",
+            mode: "manual",
+            resolved: true,
+            recipient: "-100123",
+            suggestedRecipient: "-100123",
+            allowed: true,
+            reasonCode: null,
+          },
+        ],
+        undefined,
+        { channel: "TELEGRAM", state: "UNREACHABLE" },
+      ),
+    );
+
+    await screen.findByText(/Recipient set in the workflow/);
+    const warning = screen.getByTestId("telegram-account");
+    expect(warning).toHaveTextContent(/CASE could not reach Telegram/);
+    expect(warning).toHaveTextContent(/Try again/);
+    expect(warning).not.toHaveTextContent(/Reconnect/);
+    expect(warning).toHaveClass("text-warning");
+  });
+
+  it("shows no Telegram account warning while the bot connection works", async () => {
+    renderDetail(
+      gate2With(
+        [
+          {
+            stepId: "send-2",
+            channel: "TELEGRAM",
+            mode: "manual",
+            resolved: true,
+            recipient: "-100123",
+            suggestedRecipient: "-100123",
+            allowed: true,
+            reasonCode: null,
+          },
+        ],
+        undefined,
+        { channel: "TELEGRAM", state: "OK" },
+      ),
+    );
+
+    await screen.findByText(/Recipient set in the workflow/);
+    expect(screen.queryByTestId("telegram-account")).not.toBeInTheDocument();
+  });
+
   it("keeps the AI choice when the reviewer leaves it on auto", async () => {
     const user = userEvent.setup();
     renderDetail(
@@ -623,7 +732,72 @@ describe("RunDetail Gate 2 recipient choice", () => {
     });
   });
 
-  it("offers only Telegram ids for a Telegram delivery", async () => {
+  it("lets the reviewer pick a whitelisted Telegram chat when resolution is unresolved", async () => {
+    const user = userEvent.setup();
+    api.listWhitelist.mockResolvedValue({
+      workspaceEntries: [
+        {
+          id: "tg-1",
+          scope: "WORKSPACE",
+          channel: "TELEGRAM",
+          matchType: "EXACT",
+          identifier: "-100111",
+          label: null,
+          createdBy: "u-admin",
+          createdAt: "2026-12-01T00:00:00Z",
+        },
+        {
+          id: "tg-2",
+          scope: "WORKSPACE",
+          channel: "TELEGRAM",
+          matchType: "EXACT",
+          identifier: "-100222",
+          label: null,
+          createdBy: "u-admin",
+          createdAt: "2026-12-01T00:00:00Z",
+        },
+      ],
+      personalEntries: [],
+      canManageWorkspace: true,
+    });
+    renderDetail(
+      gate2With([
+        {
+          stepId: "send-2",
+          channel: "TELEGRAM",
+          mode: "ai",
+          resolved: false,
+          error: "No authorised Telegram recipient could be resolved.",
+        },
+      ]),
+    );
+
+    await screen.findByText(/No authorised Telegram recipient/);
+    const select = await screen.findByRole("combobox");
+    await waitFor(() =>
+      expect(
+        within(select)
+          .getAllByRole("option")
+          .map((option) => option.textContent),
+      ).toContain("Recommended — -100111"),
+    );
+    expect(
+      within(select)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toContain("Select a whitelisted destination");
+    expect((select as HTMLSelectElement).value).toBe("");
+    await user.selectOptions(select, "-100222");
+    await user.click(screen.getByRole("button", { name: /Approve & continue/ }));
+
+    expect(api.respondInstance).toHaveBeenCalledWith("i-1", {
+      approved: true,
+      comments: undefined,
+      deliveries: { "send-2": "-100222" },
+    });
+  });
+
+  it("offers a Telegram chat ID and shows its destination type", async () => {
     renderDetail(
       gate2With([
         {
@@ -633,6 +807,7 @@ describe("RunDetail Gate 2 recipient choice", () => {
           resolved: true,
           recipient: "-100123",
           suggestedRecipient: "-100123",
+          destinationType: "NUMERIC",
         },
       ]),
     );
@@ -643,9 +818,88 @@ describe("RunDetail Gate 2 recipient choice", () => {
       .map((option) => option.textContent);
     expect(options).toEqual(["Recommended — -100123"]);
     expect(
-      screen.getByText(/Send to a whitelisted Telegram chat id/),
+      screen.getByText(/Send to a whitelisted Telegram chat ID or @username/),
     ).toBeInTheDocument();
+    expect(screen.getByTestId("destination-type-send-2")).toHaveTextContent(
+      "Numeric chat ID",
+    );
   });
+
+  it("offers a whitelisted Telegram username with its resolved chat", async () => {
+    api.listWhitelist.mockResolvedValue({
+      workspaceEntries: [
+        {
+          id: "tg-1",
+          scope: "WORKSPACE",
+          channel: "TELEGRAM",
+          matchType: "EXACT",
+          identifier: "public_channel",
+          label: "Public channel",
+          createdBy: "u-admin",
+          createdAt: "2026-12-01T00:00:00Z",
+        },
+        {
+          id: "tg-2",
+          scope: "WORKSPACE",
+          channel: "TELEGRAM",
+          matchType: "EXACT",
+          identifier: "-100111",
+          label: null,
+          createdBy: "u-admin",
+          createdAt: "2026-12-01T00:00:00Z",
+        },
+      ],
+      personalEntries: [],
+      canManageWorkspace: true,
+    });
+    const user = userEvent.setup();
+    renderDetail(
+      gate2With([
+        {
+          stepId: "send-2",
+          channel: "TELEGRAM",
+          mode: "manual",
+          resolved: true,
+          recipient: "@public_channel",
+          suggestedRecipient: "@public_channel",
+          destinationType: "USERNAME",
+          resolvedDestination: {
+            id: "-100987654321",
+            type: "channel",
+            username: "@public_channel",
+          },
+        },
+      ]),
+    );
+
+    const select = await screen.findByRole("combobox");
+    await waitFor(() =>
+      expect(
+        within(select)
+          .getAllByRole("option")
+          .map((option) => option.textContent),
+      ).toContain("-100111"),
+    );
+    const options = within(select)
+      .getAllByRole("option")
+      .map((option) => option.textContent);
+    expect(options).toEqual(["Recommended — @public_channel", "-100111"]);
+    expect(screen.getByTestId("destination-type-send-2")).toHaveTextContent(
+      "Telegram username",
+    );
+    expect(screen.getByTestId("resolved-chat-send-2")).toHaveTextContent(
+      "channel · -100987654321",
+    );
+    expect(screen.getByText("Public channel")).toBeInTheDocument();
+    await user.selectOptions(select, "-100111");
+    await user.click(screen.getByRole("button", { name: /Approve & continue/ }));
+    expect(api.respondInstance).toHaveBeenCalledWith("i-1", {
+      approved: true,
+      comments: undefined,
+      deliveries: { "send-2": "-100111" },
+    });
+  });
+
   it("drops the tg: prefix from a Telegram suggestion", async () => {
     renderDetail(
       gate2With([

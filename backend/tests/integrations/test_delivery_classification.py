@@ -137,7 +137,59 @@ async def test_a_telegram_connection_failure_is_not_sent(monkeypatch) -> None:
     assert refused.value.may_have_sent is False
 
 
-async def test_a_telegram_document_failure_after_the_message_is_uncertain(
+async def test_a_telegram_caption_document_connect_failure_is_not_sent(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr("httpx.AsyncClient", _HttpNoConnection)
+    service = DeliveryService(_Vault("123456:abcdefghij"))
+
+    with pytest.raises(DeliveryError) as refused:
+        await service.deliver(
+            provider="telegram",
+            operator_id="op-1",
+            recipient="-1",
+            body="x",
+            attachments=[("report.pdf", "application/pdf", b"%PDF-1.4")],
+        )
+
+    assert refused.value.code == "TELEGRAM_DELIVERY_FAILED"
+    assert refused.value.retryable is True
+    assert refused.value.may_have_sent is False
+
+
+class _HttpTimeout:
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+
+    async def __aenter__(self) -> "_HttpTimeout":
+        return self
+
+    async def __aexit__(self, *exc: Any) -> bool:
+        return False
+
+    async def post(self, url: str, **kwargs: Any) -> Any:
+        raise RuntimeError("timeout after request left the machine")
+
+
+async def test_a_telegram_caption_document_timeout_is_uncertain(monkeypatch) -> None:
+    monkeypatch.setattr("httpx.AsyncClient", _HttpTimeout)
+    service = DeliveryService(_Vault("123456:abcdefghij"))
+
+    with pytest.raises(DeliveryError) as refused:
+        await service.deliver(
+            provider="telegram",
+            operator_id="op-1",
+            recipient="-1",
+            body="x",
+            attachments=[("report.pdf", "application/pdf", b"%PDF-1.4")],
+        )
+
+    assert refused.value.code == "TELEGRAM_DELIVERY_FAILED"
+    assert refused.value.retryable is True
+    assert refused.value.may_have_sent is True
+
+
+async def test_a_telegram_document_failure_after_the_first_document_is_uncertain(
     monkeypatch,
 ) -> None:
     _HttpMessageOkDocumentFails.posts = 0
@@ -150,7 +202,10 @@ async def test_a_telegram_document_failure_after_the_message_is_uncertain(
             operator_id="op-1",
             recipient="-1",
             body="x",
-            attachments=[("report.pdf", "application/pdf", b"%PDF-1.4")],
+            attachments=[
+                ("report.pdf", "application/pdf", b"%PDF-1.4"),
+                ("appendix.pdf", "application/pdf", b"%PDF-1.4"),
+            ],
         )
 
     assert refused.value.code == "TELEGRAM_DELIVERY_FAILED"

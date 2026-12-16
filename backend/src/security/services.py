@@ -52,6 +52,7 @@ from .tokens import (
 from .vault import VAULT_PROVIDERS, SealedSecret, SecretVault, VaultError
 from .verification import (
     GMAIL_UNREACHABLE,
+    TELEGRAM_UNREACHABLE,
     CredentialVerificationError,
     VerifiedCredential,
     parse_gmail_secret,
@@ -823,10 +824,10 @@ class VaultService:
     async def status(self, operator_id: str) -> dict[str, Any]:
         """Safe connection metadata per provider; never a secret or ciphertext.
 
-        A stored row is not proof the provider still accepts it, so a Gmail row
-        also carries the cached live check. Only Gmail is checked here: its
-        verifier separates a refused credential from an outage, so the page can
-        say "reconnect" without calling a network blip a bad password.
+        A stored row is not proof the provider still accepts it, so every
+        connected provider carries the cached live check. The verifier separates
+        a refused credential from an outage, so the page can say "reconnect"
+        without calling a network blip a bad token or password.
         """
         entries = {row["provider"]: row for row in await self.store.list_vault_entries(operator_id)}
         payload: dict[str, Any] = {}
@@ -838,21 +839,37 @@ class VaultService:
                 "label": (row.get("scope_label") if row else None) or None,
                 "updatedAt": updated_at.isoformat() if updated_at else None,
             }
-            if row is not None and provider == "gmail":
+            if row is not None:
                 payload[provider]["state"] = await self.check_connection(operator_id, provider)
+            if provider == "telegram":
+                getter = getattr(self.store, "get_telegram_link", None)
+                if getter is not None:
+                    from .telegram_links import public_link
+
+                    payload[provider]["link"] = public_link(await getter(operator_id))
         return payload
+
+    async def credential_label(self, operator_id: str, provider: str) -> str | None:
+        """The safe provider label saved for this operator, never the secret."""
+        entries = await self.store.list_vault_entries(operator_id)
+        for row in entries:
+            if row.get("provider") == provider:
+                label = row.get("scope_label")
+                return str(label) if label else None
+        return None
 
     async def check_connection(self, operator_id: str, provider: str) -> ConnectionCheck:
         """Prove the stored credential still works upstream, with a short cache.
 
         Returns "MISSING" when nothing is stored, "OK" when the provider accepted
         the credential, "REJECTED" when it refused it, and "UNREACHABLE" when the
-        provider could not be asked. A stored row is not proof: an app password
-        can be revoked while the row stays. The result is cached and keyed by the
-        row's updated_at, so a reconnect is checked again at once while a page
-        that polls Gate 2 does not sign in on every request. A rejection is kept
-        for CONNECTION_CHECK_TTL_SECONDS; an unreachable provider is retried after
-        CONNECTION_CHECK_RETRY_SECONDS, because an outage is not a bad password.
+        provider could not be asked. A stored row is not proof: a token or app
+        password can be revoked while the row stays. The result is cached and
+        keyed by the row's updated_at, so a reconnect is checked again at once
+        while a page that polls Gate 2 does not sign in on every request. A
+        rejection is kept for CONNECTION_CHECK_TTL_SECONDS; an unreachable
+        provider is retried after CONNECTION_CHECK_RETRY_SECONDS, because an
+        outage is not a bad credential.
         """
         channel = (provider or "").strip().lower()
         if channel not in VAULT_PROVIDERS or not self._configured:
@@ -885,7 +902,11 @@ class VaultService:
                 await self.verify(provider=channel, secret=secret, email=email)
                 outcome = "OK"
             except CredentialVerificationError as exc:
-                outcome = "UNREACHABLE" if exc.code == GMAIL_UNREACHABLE else "REJECTED"
+                outcome = (
+                    "UNREACHABLE"
+                    if exc.code in {GMAIL_UNREACHABLE, TELEGRAM_UNREACHABLE}
+                    else "REJECTED"
+                )
 
         ttl = (
             CONNECTION_CHECK_RETRY_SECONDS
@@ -925,6 +946,7 @@ class VaultService:
         sealed: SealedSecret = self._cipher().encrypt(
             verified.secret, operator_id=user.user_id, provider=provider
         )
+        previous_label = await self.credential_label(user.user_id, provider) if provider == "telegram" else None
         updated_at = await self.store.upsert_vault_secret(
             operator_id=user.user_id,
             provider=provider,
@@ -934,6 +956,14 @@ class VaultService:
             scope_label=verified.label,
             session=session,
         )
+        if (
+            provider == "telegram"
+            and previous_label
+            and previous_label.strip().casefold() != verified.label.strip().casefold()
+        ):
+            revoke = getattr(self.store, "revoke_telegram_link", None)
+            if revoke is not None:
+                await revoke(user.user_id, session=session)
         integration_id = f"vault-{user.user_id}-{provider}"
         await _write_audit(
             self.audit,
@@ -963,6 +993,10 @@ class VaultService:
         if provider not in VAULT_PROVIDERS:
             raise VaultError("unsupported provider")
         removed = await self.store.delete_vault_secret(user.user_id, provider, session=session)
+        if provider == "telegram":
+            revoke = getattr(self.store, "revoke_telegram_link", None)
+            if revoke is not None:
+                await revoke(user.user_id, session=session)
         if removed:
             integration_id = f"vault-{user.user_id}-{provider}"
             await _write_audit(

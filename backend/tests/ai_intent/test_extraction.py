@@ -343,3 +343,18 @@ def test_a_malay_request_matches_an_english_template_without_a_model():
     assert match.matched is True
     assert match.template_id == "t-1"
     assert float(match.confidence) > 0.2
+
+
+@pytest.mark.anyio
+async def test_a_value_hidden_inside_another_word_is_not_grounded():
+    llm = _StubLlm(
+        _extraction(
+            language="en",
+            facts=[{"field": "applicant", "value": "Ali"}],
+        )
+    )
+
+    extraction = await extract_request("Please review the Malaysia report.", llm)
+
+    assert extraction.fields() == {}
+    assert any("applicant" in item for item in extraction.assumptions)

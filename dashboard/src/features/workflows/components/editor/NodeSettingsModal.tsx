@@ -347,7 +347,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
       const attachments = config.attachments || [];
       const jsonContract = isGmail
         ? '{"to": "name@example.com", "subject": "...", "body": "..."}'
-        : '{"chat_id": "-100123456", "text": "..."}';
+        : '{"text": "..."}';
       const attachGenerated = config.attachGenerated !== false;
       return (
         <div>
@@ -361,7 +361,12 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
               className="w-full"
               options={[
                 { value: "manual", label: "I choose the recipient and message" },
-                { value: "ai", label: "The AI chooses both" },
+                {
+                  value: "ai",
+                  label: isGmail
+                    ? "The AI chooses both"
+                    : "The AI writes the message; the workflow resolves the recipient",
+                },
               ]}
               onChange={(next) =>
                 updateFieldValue("recipientMode", next === "ai" ? "ai" : "manual")
@@ -370,7 +375,9 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
             <p className="text-[11px] text-faint mt-1.5">
               {recipientMode === "manual"
                 ? "You set the destination below. The final approval shows it again before anything is sent."
-                : "The last AI step decides the destination and writes the message. It must end its answer with JSON. Final approval shows the recipient and files."}
+                : isGmail
+                  ? "The last AI step decides the destination and writes the message. It must end its answer with JSON. Final approval shows the recipient and files."
+                  : "The last AI step writes the message. The workflow resolves the Telegram recipient from the configured chat id or the authorised whitelist. Final approval shows the recipient and files."}
             </p>
           </div>
 
@@ -396,7 +403,9 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
                 {jsonContract}
               </pre>
               <p className="mt-1.5 text-[10px] text-faint">
-                If the AI names no recipient the run fails at the send instead of guessing.
+                {isGmail
+                  ? "If the AI names no recipient the run fails at the send instead of guessing."
+                  : "The AI does not choose a chat id. If no configured or whitelisted recipient exists, the run fails with a clear error."}
               </p>
             </div>
           )}
@@ -1066,7 +1075,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
                   accepted (saved as INTAKE_FILE_TYPES in WorkflowEditor). */}
               <p className="text-[11px] text-secondary">
                 Any PDF, Word, Excel or image (JPG, PNG).
-                <HelpIcon text="PDFs use their text layer. Images are read with OCR in English and Malay. Word and Excel are read directly." />
+                <HelpIcon text="PDFs use their text layer; scanned PDF pages and images are read with OCR in English and Malay. Word, Excel, text and CSV are read directly. Manual intake accepts one file at a time." />
               </p>
             </div>
 

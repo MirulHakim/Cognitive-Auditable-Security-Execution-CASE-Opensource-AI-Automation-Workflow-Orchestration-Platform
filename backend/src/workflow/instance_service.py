@@ -28,8 +28,10 @@ from ..ai_intent.file_reader import FileReadError, read_upload
 from ..ai_intent.untrusted import UNTRUSTED_DATA_SYSTEM, wrap_document
 from ..audit.catalogue import AuditAction
 from ..audit.port import AuditLogger, NullAuditLogger
+from ..integrations import DeliveryService
 from ..security.models import CurrentUser
 from ..security.services import VaultService
+from ..security.store import SecurityStore
 from ..security.whitelist import IngressDecision, WhitelistStore, evaluate_ingress
 from ..standardization.utils import sha256_hex
 from ..storage.database import Database
@@ -40,7 +42,13 @@ from .errors import OwnershipLost, WorkflowError, conflict, not_found, unprocess
 from .fenced_saver import is_fence_error, lease_token
 from .instance_repo import InstanceRepo, instance_to_json
 from .lease_repo import LeaseHeartbeat, LeaseRepo, LeaseToken
-from .outbound import DeliveryError, latest_ai_text, resolve_plan
+from .outbound import (
+    DeliveryError,
+    build_delivery_snapshot,
+    delivery_type,
+    latest_ai_text,
+    resolve_plan,
+)
 from .rules import validate_business_rules
 from .schemas import (
     FILE_TYPES,
@@ -161,6 +169,11 @@ class InstanceService:
         self._llm = llm
         self._vault = vault
         self._audit = audit or NullAuditLogger()
+        self._telegram_links = (
+            SecurityStore(database)
+            if database is not None and hasattr(database, "connection")
+            else None
+        )
         # Gate 2 destinations are checked with the same layered evaluator the
         # ingress gate uses: workspace rules, then the reviewer's own rules.
         self._whitelist = WhitelistStore(database)
@@ -304,10 +317,10 @@ class InstanceService:
         except OwnershipLost:
             # Another generation owns this run now. Write nothing, close
             # nothing: the current owner decides the outcome.
-            return await self.detail(instance_id)
+            return await self.detail(instance_id, user=user)
         except Exception as exc:
             if is_fence_error(exc):
-                return await self.detail(instance_id)
+                return await self.detail(instance_id, user=user)
             logger.exception(
                 "workflow engine call failed instance=%s code=%s",
                 instance_id,
@@ -316,22 +329,22 @@ class InstanceService:
             await self._fail_instance(
                 instance_id, user, failure_code, token=token
             )
-            return await self.detail(instance_id)
+            return await self.detail(instance_id, user=user)
 
         if heartbeat is not None and heartbeat.lost:
             logger.warning(
                 "workflow lease lost during execution; not reconciling instance=%s",
                 instance_id,
             )
-            return await self.detail(instance_id)
+            return await self.detail(instance_id, user=user)
 
         try:
             return await self._reconcile(instance_id, result, user, existing, token)
         except OwnershipLost:
-            return await self.detail(instance_id)
+            return await self.detail(instance_id, user=user)
         except Exception as exc:
             if is_fence_error(exc):
-                return await self.detail(instance_id)
+                return await self.detail(instance_id, user=user)
             logger.exception(
                 "workflow reconcile failed instance=%s code=%s",
                 instance_id,
@@ -340,7 +353,7 @@ class InstanceService:
             await self._fail_instance(
                 instance_id, user, failure_code, token=token
             )
-            return await self.detail(instance_id)
+            return await self.detail(instance_id, user=user)
 
     @staticmethod
     def _as_ownership_lost(exc: BaseException) -> OwnershipLost:
@@ -412,7 +425,7 @@ class InstanceService:
         answer wins; `recipientMode` is the fallback for older rows.
         """
         decided = str(payload.get("destinationMode") or "").strip().upper()
-        if decided in {"MANUAL", "AI_DECIDED"}:
+        if decided in {"MANUAL", "AI_DECIDED", "WHITELIST"}:
             return decided
         mode = str(payload.get("recipientMode") or "manual").strip().lower()
         return "AI_DECIDED" if mode == "ai" else "MANUAL"
@@ -480,13 +493,27 @@ class InstanceService:
             # The reviewer must see exactly where the approved result will go,
             # and whether the whitelist and the Gmail account allow it, before
             # deciding.
-            pending["deliveries"] = self._delivery_preview(instance, runs)
+            telegram_allowed: tuple[str, ...] = ()
+            if user is not None and any(
+                step.get("type") == "telegram" for step in instance.get("steps") or []
+            ):
+                telegram_allowed = await self._telegram_whitelisted_recipients(user)
+            previews = self._delivery_preview(
+                instance, runs, authorised_telegram=telegram_allowed
+            )
+            pending["deliveries"] = previews
             if user is not None:
-                await self._mark_delivery_allowed(pending["deliveries"], user)
-                if any(item["channel"] == "GMAIL" for item in pending["deliveries"]):
-                    state = await self._gmail_account(instance, user)
+                await self._mark_delivery_allowed(previews, user, instance)
+                channels = {item.get("channel") for item in previews}
+                for channel, provider, key in (
+                    ("GMAIL", "gmail", "account"),
+                    ("TELEGRAM", "telegram", "telegramAccount"),
+                ):
+                    if channel not in channels:
+                        continue
+                    state = await self._account_state(instance, user, provider)
                     if state is not None:
-                        pending["account"] = {"channel": "GMAIL", "state": state}
+                        pending[key] = {"channel": channel, "state": state}
         return {
             "instance": instance,
             "stepRuns": runs,
@@ -499,7 +526,10 @@ class InstanceService:
 
     @staticmethod
     def _delivery_preview(
-        instance: dict[str, Any], runs: list[dict[str, Any]]
+        instance: dict[str, Any],
+        runs: list[dict[str, Any]],
+        *,
+        authorised_telegram: tuple[str, ...] = (),
     ) -> list[dict[str, Any]]:
         """Resolve every terminal step the same way delivery will.
 
@@ -532,6 +562,7 @@ class InstanceService:
                     case_input=case_input,
                     ai_text=ai_text,
                     prior_events=events,
+                    authorised_telegram=authorised_telegram,
                 )
             except DeliveryError as exc:
                 previews.append(
@@ -541,6 +572,7 @@ class InstanceService:
                         "mode": mode,
                         "resolved": False,
                         "error": exc.message,
+                        "reasonCode": exc.code,
                     }
                 )
                 continue
@@ -557,18 +589,29 @@ class InstanceService:
                     "bodyPreview": plan.body[:600],
                     "attachments": [item.name for item in plan.attachments],
                     "workflowDeliverables": [name for _, name, _, _ in plan.deliverables],
+                    "recipientSource": plan.recipient_source,
+                    "destinationMode": plan.destination_mode,
+                    "destinationType": plan.destination_type,
+                    "resolvedDestination": None,
+                    "deliveryType": delivery_type(plan),
+                    "executionId": str(instance.get("instanceId") or ""),
+                    "templateId": str(instance.get("templateId") or ""),
                 }
             )
         return previews
 
     async def _mark_delivery_allowed(
-        self, previews: list[dict[str, Any]], user: CurrentUser
+        self,
+        previews: list[dict[str, Any]],
+        user: CurrentUser,
+        instance: dict[str, Any],
     ) -> None:
         """Record, for the Gate 2 preview, whether each destination is allowed.
 
         This uses the same evaluator and the same reviewer rules as the approval
         path, which stays the real gate. It only lets a person see a block before
-        they click, instead of an error after.
+        they click, instead of an error after. A Telegram destination also gets
+        the same getChat check the approval runs.
         """
         for preview in previews:
             if not preview.get("resolved") or not preview.get("recipient"):
@@ -578,6 +621,73 @@ class InstanceService:
             )
             preview["allowed"] = decided.allowed
             preview["reasonCode"] = None if decided.allowed else decided.reason_code
+            if decided.allowed and preview.get("channel") == "TELEGRAM":
+                try:
+                    preview["resolvedDestination"] = await self._validate_telegram_destination(
+                        instance,
+                        user,
+                        str(preview["recipient"]),
+                        str(preview.get("destinationType") or ""),
+                    )
+                except DeliveryError as exc:
+                    preview["resolvedDestination"] = None
+                    preview["allowed"] = False
+                    preview["reasonCode"] = exc.code
+                    preview["error"] = exc.message
+
+    async def _validate_telegram_destination(
+        self,
+        instance: dict[str, Any],
+        user: CurrentUser,
+        destination: str,
+        destination_type: str,
+    ) -> dict[str, Any] | None:
+        """Validate a Telegram destination with the run operator's bot token."""
+        if destination_type not in {"USERNAME", "NUMERIC"}:
+            return None
+        operator_id = str(instance.get("createdBy") or user.user_id)
+        if self._vault is None or not getattr(self._vault, "configured", True):
+            raise DeliveryError(
+                "TELEGRAM_BOT_REQUIRED",
+                "Connect a Telegram bot for the operator who started this run before approving a Telegram destination.",
+            )
+        return await DeliveryService(
+            self._vault, telegram_links=self._telegram_links
+        ).validate_telegram_destination(
+            operator_id=operator_id,
+            destination=destination,
+            destination_type=destination_type,
+        )
+
+    async def _telegram_whitelisted_recipients(
+        self, user: CurrentUser
+    ) -> tuple[str, ...]:
+        """The whitelisted Telegram identifiers this reviewer may send to.
+
+        Uses the same layered lookup as the Gate 2 check: workspace rules, then
+        only this operator's personal rules. Both numeric chat ids and usernames
+        are kept; the resolver applies the numeric-id preference and Gate 2
+        validates any Telegram destination with getChat. Order is deterministic
+        and duplicate values are collapsed, so resolution never guesses between
+        two contacts.
+        """
+        if self._whitelist is None or self._db is None:
+            return ()
+        rows = await self._whitelist.matching_rules(
+            str(self.settings.workspace_id), user.user_id, "TELEGRAM"
+        )
+        values: list[str] = []
+        seen: set[str] = set()
+        for row in rows:
+            if str(row.get("match_type") or "").upper() != "EXACT":
+                continue
+            value = str(row.get("identifier_value") or "").strip()
+            key = value.casefold()
+            if not value or key in seen:
+                continue
+            seen.add(key)
+            values.append(value)
+        return tuple(values)
 
     async def _destination_decision(
         self, channel: str, destination: str, user: CurrentUser
@@ -600,7 +710,12 @@ class InstanceService:
         instance_id: str,
         requested: dict[str, str],
         user: CurrentUser,
-    ) -> tuple[dict[str, str], dict[str, Any]]:
+    ) -> tuple[
+        dict[str, str],
+        dict[str, str],
+        dict[str, dict[str, Any]],
+        dict[str, Any],
+    ]:
         """Check every Gate 2 destination, chosen or already resolved.
 
         The send uses the reviewer's pick when there is one, otherwise the
@@ -611,7 +726,9 @@ class InstanceService:
         the choice. An empty or unresolvable destination is not blocked here; the
         delivery step reports its own precise failure code.
 
-        Returns the cleaned choices and the audit summary of the modes.
+        Returns the cleaned reviewer choices, the system-resolved recipients
+        (for the engine to use without asking the AI for them), and the audit
+        summary of the modes.
         """
         instance = await self._instances.get(instance_id)
         if instance is None:
@@ -649,7 +766,13 @@ class InstanceService:
         ai_text = latest_ai_text(events)
         case_input = dict(instance.get("input") or {})
 
+        telegram_allowed: tuple[str, ...] = ()
+        if any(step.get("type") == "telegram" for step in terminal.values()):
+            telegram_allowed = await self._telegram_whitelisted_recipients(user)
+
         cleaned: dict[str, str] = {}
+        resolved: dict[str, str] = {}
+        snapshots: dict[str, dict[str, Any]] = {}
         modes: list[str] = []
         changed = False
         for step_id, step in terminal.items():
@@ -658,41 +781,148 @@ class InstanceService:
             ).strip().lower()
             chosen = requested.get(step_id)
             channel = "GMAIL" if step.get("type") == "gmail" else "TELEGRAM"
+            plan = None
             try:
-                suggestion = resolve_plan(
+                plan = resolve_plan(
                     step,
                     case_input=case_input,
                     ai_text=ai_text,
                     prior_events=events,
-                ).recipient
+                    authorised_telegram=telegram_allowed,
+                )
+                suggestion = plan.recipient
             except DeliveryError:
                 suggestion = ""
 
-            # The reviewer's pick wins; otherwise the configured or AI-resolved
-            # address goes out. Both are checked, so neither can bypass the list.
-            # An empty or unresolvable destination is never blocked here.
+            # The reviewer's pick wins; otherwise the configured, whitelist or
+            # AI-resolved address goes out. Both are checked, so neither can
+            # bypass the list. An empty or unresolvable destination is never
+            # blocked here.
             destination = chosen or suggestion
             if destination:
                 decided = await self._destination_decision(channel, destination, user)
                 if not decided.allowed:
-                    source = "REVIEWER" if chosen else ("AI" if configured == "ai" else "TEMPLATE")
+                    if chosen:
+                        source = "REVIEWER"
+                    elif plan is not None and plan.recipient_source == "WHITELIST":
+                        source = "WHITELIST"
+                    elif plan is not None and plan.recipient_source == "AI":
+                        source = "AI"
+                    else:
+                        source = "TEMPLATE"
                     raise unprocessable(
                         "This recipient is not on the workspace or personal whitelist.",
                         {"stepId": step_id, "reasonCode": decided.reason_code, "source": source},
                     )
 
             if chosen is None:
-                modes.append("AI_DECIDED" if configured == "ai" else "MANUAL")
-                continue
+                final_plan = plan
+                if (
+                    channel == "TELEGRAM"
+                    and final_plan is None
+                    and len(telegram_allowed) > 1
+                ):
+                    raise unprocessable(
+                        "More than one authorised Telegram recipient is available. "
+                        "Select one at Gate 2 before approving.",
+                        {
+                            "stepId": step_id,
+                            "reasonCode": "TELEGRAM_RECIPIENT_MISSING",
+                            "source": "WHITELIST",
+                        },
+                    )
+                if (
+                    plan is not None
+                    and plan.recipient
+                    and plan.recipient_source == "WHITELIST"
+                ):
+                    resolved[step_id] = plan.recipient
+                    modes.append("WHITELIST")
+                else:
+                    modes.append("AI_DECIDED" if configured == "ai" else "MANUAL")
+            else:
+                modes.append("MANUAL")
+                try:
+                    final_plan = resolve_plan(
+                        step,
+                        case_input=case_input,
+                        ai_text=ai_text,
+                        prior_events=events,
+                        recipient_choice=chosen,
+                        authorised_telegram=telegram_allowed,
+                    )
+                except DeliveryError as exc:
+                    raise unprocessable(
+                        exc.message,
+                        {"stepId": step_id, "reasonCode": exc.code, "source": "REVIEWER"},
+                    ) from None
+                # Compare canonical destinations so a bare Telegram username
+                # and its @username form do not count as a change.
+                same = (
+                    final_plan.recipient.lower() == suggestion.lower()
+                    if channel == "GMAIL"
+                    else final_plan.recipient == suggestion
+                )
+                changed = changed or (not suggestion) or (not same)
+                cleaned[step_id] = final_plan.recipient
 
-            same = (
-                chosen.lower() == suggestion.lower()
-                if channel == "GMAIL"
-                else chosen == suggestion
-            )
-            changed = changed or (not suggestion) or (not same)
-            cleaned[step_id] = chosen
-            modes.append("MANUAL")
+            if channel == "TELEGRAM":
+                if final_plan is not None:
+                    resolved_destination = None
+                    if final_plan.destination_type in {"USERNAME", "NUMERIC"}:
+                        try:
+                            resolved_destination = await self._validate_telegram_destination(
+                                instance,
+                                user,
+                                final_plan.recipient,
+                                final_plan.destination_type,
+                            )
+                        except DeliveryError as exc:
+                            if chosen is not None:
+                                source = "REVIEWER"
+                            elif final_plan.recipient_source == "WHITELIST":
+                                source = "WHITELIST"
+                            elif final_plan.recipient_source == "AI":
+                                source = "AI"
+                            else:
+                                source = "TEMPLATE"
+                            raise unprocessable(
+                                exc.message,
+                                {
+                                    "stepId": step_id,
+                                    "reasonCode": exc.code,
+                                    "source": source,
+                                },
+                            ) from None
+                    try:
+                        snapshots[step_id] = build_delivery_snapshot(
+                            final_plan,
+                            instance_id=instance_id,
+                            step_id=step_id,
+                            resolved_destination=resolved_destination,
+                        )
+                    except DeliveryError as exc:
+                        raise unprocessable(
+                            exc.message,
+                            {
+                                "stepId": step_id,
+                                "reasonCode": exc.code,
+                                "source": "TEMPLATE",
+                            },
+                        ) from None
+                else:
+                    # Gate 2 may approve a run whose recipient is missing; the
+                    # delivery step then reports its precise error. This sentinel
+                    # is explicit so a later change cannot treat it as approved.
+                    snapshots[step_id] = {
+                        "approved": True,
+                        "resolved": False,
+                        "instanceId": instance_id,
+                        "stepId": step_id,
+                        "provider": "telegram",
+                        "channel": "TELEGRAM",
+                        "deliveryType": "UNRESOLVED",
+                    }
 
         summary: dict[str, Any] = {}
         if modes:
@@ -701,23 +931,45 @@ class InstanceService:
                 "destination_mode": modes[0] if len(set(modes)) == 1 else "MIXED",
                 "recipient_changed_by_human": changed,
             }
-        return cleaned, summary
+        if snapshots:
+            # Hashes only: enough to establish what was presented and agreed
+            # without putting the recipient or message into the audit trail.
+            summary["delivery_snapshots"] = [
+                {
+                    "step_id": step_id,
+                    "channel": snapshot.get("channel"),
+                    "resolved": bool(snapshot.get("resolved")),
+                    "destination_type": snapshot.get("destinationType"),
+                    "resolved_destination_hash": snapshot.get("resolvedDestinationHash"),
+                    "delivery_type": snapshot.get("deliveryType"),
+                    "recipient_hash": snapshot.get("recipientHash"),
+                    "subject_hash": snapshot.get("subjectHash"),
+                    "body_hash": snapshot.get("bodyHash"),
+                    "attachment_hashes": list(snapshot.get("attachmentHashes") or []),
+                    "attachment_count": int(snapshot.get("attachmentCount") or 0),
+                    "snapshot_hash": snapshot.get("snapshotHash"),
+                }
+                for step_id, snapshot in snapshots.items()
+            ]
+        return cleaned, resolved, snapshots, summary
 
-    async def _gmail_account(
-        self, instance: dict[str, Any], user: CurrentUser
+    async def _account_state(
+        self, instance: dict[str, Any], user: CurrentUser, provider: str
     ) -> str | None:
-        """Prove the run sender's Gmail credential, or None when no vault is set.
+        """Prove the run sender's credential, or None when no vault is set.
 
         The approval and the preview call this one helper, so the preview can
         never show a different account state from the one the gate will use.
-        Without a configured vault the delivery stays simulated: nothing to
-        connect, no state to report.
+        The preview also uses the same cached Integrations check, so a rejected
+        credential or provider outage is visible before approval. Without a
+        configured vault the delivery stays simulated: nothing to connect, no
+        state to report.
         """
         vault = self._vault
         if vault is None or not getattr(vault, "configured", False):
             return None
         operator_id = str(instance.get("createdBy") or user.user_id)
-        return await vault.check_connection(operator_id, "gmail")
+        return await vault.check_connection(operator_id, provider)
 
     async def _require_connected_gmail(
         self, instance: dict[str, Any], user: CurrentUser
@@ -729,7 +981,7 @@ class InstanceService:
         vault proves the app password with the provider, and caches that proof
         briefly.
         """
-        outcome = await self._gmail_account(instance, user)
+        outcome = await self._account_state(instance, user, "gmail")
         if outcome is None or outcome == "OK":
             return
         if outcome == "UNREACHABLE":
@@ -825,6 +1077,7 @@ class InstanceService:
         request_ref: str | None = None,
         std_message_output_hash: str | None = None,
         ai_decision: dict[str, Any] | None = None,
+        attachments: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """`ai_decision` is why the AI chose (or drafted) this template, shown at
         Gate 1: confidence, explanation, intentLabel, method. Stored on the run
@@ -1015,6 +1268,11 @@ class InstanceService:
             "failureCode": None,
             "events": [],
         }
+        if attachments:
+            # Opaque staged-file references from Gmail/Telegram travel in the
+            # graph state only (never in the instance input row). The intake
+            # step reads and consumes them after Gate 1 is approved.
+            state["inboundAttachments"] = [dict(item) for item in attachments]
         return await self._engine_then_reconcile(
             instance_id=instance["instanceId"],
             token=token,
@@ -1124,6 +1382,8 @@ class InstanceService:
         # whitelist. The choice is checked before the decision transaction, so
         # an unlisted address fails without touching the run.
         choices: dict[str, str] = {}
+        resolved: dict[str, str] = {}
+        snapshots: dict[str, dict[str, Any]] = {}
         choice_summary: dict[str, Any] = {}
         if approved:
             pre = await self._instances.get(instance_id)
@@ -1133,7 +1393,12 @@ class InstanceService:
                 and pre.get("currentStep") == "gate_2"
             )
             if at_gate2:
-                choices, choice_summary = await self._review_delivery_choices(
+                (
+                    choices,
+                    resolved,
+                    snapshots,
+                    choice_summary,
+                ) = await self._review_delivery_choices(
                     instance_id, deliveries or {}, user
                 )
             elif deliveries:
@@ -1352,6 +1617,13 @@ class InstanceService:
             # The engine resumes with this decision, so the deliver step sends
             # to the reviewer's destination instead of the AI's.
             decision["deliveries"] = dict(choices)
+        if resolved:
+            # Whitelist resolution is system-controlled, not a reviewer change.
+            decision["resolvedDeliveries"] = dict(resolved)
+        if snapshots:
+            # One immutable approval per Telegram terminal step. The engine
+            # carries these through the checkpoint and checks them before send.
+            decision["deliverySnapshots"] = dict(snapshots)
 
         if not approved:
             await self._seal(instance_id)
@@ -1780,7 +2052,7 @@ class InstanceService:
         # Committed. Sealing is Audit's own transaction and needs no lease.
         if terminal:
             await self._seal(instance_id)
-        return await self.detail(instance_id)
+        return await self.detail(instance_id, user=user)
 
     async def _reconcile_events(
         self,
@@ -1810,6 +2082,39 @@ class InstanceService:
             )
             if key in existing:
                 continue
+            # Automatic intake readings from an inbound channel attachment are
+            # read by the intake step after Gate 1; the audit event is written
+            # here in reconciliation. Hash and length only: file names never
+            # reach the audit log.
+            if (
+                event.get("stepType") == "intake"
+                and event.get("status") == "COMPLETED"
+            ):
+                payload = dict(event.get("result") or {})
+                if str(payload.get("source") or "").upper() == "INBOUND":
+                    hashes = [
+                        str(item)
+                        for item in (payload.get("fileHashes") or [])
+                        if item
+                    ]
+                    if not hashes and payload.get("fileHash"):
+                        hashes = [str(payload["fileHash"])]
+                    chars = payload.get("extractedChars")
+                    if chars is None:
+                        chars = payload.get("chars") or 0
+                    await self._log(
+                        user=user,
+                        action=AuditAction.ATTACHMENT_EXTRACTED,
+                        instance_id=instance_id,
+                        details={
+                            "attachment_count": int(
+                                payload.get("attachmentCount") or len(hashes) or 1
+                            ),
+                            "file_hashes": hashes,
+                            "extracted_chars": int(chars),
+                        },
+                        session=tx,
+                    )
             ai_details = ai_content_details(event)
             if ai_details is not None:
                 # Rule 5: the text itself never reaches Audit, only its hash.
@@ -1854,35 +2159,43 @@ class InstanceService:
             elif event.get("stepType") in TERMINAL_TYPES and event.get("status") == "COMPLETED":
                 payload = dict(event.get("result") or {})
                 recipient_hash = payload.get("recipientHash")
+                delivered_details: dict[str, Any] = {
+                    "channel": payload.get("channel"),
+                    "delivered": bool(payload.get("delivered")),
+                    "mode": payload.get("mode", "simulated"),
+                    # Who chose the destination: a person or the AI.
+                    "destination_mode": self._destination_mode(payload),
+                    # `recipient_hash` is kept for provenance compatibility;
+                    # both keys carry the same SHA-256, never the address.
+                    "recipient_hash": recipient_hash,
+                    "identifier_hash": recipient_hash,
+                    "recipient_changed_by_human": bool(
+                        payload.get("recipientChangedByHuman")
+                    ),
+                    "attachment_count": int(payload.get("attachmentCount") or 0),
+                    "attachment_ids": [
+                        str(item) for item in (payload.get("attachmentIds") or [])
+                    ],
+                }
+                if "integrityVerified" in payload:
+                    delivered_details["integrity_verified"] = bool(
+                        payload.get("integrityVerified")
+                    )
+                if payload.get("snapshotHash"):
+                    delivered_details["snapshot_hash"] = payload.get("snapshotHash")
                 await self._log(
                     user=user,
                     action=AuditAction.JOB_DELIVERED,
                     instance_id=instance_id,
-                    details={
-                        "channel": payload.get("channel"),
-                        "delivered": bool(payload.get("delivered")),
-                        "mode": payload.get("mode", "simulated"),
-                        # Who chose the destination: a person or the AI.
-                        "destination_mode": self._destination_mode(payload),
-                        # `recipient_hash` is kept for provenance compatibility;
-                        # both keys carry the same SHA-256, never the address.
-                        "recipient_hash": recipient_hash,
-                        "identifier_hash": recipient_hash,
-                        "recipient_changed_by_human": bool(
-                            payload.get("recipientChangedByHuman")
-                        ),
-                        "attachment_count": int(payload.get("attachmentCount") or 0),
-                        "attachment_ids": [
-                            str(item) for item in (payload.get("attachmentIds") or [])
-                        ],
-                    },
+                    details=delivered_details,
                     session=tx,
                 )
             elif event.get("status") == "FAILED" and not failure_logged:
                 # One failed step, one EXECUTION_FAILED row. The run-level
                 # failure below must not repeat it.
                 failure_logged = True
-                reason = str((event.get("result") or {}).get("reason") or "STEP_FAILED")
+                failed_result = dict(event.get("result") or {})
+                reason = str(failed_result.get("reason") or "STEP_FAILED")
                 details: dict[str, Any] = {"reason_code": reason}
                 step_type = str(event.get("stepType"))
                 if step_type in TERMINAL_TYPES:
@@ -1898,6 +2211,10 @@ class InstanceService:
                             "phase": "DELIVERY",
                         }
                     )
+                    if "integrityVerified" in failed_result:
+                        details["integrity_verified"] = bool(
+                            failed_result["integrityVerified"]
+                        )
                 elif step_type == "document":
                     step = steps_by_id.get(str(event.get("stepId"))) or {}
                     config = dict(step.get("config") or {})

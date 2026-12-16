@@ -41,6 +41,7 @@ from .services import (
     public_operator,
 )
 from .store import public_invitation
+from .telegram_links import TelegramLinkError, TelegramLinkService
 from .tutorials import TUTORIAL_SECTIONS, is_known_section, normalise_section
 from .vault import VAULT_PROVIDERS, VaultError
 from .verification import CredentialVerificationError
@@ -415,6 +416,33 @@ async def vault_disconnect(
             result = await context.vault.disconnect(user=user, provider=provider, session=tx)
     except VaultError:
         return _error(503, "VAULT_NOT_CONFIGURED", "The integration vault is not configured")
+    response = JSONResponse(result)
+    _no_store(response)
+    return response
+
+
+@router.post("/auth/telegram/link")
+async def create_telegram_link(
+    user: CurrentUser = Depends(get_current_user),
+    context: SecurityContext = Depends(get_security_context),
+):
+    service = TelegramLinkService(context.vault, context.store)
+    try:
+        result = await service.create_deep_link(user)
+    except TelegramLinkError as exc:
+        return _error(exc.status_code, exc.code, exc.message)
+    response = JSONResponse(result)
+    _no_store(response)
+    return response
+
+
+@router.delete("/auth/telegram/link")
+async def delete_telegram_link(
+    user: CurrentUser = Depends(get_current_user),
+    context: SecurityContext = Depends(get_security_context),
+):
+    service = TelegramLinkService(context.vault, context.store)
+    result = await service.unlink(user)
     response = JSONResponse(result)
     _no_store(response)
     return response

@@ -1,4 +1,4 @@
-"""CASE — OCR reliability: timeout, language fallback, preprocessing, metadata.
+"""CASE — OCR reliability: timeout, language availability, preprocessing, metadata.
 
 The engine is a double here. These tests prove the reader's behaviour around it:
 what it passes to the binary, how it maps a timeout or a missing pack, how it
@@ -147,18 +147,19 @@ def test_a_slow_scan_is_stopped_and_reported(monkeypatch: pytest.MonkeyPatch) ->
     assert failure.value.status_code == 503
 
 
-def test_a_missing_pack_falls_back_to_the_installed_part(
+def test_a_missing_pack_is_a_clear_503_even_when_another_is_installed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     engine = _Engine(languages=("eng", "osd"))
     _install(monkeypatch, engine, ocr_lang="eng+msa")
 
-    reading = read_upload(file_name="aduan.png", mime_type="image/png", data=_image())
+    with pytest.raises(FileReadError) as failure:
+        read_upload(file_name="aduan.png", mime_type="image/png", data=_image())
 
-    assert engine.ocr_calls()[0]["lang"] == "eng"
-    assert reading["language"] == "eng"
-    assert reading["languagesRequested"] == "eng+msa"
-    assert reading["languageFallback"] is True
+    assert failure.value.code == "OCR_LANGUAGE_UNAVAILABLE"
+    assert failure.value.status_code == 503
+    assert "msa" in failure.value.message
+    assert engine.ocr_calls() == []
 
 
 def test_both_packs_installed_uses_both_without_a_fallback(
@@ -262,6 +263,20 @@ def test_a_missing_binary_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
         read_upload(file_name="scan.png", mime_type="image/png", data=_image())
 
     assert failure.value.code == "OCR_UNAVAILABLE"
+
+
+def test_a_previous_custom_command_does_not_stick_when_the_setting_is_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    engine = _Engine()
+    engine.pytesseract = SimpleNamespace(tesseract_cmd=r"C:\old\tesseract.exe")
+    _install(monkeypatch, engine)
+
+    read_upload(file_name="scan.png", mime_type="image/png", data=_image())
+
+    assert engine.pytesseract.tesseract_cmd == "tesseract"
 
 
 def test_a_generic_engine_failure_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:

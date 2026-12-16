@@ -80,6 +80,18 @@ def test_an_extension_outside_the_step_filter_is_rejected() -> None:
     assert failure.value.status_code == 422
 
 
+def test_a_declared_mime_type_is_metadata_and_does_not_pick_the_reader() -> None:
+    reading = read_upload(
+        file_name="notes.txt",
+        mime_type="application/pdf",
+        data=b"case notes",
+    )
+
+    assert reading["method"] == "text"
+    assert reading["mimeType"] == "application/pdf"
+    assert reading["text"] == "case notes"
+
+
 def test_a_missing_pdf_reader_is_a_503(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "pypdf", None)
     with pytest.raises(FileReadError) as failure:
