@@ -49,6 +49,9 @@ async def send_telegram(
     target = (chat_id or "").strip()
     if not target:
         raise DeliveryError("TELEGRAM_CHAT_MISSING", "This Telegram step needs a chat id.")
+    # Numeric ids are passed through; a bare username needs its @ prefix.
+    if not target.lstrip("-").isdigit() and not target.startswith("@"):
+        target = f"@{target}"
 
     # Telegram refuses sendMessage when the text is empty. A step that only
     # sends a generated document is valid, so skip the empty text and send the

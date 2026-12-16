@@ -57,9 +57,9 @@ class ExecutionState(TypedDict, total=False):
     finalStatus: str | None
     failureCode: str | None
     events: Annotated[list[dict[str, Any]], operator.add]
-    # Gate 2 only: step id -> the recipient the reviewer picked. Steps left out
-    # keep the AI or configured destination.
-    deliveryChoices: dict[str, str]
+    # Gate 2 only: step id -> the recipient(s) the reviewer picked. Steps left
+    # out keep the AI or configured destination list.
+    deliveryChoices: dict[str, Any]
 
 
 def _gate_payload(state: ExecutionState, gate: int) -> dict[str, Any]:
@@ -287,11 +287,16 @@ def build_execution_graph(
         update: dict[str, Any] = {"events": [_gate_event(2, True, decision)]}
         chosen = decision.get("deliveries")
         if isinstance(chosen, dict) and chosen:
-            update["deliveryChoices"] = {
-                str(key): str(value).strip()
-                for key, value in chosen.items()
-                if str(value or "").strip()
-            }
+            cleaned: dict[str, Any] = {}
+            for key, value in chosen.items():
+                if isinstance(value, (list, tuple)):
+                    items = [str(item).strip() for item in value if str(item or "").strip()]
+                    if items:
+                        cleaned[str(key)] = items
+                elif str(value or "").strip():
+                    cleaned[str(key)] = str(value).strip()
+            if cleaned:
+                update["deliveryChoices"] = cleaned
         return update
 
     async def deliver(state: ExecutionState) -> dict[str, Any]:
@@ -343,6 +348,9 @@ def build_execution_graph(
                     ),
                 )
             except DeliveryError as exc:
+                failure_result: dict[str, Any] = {"reason": exc.code}
+                if getattr(exc, "details", None):
+                    failure_result["delivery"] = exc.details
                 return {
                     "outcome": "FAILED",
                     "finalStatus": "FAILED",
@@ -354,7 +362,7 @@ def build_execution_graph(
                             "stepType": step["type"],
                             "status": "FAILED",
                             "performedBy": None,
-                            "result": {"reason": exc.code},
+                            "result": failure_result,
                         }
                     ],
                 }

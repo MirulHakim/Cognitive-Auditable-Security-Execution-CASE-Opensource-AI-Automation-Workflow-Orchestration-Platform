@@ -164,16 +164,22 @@ function recipientOptions(
   const allowed = entries
     .filter((entry) => entry.channel === delivery.channel && entry.matchType === "EXACT")
     .map((entry) => entry.identifier);
-  const suggested = cleanRecipient(
-    delivery.channel,
-    delivery.suggestedRecipient ?? delivery.recipient ?? "",
-  );
-  const ordered = suggested
-    ? [
-        suggested,
-        ...allowed.filter((value) => value.toLowerCase() !== suggested.toLowerCase()),
-      ]
-    : allowed;
+  const resolved = (delivery.recipients ?? []).length
+    ? (delivery.recipients ?? [])
+        .map((item) => cleanRecipient(delivery.channel, item.recipient))
+        .filter(Boolean)
+    : [
+        cleanRecipient(
+          delivery.channel,
+          delivery.suggestedRecipient ?? delivery.recipient ?? "",
+        ),
+      ].filter(Boolean);
+  const ordered = [
+    ...resolved,
+    ...allowed.filter(
+      (value) => !resolved.some((item) => item.toLowerCase() === value.toLowerCase()),
+    ),
+  ];
   return Array.from(new Set(ordered));
 }
 
@@ -474,24 +480,17 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     };
   }, [previewKey]);
 
-  /** Only the steps the reviewer switched to a manual destination. */
+  /** Only steps where the reviewer explicitly picked a replacement target. */
   const chosenDeliveries = (): Record<string, string> => {
     const pending = detail?.pendingApproval;
     if (!pending || pending.kind !== "approval" || !pending.deliveries) return {};
     const result: Record<string, string> = {};
     pending.deliveries.forEach((delivery) => {
       if (!delivery.stepId) return;
-      const options = recipientOptions(delivery, whitelist);
-      const mode =
-        choices[delivery.stepId]?.mode ?? (delivery.mode === "ai" ? "ai" : "manual");
-      if (mode !== "manual") return;
-      const value = cleanRecipient(
-        delivery.channel,
-        choices[delivery.stepId]?.value ??
-          options[0] ??
-          delivery.recipient ??
-          "",
-      );
+      const saved = choices[delivery.stepId];
+      const mode = saved?.mode ?? (delivery.mode === "ai" ? "ai" : "manual");
+      if (mode !== "manual" || !saved?.value) return;
+      const value = cleanRecipient(delivery.channel, saved.value);
       if (value) result[delivery.stepId] = value;
     });
     return result;
@@ -997,6 +996,29 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                     entry.identifier.trim().toLowerCase() ===
                       recipientValue.toLowerCase(),
                 )?.label;
+                const targets = (delivery.recipients ?? []).length
+                  ? (delivery.recipients ?? []).map((item) => ({ ...item }))
+                  : [
+                      {
+                        recipient: delivery.recipient ?? "",
+                        label: recipientLabel,
+                        rationale: delivery.rationale,
+                        allowed: delivery.allowed,
+                        reasonCode: delivery.reasonCode,
+                      },
+                    ];
+                const targetCount = delivery.recipientCount ?? targets.length;
+                const isMulti = targets.length > 1;
+                const labelFor = (target: { recipient: string; label?: string | null }) =>
+                  target.label ??
+                  whitelist.find(
+                    (entry) =>
+                      entry.channel === delivery.channel &&
+                      entry.matchType === "EXACT" &&
+                      entry.identifier.trim().toLowerCase() ===
+                        cleanRecipient(delivery.channel, target.recipient).toLowerCase(),
+                  )?.label ??
+                  null;
                 return (
                   <div key={key} className="rounded-lg border border-warning/30 bg-surface p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1006,6 +1028,14 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                       <span className="rounded-full border border-subtle px-2 py-0.5 text-[10px] text-muted">
                         {delivery.channel} · {mode === "manual" ? "chosen by you" : "AI-chosen"}
                       </span>
+                      {isMulti && (
+                        <span
+                          data-testid={`target-count-${key}`}
+                          className="rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-[10px] font-semibold text-warning"
+                        >
+                          {targetCount} recipients
+                        </span>
+                      )}
                     </div>
 
                     {delivery.resolved ? (
@@ -1026,15 +1056,74 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                               {recipientLabel}
                             </span>
                           )}
+                          {isMulti && (
+                            <span className="ml-2 text-[11px] text-warning">
+                              and {targets.length - 1} more
+                            </span>
+                          )}
                         </p>
+                        {isMulti && (
+                          <div
+                            data-testid={`recipient-list-${key}`}
+                            className="mt-2 rounded-lg border border-warning/30 bg-warning/[0.06] p-2.5"
+                          >
+                            <p className="text-[11px] font-semibold text-warning">
+                              Multiple recipients ({targetCount}) — review every target before
+                              approving.
+                            </p>
+                            {delivery.rationale && (
+                              <p className="mt-1 text-[10px] text-muted">
+                                Why these recipients: {delivery.rationale}
+                              </p>
+                            )}
+                            <ol className="mt-2 space-y-1.5">
+                              {targets.map((target, targetIndex) => {
+                                const shown = cleanRecipient(
+                                  delivery.channel,
+                                  target.recipient,
+                                );
+                                const friendly = labelFor(target);
+                                const blocked = target.allowed === false;
+                                return (
+                                  <li
+                                    key={`${shown}-${targetIndex}`}
+                                    data-testid={`recipient-${key}-${targetIndex}`}
+                                    className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[11px]"
+                                  >
+                                    <span className="text-faint">{targetIndex + 1}.</span>
+                                    <span className="break-all font-medium text-primary">
+                                      {shown}
+                                    </span>
+                                    <span className="text-[10px] uppercase tracking-wider text-faint">
+                                      {delivery.channel === "GMAIL" ? "Email" : "Telegram"}
+                                    </span>
+                                    {friendly && (
+                                      <span className="text-muted">{friendly}</span>
+                                    )}
+                                    {blocked && (
+                                      <span className="font-medium text-danger">
+                                        Not whitelisted
+                                      </span>
+                                    )}
+                                    {target.rationale && (
+                                      <span className="w-full text-[10px] text-muted">
+                                        {target.rationale}
+                                      </span>
+                                    )}
+                                  </li>
+                                );
+                              })}
+                            </ol>
+                          </div>
+                        )}
                         {blockedNow && (
                           <p
                             data-testid={`blocked-${key}`}
                             className="mt-1.5 rounded-lg border border-danger/30 bg-danger/10 px-2.5 py-2 text-[11px] font-medium text-danger"
                           >
-                            This destination is not on the workspace or personal whitelist.
-                            Gate 2 approval will be refused until a listed destination is
-                            chosen.
+                            {isMulti
+                              ? "One or more recipients are not on the workspace or personal whitelist. Gate 2 approval will be refused until every target is listed or you choose a whitelisted destination."
+                              : "This destination is not on the workspace or personal whitelist. Gate 2 approval will be refused until a listed destination is chosen."}
                           </p>
                         )}
                         {delivery.subject && (
@@ -1091,7 +1180,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                             onClick={() =>
                               setChoices((prev) => ({
                                 ...prev,
-                                [key]: { mode: "manual" },
+                                [key]: { mode: "manual", value },
                               }))
                             }
                             className={`min-h-8 rounded-lg border px-2.5 py-1 text-[11px] font-medium ${
@@ -1105,7 +1194,9 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                         </div>
 
                         <label className="mt-2 block text-[11px] text-muted">
-                          Send to a whitelisted {channelLabel}
+                          {isMulti
+                            ? `Replace all ${targetCount} recipients with one whitelisted ${channelLabel}`
+                            : `Send to a whitelisted ${channelLabel}`}
                           <select
                             value={value}
                             disabled={mode !== "manual"}
@@ -1366,6 +1457,68 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                       )}
                     </div>
                   )}
+                  {(() => {
+                    const rawResult = (run?.result ?? {}) as Record<string, any>;
+                    const outcome =
+                      rawResult.delivery && typeof rawResult.delivery === "object"
+                        ? (rawResult.delivery as Record<string, any>)
+                        : rawResult;
+                    const targets = Array.isArray(outcome.targets)
+                      ? (outcome.targets as Array<Record<string, any>>)
+                      : [];
+                    if (targets.length === 0) return null;
+                    const count = Number(outcome.recipientCount ?? targets.length);
+                    const delivered = Number(outcome.deliveredCount ?? 0);
+                    const simulated = outcome.mode === "simulated";
+                    return (
+                      <div
+                        data-testid={`delivery-outcome-${step.id}`}
+                        className="mt-2 rounded-lg border border-subtle bg-surface-sunken/40 p-2.5"
+                      >
+                        <p className="text-[10px] uppercase tracking-wider text-faint">
+                          {simulated
+                            ? `Simulated send to ${count} recipient${count === 1 ? "" : "s"} — nothing sent`
+                            : `${delivered} of ${count} recipient${count === 1 ? "" : "s"} delivered`}
+                        </p>
+                        <ul className="mt-1 space-y-0.5">
+                          {targets.map((target, targetIndex) => {
+                            const status = String(target.status ?? "UNKNOWN");
+                            const hash = String(target.recipientHash ?? "");
+                            return (
+                              <li
+                                key={targetIndex}
+                                data-testid={`delivery-target-${step.id}-${targetIndex}`}
+                                className="flex flex-wrap items-baseline gap-x-2 text-[10px]"
+                              >
+                                <span className="text-secondary">
+                                  Recipient {Number(target.index ?? targetIndex + 1)}
+                                </span>
+                                <span
+                                  className={
+                                    status === "DELIVERED"
+                                      ? "font-medium text-success"
+                                      : status === "SIMULATED"
+                                        ? "text-demo"
+                                        : "font-medium text-danger"
+                                  }
+                                >
+                                  {status}
+                                </span>
+                                {target.errorCode && (
+                                  <span className="text-danger">{String(target.errorCode)}</span>
+                                )}
+                                {hash && (
+                                  <span className="font-mono text-faint" title={hash}>
+                                    {hash.slice(0, 10)}…
+                                  </span>
+                                )}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    );
+                  })()}
                 </div>
               </li>
             );

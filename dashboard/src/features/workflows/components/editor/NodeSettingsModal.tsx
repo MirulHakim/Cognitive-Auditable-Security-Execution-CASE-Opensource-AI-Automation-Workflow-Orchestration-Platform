@@ -24,6 +24,7 @@ import type {
 } from "../../../../api/types";
 import type { CanvasNodeData } from "./nodes/TriggerNode";
 import { ConditionBuilder } from "./ConditionBuilder";
+import RecipientListField, { canonicalRecipient } from "./RecipientListField";
 import { parseCondition } from "./conditionExpression";
 import { branchProblem, routesFromWires, type BranchRoutes } from "./branchRoutes";
 import type { CanvasEdge } from "../../WorkflowEditor";
@@ -62,10 +63,10 @@ interface SettingsConfig {
   mapping?: FieldMapping[];
   aiSummary?: string;
   reviewDecision?: "approved" | "rejected";
-  emailRecipient?: string;
+  emailRecipient?: string | string[];
   subject?: string;
   body?: string;
-  telegramChatId?: string;
+  telegramChatId?: string | string[];
   telegramMessage?: string;
   recipientMode?: "manual" | "ai";
   attachments?: WorkflowAttachment[];
@@ -177,8 +178,18 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
   // one whitelisted contact. The contacts come from the existing
   // GET /api/whitelist endpoint, filtered to this node's channel.
   const isMessageTrigger = node.type === "trigger-email" || node.type === "trigger-telegram";
-  const whitelistChannel = node.type === "trigger-email" ? "GMAIL" : "TELEGRAM";
+  const isRecipientConnector =
+    isConnector && (config.service === "gmail" || config.service === "telegram");
+  const whitelistChannel: "GMAIL" | "TELEGRAM" = isMessageTrigger
+    ? node.type === "trigger-email"
+      ? "GMAIL"
+      : "TELEGRAM"
+    : config.service === "gmail"
+      ? "GMAIL"
+      : "TELEGRAM";
   const senderScope = config.senderScope ?? "ANY_WHITELISTED";
+  const needsWhitelist = isRecipientConnector ||
+    (isMessageTrigger && senderScope === "SPECIFIC_WHITELISTED");
   const [whitelistEntries, setWhitelistEntries] = useState<WhitelistEntry[]>([]);
   const [whitelistError, setWhitelistError] = useState<string | null>(null);
   const [documentTemplates, setDocumentTemplates] = useState<DocumentTemplate[]>([]);
@@ -206,7 +217,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
   }, [isDocumentGenerator]);
 
   useEffect(() => {
-    if (!isMessageTrigger || senderScope !== "SPECIFIC_WHITELISTED") return;
+    if (!needsWhitelist) return;
     let cancelled = false;
     setWhitelistError(null);
     listWhitelist()
@@ -226,7 +237,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isMessageTrigger, senderScope, whitelistChannel]);
+  }, [needsWhitelist, whitelistChannel]);
 
   useEffect(() => {
     // Escape closes the overlay. The docked panel is always visible, so it
@@ -343,11 +354,18 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
 
     if (config.service === "gmail" || config.service === "telegram") {
       const isGmail = config.service === "gmail";
+      const recipientChannel = isGmail ? "GMAIL" : "TELEGRAM";
       const recipientMode = config.recipientMode === "ai" ? "ai" : "manual";
       const attachments = config.attachments || [];
+      const recipientLabels: Record<string, string> = {};
+      whitelistEntries.forEach((entry) => {
+        if (entry.channel === recipientChannel && entry.matchType === "EXACT" && entry.label) {
+          recipientLabels[canonicalRecipient(recipientChannel, entry.identifier)] = entry.label;
+        }
+      });
       const jsonContract = isGmail
-        ? '{"to": "name@example.com", "subject": "...", "body": "..."}'
-        : '{"chat_id": "-100123456", "text": "..."}';
+        ? '{"to": ["name@example.com", "second@example.com"], "recipients": [{"address": "name@example.com", "label": "Name"}], "subject": "...", "body": "...", "rationale": "..."}'
+        : '{"chat_id": ["-100123456", "@username"], "recipients": [{"chat_id": "-100123456", "label": "Name"}], "text": "...", "rationale": "..."}';
       const attachGenerated = config.attachGenerated !== false;
       return (
         <div>
@@ -377,13 +395,27 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
           {recipientMode === "manual" ? (
             isGmail ? (
               <>
-                {renderTextField("emailRecipient", "Recipient Email Address", "", "recipient@example.com")}
+                <RecipientListField
+                  channel="GMAIL"
+                  label="Recipient Email Addresses"
+                  placeholder="recipient@example.com"
+                  value={config.emailRecipient}
+                  labels={recipientLabels}
+                  onChange={(values) => updateFieldValue("emailRecipient", values)}
+                />
                 {renderTextField("subject", "Email Subject", "", "Quarterly Report Ready")}
                 {renderTextField("body", "Email Body", "", "Hello,\n\nYour report is attached...")}
               </>
             ) : (
               <>
-                {renderTextField("telegramChatId", "Chat ID", "", "@channel or chat ID")}
+                <RecipientListField
+                  channel="TELEGRAM"
+                  label="Telegram Chats or Usernames"
+                  placeholder="@channel, -100123456 or tg:123456"
+                  value={config.telegramChatId}
+                  labels={recipientLabels}
+                  onChange={(values) => updateFieldValue("telegramChatId", values)}
+                />
                 {renderTextField("telegramMessage", "Message Text", "", "Alert: System status updated!")}
               </>
             )
@@ -396,7 +428,9 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
                 {jsonContract}
               </pre>
               <p className="mt-1.5 text-[10px] text-faint">
-                If the AI names no recipient the run fails at the send instead of guessing.
+                The AI may return one recipient or a list, with optional labels and rationale.
+                Gate 2 shows every detected recipient before anything is sent. If the AI names
+                no recipient the run fails at the send instead of guessing.
               </p>
             </div>
           )}

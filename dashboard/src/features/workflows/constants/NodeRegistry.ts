@@ -129,10 +129,10 @@ export interface ConnectorConfig {
   /* Plain-English fields edited in the Node Settings panel. */
   /** "manual": the operator names the destination. "ai": the last AI step does. */
   recipientMode?: "manual" | "ai";
-  emailRecipient?: string;
+  emailRecipient?: string | string[];
   subject?: string;
   body?: string;
-  telegramChatId?: string;
+  telegramChatId?: string | string[];
   telegramMessage?: string;
   /** Documents uploaded while configuring this send. */
   attachments?: WorkflowAttachment[];

@@ -11,6 +11,13 @@ backend/*.sqlite3
 
 #Environment Variables & Secret Keys
 .env
+backend/.env
+backend/.env.*
+!backend/.env.example
+dashboard/.env
+dashboard/.env.local
+dashboard/.env.*
+!dashboard/.env.example
 
 #Generated Artifacts
 backend/src/storage/files/

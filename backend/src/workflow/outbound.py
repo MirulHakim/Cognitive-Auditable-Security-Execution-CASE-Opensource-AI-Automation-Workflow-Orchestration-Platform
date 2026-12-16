@@ -26,7 +26,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +37,11 @@ import aiosmtplib  # noqa: F401
 import httpx  # noqa: F401
 
 from ..integrations import DeliveryError, DeliveryService
-from ..security.whitelist import identifier_hash
+from ..security.whitelist import (
+    WhitelistValidationError,
+    identifier_hash,
+    normalize_identifier,
+)
 from ..standardization.utils import sha256_hex
 from .attachments import (
     AttachmentError,
@@ -51,9 +55,26 @@ AI_STEP_TYPES = {"llm_agent", "agent_react"}
 _FENCED_JSON = re.compile(r"```(?:json)?\s*([\[{].*?[\]}])\s*```", re.S | re.I)
 
 AI_JSON_HELP = {
-    "gmail": '{"to": "name@example.com", "subject": "...", "body": "..."}',
-    "telegram": '{"chat_id": "-100123456", "text": "..."}',
+    "gmail": (
+        '{"to": ["name@example.com"], "recipients": [{"address": "name@example.com", '
+        '"label": "Name"}], "subject": "...", "body": "...", "rationale": "..."}'
+    ),
+    "telegram": (
+        '{"chat_id": ["-100123456"], "recipients": [{"chat_id": "-100123456", '
+        '"label": "Name"}], "text": "...", "rationale": "..."}'
+    ),
 }
+
+_MAX_RECIPIENTS = 50
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryTarget:
+    """One resolved recipient, with optional friendly context for Gate 2."""
+
+    recipient: str
+    label: str = ""
+    rationale: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +96,16 @@ class DeliveryPlan:
     # value.
     destination_mode: str = "MANUAL"
     recipient_changed_by_human: bool = False
+    # All resolved targets, in order. `recipient` stays the first target for
+    # older callers and single-recipient records.
+    targets: tuple[DeliveryTarget, ...] = ()
+    rationale: str = ""
+
+    @property
+    def recipients(self) -> tuple[str, ...]:
+        return tuple(target.recipient for target in self.targets) if self.targets else (
+            (self.recipient,) if self.recipient else ()
+        )
 
 
 def render(template: str, case_input: dict[str, Any]) -> str:
@@ -137,7 +168,156 @@ def _telegram_recipient(value: str) -> str:
     text = str(value or "").strip()
     if text.lower().startswith("tg:"):
         text = text[3:].strip().lstrip("@")
+    return text.lstrip("@") if text.startswith("@") else text
+
+
+def _split_values(value: Any) -> list[str]:
+    """Accept a single string, a list of strings or legacy comma/newline text."""
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return [str(item).strip() for item in value if str(item or "").strip()]
+    text = str(value).strip()
+    if not text:
+        return []
+    return [part.strip() for part in re.split(r"[,;\n]+", text) if part.strip()]
+
+
+def _clean_target(provider: str, value: str) -> str:
+    text = str(value or "").strip()
+    if provider == "telegram":
+        return _telegram_recipient(text)
     return text
+
+
+def _targets_from_values(
+    provider: str,
+    values: Sequence[str],
+    *,
+    labels: dict[str, str] | None = None,
+    rationales: dict[str, str] | None = None,
+) -> tuple[DeliveryTarget, ...]:
+    """Validate, clean and de-duplicate recipients; raise on any invalid one.
+
+    Dedupe uses the whitelist's canonical form (lowercase for Gmail, bare id or
+    handle for Telegram) while the saved spelling is kept for display.
+    """
+    channel = "GMAIL" if provider == "gmail" else "TELEGRAM"
+    seen: set[str] = set()
+    targets: list[DeliveryTarget] = []
+    clean_labels = {
+        _clean_target(provider, key).lower(): label
+        for key, label in (labels or {}).items()
+        if str(label or "").strip()
+    }
+    clean_rationales = {
+        _clean_target(provider, key).lower(): reason
+        for key, reason in (rationales or {}).items()
+        if str(reason or "").strip()
+    }
+    for raw in values:
+        cleaned = _clean_target(provider, raw)
+        if not cleaned:
+            continue
+        try:
+            canonical = normalize_identifier(channel, "EXACT", cleaned)
+        except WhitelistValidationError:
+            noun = "email address" if provider == "gmail" else "Telegram chat id or username"
+            raise DeliveryError(
+                "RECIPIENT_INVALID",
+                f"One recipient is not a valid {noun}. Fix or remove it before sending.",
+            ) from None
+        if canonical in seen:
+            continue
+        if len(targets) >= _MAX_RECIPIENTS:
+            raise DeliveryError(
+                "RECIPIENT_LIMIT_EXCEEDED",
+                f"A send step can target at most {_MAX_RECIPIENTS} recipients.",
+            )
+        seen.add(canonical)
+        targets.append(
+            DeliveryTarget(
+                recipient=cleaned,
+                label=clean_labels.get(canonical, ""),
+                rationale=clean_rationales.get(canonical, ""),
+            )
+        )
+    return tuple(targets)
+
+
+def _ai_targets(
+    payload: dict[str, Any], provider: str
+) -> tuple[tuple[DeliveryTarget, ...], str]:
+    """Read structured recipients from the AI JSON, old single fields included."""
+    rationale = _pick(payload, "rationale", "reason", "explanation", "notes")
+    entries: list[DeliveryTarget] = []
+    structured = payload.get("recipients") or payload.get("targets")
+    if isinstance(structured, (list, tuple)):
+        for item in structured:
+            if isinstance(item, dict):
+                lowered = {str(k).strip().lower(): v for k, v in item.items()}
+                if provider == "gmail":
+                    address = _pick(lowered, "address", "email", "to", "recipient")
+                else:
+                    address = _pick(
+                        lowered, "chat_id", "chatid", "id", "recipient", "to", "username"
+                    )
+                label = _pick(lowered, "label", "name", "username", "display_name")
+                reason = _pick(lowered, "rationale", "reason", "note", "explanation")
+                if address:
+                    entries.append(
+                        DeliveryTarget(recipient=address, label=label, rationale=reason)
+                    )
+            elif isinstance(item, (str, int, float)) and str(item).strip():
+                entries.append(DeliveryTarget(recipient=str(item).strip()))
+    if entries:
+        return tuple(entries), rationale
+
+    if provider == "gmail":
+        raw_values = _split_values(
+            payload.get("to") or payload.get("recipient") or payload.get("email") or payload.get("emailrecipient")
+        )
+    else:
+        raw_values = _split_values(
+            payload.get("chat_id") or payload.get("chatid") or payload.get("chat") or payload.get("to") or payload.get("recipient")
+        )
+    labels: dict[str, str] = {}
+    for key in ("labels", "recipient_labels"):
+        mapping = payload.get(key)
+        if isinstance(mapping, dict):
+            labels.update({str(k): str(v) for k, v in mapping.items() if str(v or "").strip()})
+    return tuple(DeliveryTarget(recipient=value) for value in raw_values), rationale
+
+
+def _normalized_override(provider: str, value: str | Sequence[str] | None) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    values = _split_values(value) if isinstance(value, str) else _split_values(list(value))
+    return tuple(target.recipient for target in _targets_from_values(provider, values))
+
+
+def _validated_targets(
+    provider: str, raw_targets: Sequence[DeliveryTarget]
+) -> tuple[DeliveryTarget, ...]:
+    return _targets_from_values(
+        provider,
+        [target.recipient for target in raw_targets],
+        labels={target.recipient: target.label for target in raw_targets},
+        rationales={target.recipient: target.rationale for target in raw_targets},
+    )
+
+
+def _same_targets(provider: str, left: Sequence[str], right: Sequence[str]) -> bool:
+    channel = "GMAIL" if provider == "gmail" else "TELEGRAM"
+    def canonical(values: Sequence[str]) -> list[str]:
+        result: list[str] = []
+        for value in values:
+            try:
+                result.append(normalize_identifier(channel, "EXACT", _clean_target(provider, value)))
+            except WhitelistValidationError:
+                result.append(_clean_target(provider, value).lower())
+        return result
+    return canonical(left) == canonical(right)
 
 
 def _mode(config: dict[str, Any]) -> str:
@@ -204,15 +384,22 @@ def resolve_plan(
     provider = "gmail" if str(step.get("type")) == "gmail" else "telegram"
     config = dict(step.get("config") or {})
     mode = _mode(config)
+    rationale = ""
 
     if provider == "gmail":
-        recipient = render(config.get("emailRecipient") or "", case_input)
+        recipient_values = [
+            render(item, case_input) for item in _split_values(config.get("emailRecipient"))
+        ]
         subject = render(config.get("subject") or "", case_input)
         body = render(config.get("body") or "", case_input)
     else:
-        recipient = render(config.get("telegramChatId") or "", case_input)
+        recipient_values = [
+            render(item, case_input) for item in _split_values(config.get("telegramChatId"))
+        ]
         subject = ""
         body = render(config.get("telegramMessage") or "", case_input)
+    targets = _targets_from_values(provider, recipient_values) if recipient_values else ()
+    recipient = targets[0].recipient if targets else ""
 
     try:
         attachments = tuple(attachment_items(config.get("attachments")))
@@ -232,41 +419,35 @@ def resolve_plan(
     if mode == "ai":
         payload = _json_object(ai_text)
         if provider == "gmail":
-            # The destination must come from the AI: a stale manual address is
-            # never used as a fallback.
-            recipient = _pick(payload, "to", "recipient", "email", "emailrecipient")
             subject = _pick(payload, "subject", "title") or subject
             body = _pick(payload, "body", "message", "text") or body
         else:
-            recipient = _pick(payload, "chat_id", "chatid", "chat", "to", "recipient")
             body = _pick(payload, "text", "body", "message") or body
-        if not recipient and not str(recipient_choice or "").strip():
+        # The destination must come from the AI: a stale manual address is never
+        # used as a fallback. A structured list supports one or many targets.
+        raw_targets, rationale = _ai_targets(payload, provider)
+        targets = _validated_targets(provider, raw_targets) if raw_targets else ()
+        override_values = _normalized_override(provider, recipient_choice)
+        if not targets and not override_values:
             raise DeliveryError(
                 "AI_RECIPIENT_MISSING",
                 "The AI step did not name a recipient. Ask it to answer with JSON "
                 f"such as {AI_JSON_HELP[provider]}.",
             )
+        recipient = targets[0].recipient if targets else ""
 
-    if provider == "telegram":
-        recipient = _telegram_recipient(recipient)
-
-    override = str(recipient_choice or "").strip()
-    if provider == "telegram":
-        override = _telegram_recipient(override)
-    suggested = recipient.strip()
-    if override:
-        same = (
-            override.lower() == suggested.lower()
-            if provider == "gmail"
-            else override == suggested
-        )
-        recipient = override
+    override_values = _normalized_override(provider, recipient_choice)
+    suggested_targets = targets
+    suggested_values = [target.recipient for target in suggested_targets]
+    if override_values:
+        override_targets = _targets_from_values(provider, override_values)
+        recipient_changed = not _same_targets(provider, override_values, suggested_values)
+        targets = override_targets
         destination_mode = "MANUAL"
-        recipient_changed = (not suggested) or (not same)
     else:
-        recipient = suggested
         destination_mode = "AI_DECIDED" if mode == "ai" else "MANUAL"
         recipient_changed = False
+    recipient = targets[0].recipient if targets else ""
 
     return DeliveryPlan(
         provider=provider,
@@ -279,6 +460,8 @@ def resolve_plan(
         deliverables=deliverables,
         destination_mode=destination_mode,
         recipient_changed_by_human=recipient_changed,
+        targets=tuple(targets),
+        rationale=rationale,
     )
 
 
@@ -309,7 +492,33 @@ def _files(plan: DeliveryPlan) -> list[tuple[str, str, bytes]]:
         ) from None
 
 
+def _plan_targets(plan: DeliveryPlan) -> tuple[DeliveryTarget, ...]:
+    if plan.targets:
+        return plan.targets
+    return (DeliveryTarget(plan.recipient),) if plan.recipient else ()
+
+
+def _target_hash(plan: DeliveryPlan, target: DeliveryTarget) -> str | None:
+    return identifier_hash(plan.provider, target.recipient) if target.recipient else None
+
+
+def _outcome_counts(targets: list[dict[str, Any]]) -> tuple[int, int, int]:
+    delivered = sum(1 for item in targets if item.get("status") == "DELIVERED")
+    failed = sum(
+        1
+        for item in targets
+        if item.get("status") in {"FAILED", "UNCERTAIN"}
+    )
+    return len(targets), delivered, failed
+
+
 def _simulated_result(plan: DeliveryPlan, attachment_ids: list[str]) -> dict[str, Any]:
+    resolved = _plan_targets(plan)
+    hashes = [_target_hash(plan, target) for target in resolved]
+    targets = [
+        {"index": index + 1, "recipientHash": value, "status": "SIMULATED"}
+        for index, value in enumerate(hashes)
+    ] or [{"index": 1, "recipientHash": None, "status": "SIMULATED"}]
     return {
         "channel": plan.channel,
         "delivered": False,
@@ -320,9 +529,13 @@ def _simulated_result(plan: DeliveryPlan, attachment_ids: list[str]) -> dict[str
         "credentialLoaded": False,
         "attachmentCount": len(attachment_ids),
         "attachmentIds": attachment_ids,
-        "recipientHash": (
-            identifier_hash(plan.provider, plan.recipient) if plan.recipient else None
-        ),
+        "recipientHash": hashes[0] if hashes else None,
+        "recipientCount": len(hashes) or 1,
+        "recipientHashes": hashes,
+        "deliveredCount": 0,
+        "failedCount": 0,
+        "targets": targets,
+        "rationale": plan.rationale,
     }
 
 
@@ -330,11 +543,21 @@ def _live_result(
     plan: DeliveryPlan,
     attachment_ids: list[str],
     record: dict[str, Any] | None = None,
+    target_statuses: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The recorded outcome of a live delivery; replaying it never resends."""
+    resolved = _plan_targets(plan)
+    hashes = [_target_hash(plan, target) for target in resolved]
+    if target_statuses is None:
+        status = str(record.get("status")) if record is not None else "DELIVERED"
+        target_statuses = [
+            {"index": index + 1, "recipientHash": value, "status": status}
+            for index, value in enumerate(hashes)
+        ] or [{"index": 1, "recipientHash": None, "status": status}]
+    count, delivered_count, failed_count = _outcome_counts(target_statuses)
     payload: dict[str, Any] = {
         "channel": plan.channel,
-        "delivered": True,
+        "delivered": failed_count == 0,
         "mode": "live",
         "recipientMode": plan.mode,
         "destinationMode": plan.destination_mode,
@@ -342,7 +565,15 @@ def _live_result(
         "credentialLoaded": True,
         "attachmentCount": len(attachment_ids),
         "attachmentIds": attachment_ids,
-        "recipientHash": identifier_hash(plan.provider, plan.recipient),
+        "recipientHash": hashes[0] if hashes else (
+            identifier_hash(plan.provider, plan.recipient) if plan.recipient else None
+        ),
+        "recipientCount": count,
+        "recipientHashes": hashes,
+        "deliveredCount": delivered_count,
+        "failedCount": failed_count,
+        "targets": target_statuses,
+        "rationale": plan.rationale,
         "durable": True,
     }
     if record is not None:
@@ -391,6 +622,193 @@ async def _after_lost_claim(
     )
 
 
+async def _deliver_one_with_outbox(
+    outbox: Any,
+    instance_id: str,
+    step_key: str,
+    plan: DeliveryPlan,
+    attachment_ids: list[str],
+    files: list[tuple[str, str, bytes]],
+    service: DeliveryService,
+    operator_id: str,
+) -> dict[str, Any]:
+    record = await outbox.prepare(
+        instance_id=instance_id,
+        step_id=step_key,
+        plan=plan,
+        attachment_ids=attachment_ids,
+    )
+    if record["status"] == "DELIVERED":
+        return record
+    if record["status"] == "FAILED":
+        raise DeliveryError(
+            "DELIVERY_FAILED",
+            "This delivery is recorded as failed; an operator can review it "
+            "in the delivery ledger.",
+        )
+    if record["status"] == "UNCERTAIN":
+        raise _uncertain()
+    claimed = await outbox.claim(instance_id, step_key)
+    if claimed is None:
+        fresh = await outbox.get(instance_id, step_key)
+        if fresh is None:
+            raise DeliveryError(
+                "DELIVERY_IN_PROGRESS", "Another worker owns this delivery."
+            )
+        if fresh["status"] == "DELIVERED":
+            return fresh
+        if fresh["status"] == "UNCERTAIN":
+            raise _uncertain()
+        if fresh["status"] == "FAILED":
+            raise DeliveryError(
+                "DELIVERY_FAILED",
+                "This delivery is recorded as failed; an operator can review it "
+                "in the delivery ledger.",
+            )
+        raise DeliveryError(
+            "DELIVERY_IN_PROGRESS", "Another worker is delivering this step."
+        )
+    record = claimed
+    while True:
+        try:
+            await service.deliver(
+                provider=plan.provider,
+                operator_id=operator_id,
+                recipient=plan.recipient,
+                subject=plan.subject,
+                body=plan.body,
+                attachments=files,
+            )
+        except DeliveryError as exc:
+            if getattr(exc, "may_have_sent", False):
+                await outbox.mark_uncertain(
+                    instance_id, step_key, int(record["attempts"]), exc.code
+                )
+                raise _uncertain() from None
+            if not getattr(exc, "retryable", False):
+                await outbox.mark_failed(
+                    instance_id, step_key, int(record["attempts"]), exc.code
+                )
+                raise
+            if int(record["attempts"]) >= int(record["max_attempts"]):
+                await outbox.mark_failed(
+                    instance_id, step_key, int(record["attempts"]), exc.code
+                )
+                raise DeliveryError(
+                    "DELIVERY_ATTEMPTS_EXHAUSTED",
+                    "Delivery failed after the maximum number of attempts; an "
+                    "operator can review it in the delivery ledger.",
+                ) from None
+            await outbox.mark_retryable(
+                instance_id, step_key, int(record["attempts"]), exc.code
+            )
+            retry = await outbox.claim(instance_id, step_key)
+            if retry is None:
+                fresh = await outbox.get(instance_id, step_key)
+                if fresh is not None and fresh["status"] == "DELIVERED":
+                    return fresh
+                if fresh is not None and fresh["status"] == "UNCERTAIN":
+                    raise _uncertain()
+                raise DeliveryError(
+                    "DELIVERY_IN_PROGRESS", "Another worker is delivering this step."
+                )
+            record = retry
+            continue
+        delivered = await outbox.mark_delivered(
+            instance_id, step_key, int(record["attempts"])
+        )
+        return delivered if delivered is not None else record
+
+
+async def _deliver_multi_target(
+    plan: DeliveryPlan,
+    *,
+    step_id: str,
+    state: dict[str, Any],
+    service: DeliveryService,
+    outbox: Any,
+    files: list[tuple[str, str, bytes]],
+    attachment_ids: list[str],
+    operator_id: str,
+) -> dict[str, Any]:
+    """Send once per target, in order, recording each target's own outcome."""
+    instance_id = str(state.get("instanceId") or "")
+    if outbox is not None and not instance_id:
+        raise DeliveryError(
+            "DELIVERY_RECORD_MISSING",
+            "This run has no instance id, so its delivery cannot be recorded.",
+        )
+    statuses: list[dict[str, Any]] = []
+    errors: list[DeliveryError] = []
+    for index, target in enumerate(_plan_targets(plan)):
+        single = DeliveryPlan(
+            provider=plan.provider,
+            channel=plan.channel,
+            mode=plan.mode,
+            recipient=target.recipient,
+            subject=plan.subject,
+            body=plan.body,
+            attachments=plan.attachments,
+            deliverables=plan.deliverables,
+            destination_mode=plan.destination_mode,
+            recipient_changed_by_human=plan.recipient_changed_by_human,
+            targets=(target,),
+            rationale=plan.rationale,
+        )
+        status: dict[str, Any] = {
+            "index": index + 1,
+            "recipientHash": _target_hash(plan, target),
+            "status": "FAILED",
+        }
+        try:
+            if outbox is None:
+                await service.deliver(
+                    provider=plan.provider,
+                    operator_id=operator_id,
+                    recipient=target.recipient,
+                    subject=plan.subject,
+                    body=plan.body,
+                    attachments=files,
+                )
+                status["status"] = "DELIVERED"
+            else:
+                record = await _deliver_one_with_outbox(
+                    outbox,
+                    instance_id,
+                    f"{step_id}#{index + 1}",
+                    single,
+                    attachment_ids,
+                    files,
+                    service,
+                    operator_id,
+                )
+                status.update(
+                    {
+                        "status": str(record.get("status") or "DELIVERED"),
+                        "deliveryId": record.get("delivery_id"),
+                        "attempts": int(record.get("attempts") or 0),
+                    }
+                )
+        except DeliveryError as exc:
+            status["errorCode"] = exc.code
+            status["status"] = (
+                "UNCERTAIN" if exc.code == "DELIVERY_UNCERTAIN" else "FAILED"
+            )
+            errors.append(exc)
+        statuses.append(status)
+    result = _live_result(plan, attachment_ids, None, statuses)
+    if not errors:
+        return result
+    if int(result["deliveredCount"]) > 0:
+        raise DeliveryError(
+            "DELIVERY_PARTIAL_FAILED",
+            f"{result['deliveredCount']} of {result['recipientCount']} recipients "
+            "received the message; the others failed and can be retried.",
+            details=result,
+        )
+    raise DeliveryError(errors[0].code, errors[0].message, details=result)
+
+
 async def deliver_terminal(
     step: dict[str, Any],
     *,
@@ -398,7 +816,7 @@ async def deliver_terminal(
     vault: Any = None,
     delivery: DeliveryService | None = None,
     outbox: Any = None,
-    recipient_choice: str | None = None,
+    recipient_choice: str | Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Resolve one terminal step and deliver it through `DeliveryService`.
 
@@ -431,6 +849,17 @@ async def deliver_terminal(
 
     files = _files(plan)
     operator_id = str(state.get("operatorId") or "")
+    if len(_plan_targets(plan)) > 1:
+        return await _deliver_multi_target(
+            plan,
+            step_id=str(step["id"]),
+            state=state,
+            service=service,
+            outbox=outbox,
+            files=files,
+            attachment_ids=attachment_ids,
+            operator_id=operator_id,
+        )
     if outbox is None:
         # An engine built without a database (unit tests) still sends, but
         # without a durable record; production always wires the outbox.
@@ -525,6 +954,7 @@ __all__ = [
     "AI_JSON_HELP",
     "DeliveryError",
     "DeliveryPlan",
+    "DeliveryTarget",
     "deliver_terminal",
     "latest_ai_text",
     "_workflow_deliverables",

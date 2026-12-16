@@ -60,6 +60,39 @@ def _uuid(name: str, default: str) -> UUID:
         raise RuntimeError(f"{name} must be a UUID") from exc
 
 
+_DEFAULT_APP_BASE_URL = "http://localhost:5174"
+
+
+def _app_base_url() -> str:
+    """One public origin for the dashboard and API (no trailing slash).
+
+    APP_BASE_URL is the primary setting. AUTH_PUBLIC_URL / PUBLIC_URL and
+    DASHBOARD_URL remain accepted so existing installs keep working.
+    """
+    return _first(
+        "APP_BASE_URL",
+        "AUTH_PUBLIC_URL",
+        "PUBLIC_URL",
+        "DASHBOARD_URL",
+        default=_DEFAULT_APP_BASE_URL,
+    ).rstrip("/")
+
+
+def _cors_origins() -> tuple[str, ...]:
+    """APP_BASE_URL plus any comma-separated extra browser origins."""
+    base = _app_base_url()
+    extra = _csv(
+        "CORS_ORIGINS",
+        "http://localhost:5174,http://127.0.0.1:5174,http://localhost:4174,http://127.0.0.1:4174",
+    )
+    origins: list[str] = []
+    for origin in (base, *extra):
+        cleaned = origin.rstrip("/")
+        if cleaned and cleaned not in origins:
+            origins.append(cleaned)
+    return tuple(origins)
+
+
 @dataclass(frozen=True)
 class SecuritySettings:
     environment: str = field(default_factory=lambda: _str("APP_ENV", "development").lower())
@@ -91,19 +124,23 @@ class SecuritySettings:
     google_client_secret: str = field(default_factory=lambda: _str("GOOGLE_CLIENT_SECRET"))
     google_redirect_uri: str = field(
         default_factory=lambda: _first(
+            "GOOGLE_REDIRECT_URI",
             "AUTH_GOOGLE_REDIRECT_URI",
             "AUTH_REDIRECT_URI",
-            default="http://localhost:5174/api/auth/google/callback",
+            default=f"{_app_base_url()}/api/auth/google/callback",
         )
     )
     google_hosted_domain: str = field(default_factory=lambda: _str("GOOGLE_HOSTED_DOMAIN"))
 
+    app_base_url: str = field(default_factory=_app_base_url)
     public_url: str = field(
         default_factory=lambda: _first(
-            "AUTH_PUBLIC_URL", "PUBLIC_URL", default="http://localhost:5174"
+            "AUTH_PUBLIC_URL", "PUBLIC_URL", default=_app_base_url()
         ).rstrip("/")
     )
-    dashboard_url: str = field(default_factory=lambda: _str("DASHBOARD_URL", "http://localhost:5174"))
+    dashboard_url: str = field(
+        default_factory=lambda: _str("DASHBOARD_URL", _app_base_url()).rstrip("/")
+    )
 
     invitation_ttl_minutes: int = field(default_factory=lambda: _int("AUTH_INVITATION_TTL_MINUTES", 120))
     dev_log_magic_links: bool = field(default_factory=lambda: _bool("AUTH_DEV_LOG_MAGIC_LINKS", False))
@@ -124,12 +161,7 @@ class SecuritySettings:
     smtp_reply_to: str = field(default_factory=lambda: _str("AUTH_EMAIL_REPLY_TO"))
 
     vault_master_key: str = field(default_factory=lambda: _str("VAULT_MASTER_KEY"))
-    cors_origins: tuple[str, ...] = field(
-        default_factory=lambda: _csv(
-            "CORS_ORIGINS",
-            "http://localhost:5174,http://127.0.0.1:5174,http://localhost:4174,http://127.0.0.1:4174",
-        )
-    )
+    cors_origins: tuple[str, ...] = field(default_factory=_cors_origins)
 
     @property
     def is_production(self) -> bool:

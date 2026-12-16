@@ -60,15 +60,23 @@ def _automatic_delivery_contract(state: dict[str, Any], current_step: dict[str, 
 
     fields = []
     if "gmail" in automatic_channels:
-        fields.extend(['"to": "email address", "subject": "subject", "body": "message text for the recipient"'])
+        fields.extend([
+            '"to": ["email address", "..."], "recipients": [{"address": "email address", "label": "friendly name if known", "rationale": "why this person is targeted"}], "subject": "subject", "body": "message text for every recipient"'
+        ])
     if "telegram" in automatic_channels:
-        fields.extend(['"chat_id": "Telegram chat id", "text": "message text for that chat"'])
+        fields.extend([
+            '"chat_id": ["Telegram chat id or @username", "..."], "recipients": [{"chat_id": "Telegram chat id or @username", "label": "friendly name if known", "rationale": "why this person is targeted"}], "text": "message text for every chat"'
+        ])
     return (
         "\n\nAutomatic delivery handoff: this is the last AI step before an automatic send. "
         "Return one JSON object containing the relevant fields below, with no Markdown fences:\n"
-        "{" + ", ".join(fields) + "}\n"
-        "Use only recipient addresses or chat ids explicitly supported by the case data or prior steps; "
-        "never guess or invent a destination. If no destination is present, leave its value empty. "
+        "{" + ", ".join(fields) + ", \"rationale\": \"brief overall reason for the target list\"}\n"
+        "Decide whether the request targets one person or several people. Use a single string for one "
+        "recipient or an array with every named target when the case data, roster or prior steps name "
+        "multiple people. Prefer the structured recipients list when you can add labels or rationale; "
+        "the to/chat_id field may hold the same recipients as a string or array. "
+        "Use only recipient addresses, chat ids or handles explicitly supported by the case data or prior steps; "
+        "never guess or invent a destination. If no destination is present, leave the recipient field empty. "
         "Put the approved deliverable/message text in body/text and include a concise subject for Gmail. "
         "The workflow's generated Document-step files will be attached automatically after the reviewer approves."
     )
@@ -165,7 +173,7 @@ def _analysis_text(text: str) -> str:
     if not isinstance(payload, dict):
         return stripped
     keys = {str(key).strip().lower() for key in payload}
-    if not keys & {"to", "chat_id", "text", "body", "subject"}:
+    if not keys & {"to", "chat_id", "recipients", "targets", "text", "body", "subject"}:
         return stripped
     body = payload.get("body") or payload.get("text")
     return str(body).strip() if body else stripped[:start].strip()

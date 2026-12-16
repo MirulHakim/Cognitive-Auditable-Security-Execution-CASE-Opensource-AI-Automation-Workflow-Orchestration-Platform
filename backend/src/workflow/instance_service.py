@@ -541,8 +541,19 @@ class InstanceService:
                     "mode": plan.mode,
                     "resolved": True,
                     # What the send will use if the reviewer keeps this choice.
+                    # `suggestedRecipient` stays the first target for old clients.
                     "suggestedRecipient": plan.recipient,
                     "recipient": plan.recipient,
+                    "recipientCount": len(plan.recipients),
+                    "recipients": [
+                        {
+                            "recipient": target.recipient,
+                            "label": target.label or None,
+                            "rationale": target.rationale or None,
+                        }
+                        for target in plan.targets
+                    ],
+                    "rationale": plan.rationale or None,
                     "subject": plan.subject,
                     "bodyPreview": plan.body[:600],
                     "attachments": [item.name for item in plan.attachments],
@@ -561,13 +572,30 @@ class InstanceService:
         they click, instead of an error after.
         """
         for preview in previews:
-            if not preview.get("resolved") or not preview.get("recipient"):
+            if not preview.get("resolved"):
                 continue
-            decided = await self._destination_decision(
-                str(preview["channel"]), str(preview["recipient"]), user
-            )
-            preview["allowed"] = decided.allowed
-            preview["reasonCode"] = None if decided.allowed else decided.reason_code
+            entries = preview.get("recipients")
+            if not entries:
+                if not preview.get("recipient"):
+                    continue
+                entries = [{"recipient": preview["recipient"]}]
+                preview["recipients"] = entries
+            all_allowed = True
+            first_reason: str | None = None
+            for entry in entries:
+                destination = str(entry.get("recipient") or "")
+                if not destination:
+                    continue
+                decided = await self._destination_decision(
+                    str(preview["channel"]), destination, user
+                )
+                entry["allowed"] = decided.allowed
+                entry["reasonCode"] = None if decided.allowed else decided.reason_code
+                if not decided.allowed:
+                    all_allowed = False
+                    first_reason = first_reason or decided.reason_code
+            preview["allowed"] = all_allowed
+            preview["reasonCode"] = first_reason
 
     async def _destination_decision(
         self, channel: str, destination: str, user: CurrentUser
@@ -585,12 +613,21 @@ class InstanceService:
             sender_identifier=destination,
         )
 
+    @staticmethod
+    def _canonical_destination(channel: str, value: str) -> str:
+        text = str(value or "").strip()
+        if channel == "GMAIL":
+            return text.lower()
+        if text.lower().startswith("tg:"):
+            text = text[3:].strip()
+        return text.lstrip("@").lower()
+
     async def _review_delivery_choices(
         self,
         instance_id: str,
-        requested: dict[str, str],
+        requested: dict[str, str | list[str]],
         user: CurrentUser,
-    ) -> tuple[dict[str, str], dict[str, Any]]:
+    ) -> tuple[dict[str, str | list[str]], dict[str, Any]]:
         """Check every Gate 2 destination, chosen or already resolved.
 
         The send uses the reviewer's pick when there is one, otherwise the
@@ -639,55 +676,81 @@ class InstanceService:
         ai_text = latest_ai_text(events)
         case_input = dict(instance.get("input") or {})
 
-        cleaned: dict[str, str] = {}
+        cleaned: dict[str, str | list[str]] = {}
         modes: list[str] = []
         changed = False
+        recipient_count = 0
         for step_id, step in terminal.items():
             configured = str(
                 (step.get("config") or {}).get("recipientMode") or "manual"
             ).strip().lower()
-            chosen = requested.get(step_id)
+            chosen_raw = requested.get(step_id)
+            chosen_list: list[str] | None = None
+            if chosen_raw is not None:
+                if isinstance(chosen_raw, (list, tuple)):
+                    chosen_list = [
+                        str(item).strip() for item in chosen_raw if str(item or "").strip()
+                    ]
+                else:
+                    chosen_list = [
+                        part.strip()
+                        for part in str(chosen_raw).replace(";", ",").split(",")
+                        if part.strip()
+                    ]
             channel = "GMAIL" if step.get("type") == "gmail" else "TELEGRAM"
             try:
-                suggestion = resolve_plan(
+                plan = resolve_plan(
                     step,
                     case_input=case_input,
                     ai_text=ai_text,
                     prior_events=events,
-                ).recipient
+                )
+                suggestion_targets = list(plan.recipients)
             except DeliveryError:
-                suggestion = ""
+                suggestion_targets = []
+            suggestions = suggestion_targets
+            if chosen_list is not None and not chosen_list:
+                chosen_list = None
+            targets = chosen_list if chosen_list is not None else suggestions
 
-            # The reviewer's pick wins; otherwise the configured or AI-resolved
-            # address goes out. Both are checked, so neither can bypass the list.
+            # The reviewer's picks win; otherwise every configured or AI-resolved
+            # target goes out. Each one is checked, so none can bypass the list.
             # An empty or unresolvable destination is never blocked here.
-            destination = chosen or suggestion
-            if destination:
+            for destination in targets:
+                if not destination:
+                    continue
                 decided = await self._destination_decision(channel, destination, user)
                 if not decided.allowed:
-                    source = "REVIEWER" if chosen else ("AI" if configured == "ai" else "TEMPLATE")
+                    source = (
+                        "REVIEWER"
+                        if chosen_list is not None
+                        else ("AI" if configured == "ai" else "TEMPLATE")
+                    )
                     raise unprocessable(
                         "This recipient is not on the workspace or personal whitelist.",
                         {"stepId": step_id, "reasonCode": decided.reason_code, "source": source},
                     )
 
-            if chosen is None:
+            recipient_count += len(targets)
+            if chosen_list is None:
                 modes.append("AI_DECIDED" if configured == "ai" else "MANUAL")
                 continue
 
-            same = (
-                chosen.lower() == suggestion.lower()
-                if channel == "GMAIL"
-                else chosen == suggestion
-            )
-            changed = changed or (not suggestion) or (not same)
-            cleaned[step_id] = chosen
+            suggested_keys = [
+                self._canonical_destination(channel, value) for value in suggestions
+            ]
+            chosen_keys = [
+                self._canonical_destination(channel, value) for value in chosen_list
+            ]
+            changed = changed or (not suggestions) or (chosen_keys != suggested_keys)
+            cleaned[step_id] = chosen_list[0] if len(chosen_list) == 1 else chosen_list
             modes.append("MANUAL")
 
         summary: dict[str, Any] = {}
         if modes:
             summary = {
                 "delivery_count": len(modes),
+                "recipient_count": recipient_count,
                 "destination_mode": modes[0] if len(set(modes)) == 1 else "MIXED",
                 "recipient_changed_by_human": changed,
             }
@@ -1100,7 +1163,7 @@ class InstanceService:
         approved: bool,
         comments: str | None,
         user: CurrentUser,
-        deliveries: dict[str, str] | None = None,
+        deliveries: dict[str, str | list[str]] | None = None,
     ) -> dict[str, Any]:
         comment_hash = self._comment_hash(comments)
         decision = {"approved": approved, "by": user.user_id, "comments": comments}
@@ -1854,6 +1917,12 @@ class InstanceService:
                         # both keys carry the same SHA-256, never the address.
                         "recipient_hash": recipient_hash,
                         "identifier_hash": recipient_hash,
+                        "recipient_count": int(payload.get("recipientCount") or 1),
+                        "recipient_hashes": [
+                            str(item)
+                            for item in (payload.get("recipientHashes") or [])
+                            if item
+                        ],
                         "recipient_changed_by_human": bool(
                             payload.get("recipientChangedByHuman")
                         ),
@@ -1874,14 +1943,26 @@ class InstanceService:
                 if step_type in TERMINAL_TYPES:
                     step = steps_by_id.get(str(event.get("stepId"))) or {}
                     config = dict(step.get("config") or {})
+                    delivery_payload = (
+                        (event.get("result") or {}).get("delivery") or {}
+                    )
                     details.update(
                         {
                             "channel": "GMAIL" if step_type == "gmail" else "TELEGRAM",
                             "destination_mode": self._destination_mode(
-                                {"recipientMode": config.get("recipientMode")}
+                                {
+                                    "recipientMode": config.get("recipientMode"),
+                                    **(delivery_payload if isinstance(delivery_payload, dict) else {}),
+                                }
                             ),
                             "error_code": reason,
                             "phase": "DELIVERY",
+                            "recipient_count": int(
+                                (delivery_payload or {}).get("recipientCount") or 0
+                            ),
+                            "delivered_count": int(
+                                (delivery_payload or {}).get("deliveredCount") or 0
+                            ),
                         }
                     )
                 elif step_type == "document":
