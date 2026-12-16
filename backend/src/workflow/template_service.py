@@ -154,8 +154,13 @@ def _score_fields(match: MatchResult) -> dict[str, Any]:
         "ambiguous": match.ambiguous,
         # Set only when the model call failed and keyword matching decided.
         "fallbackReason": match.fallback_reason,
-        # Set with an evidence-based confidence: lead over the next best row.
+        # Set with an evidence-based confidence: lead over the next best row,
+        # and that row's detail for the Gate 1 near-tie warning (not audit).
         "scoreMargin": match.score_margin,
+        "marginCompetitorId": match.margin_competitor_id,
+        "marginCompetitorName": match.margin_competitor_name,
+        "marginCompetitorScore": match.margin_competitor_score,
+        "marginTiedOthers": match.margin_tied_others,
     }
 
 

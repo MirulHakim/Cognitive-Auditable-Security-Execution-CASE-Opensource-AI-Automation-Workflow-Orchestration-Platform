@@ -1031,6 +1031,32 @@ pushed. `backend/src/audit/` and `docs/audit/` were not modified.
   `CASE_OCR_LANG`/Tesseract, supported formats, Generate with AI and integration status,
   single-file manual intake, and test counts; roadmap created at `ROADMAP.md`.
 
+### Committed local follow-up (2026-12-16): signed margin and Gate 1 near-tie warning
+
+- `scoreMargin` is now signed: negative when the nearest competitor has more word
+  overlap; `-0.00` is normalized to `0.00`. The evidence score still uses
+  `max(0, margin)` for its lead part. No threshold changed.
+- Accepted matches carry nearest competitor detail (`marginCompetitorId`,
+  `marginCompetitorName`, `marginCompetitorScore`, `marginTiedOthers`) in the match
+  payload and stored run `aiDecision`.
+- Gate 1 warns when the margin is 0.03 or less and uses **Review suggested**. The
+  wording distinguishes lower overlap (`Another workflow has more word overlap.`),
+  a true tie (`Tie with another workflow.`) and a small lead (`Close match.`).
+  Legacy records without `scoreMargin` show no warning; legacy zero margins without
+  competitor scores use the neutral `Check another workflow.` wording; legacy
+  clamped zero margins with both overlap scores show the lower-overlap warning and
+  the real signed difference. Gate 1 approval remains mandatory.
+- Audit payloads are unchanged: competitor detail and warning text stay on the run,
+  not in `AI_TEMPLATE_SELECTED` or `AI_TEMPLATE_NO_MATCH`.
+- Live check: a Gate 1 run for `Please summarise this email and send the report to
+  Telegram.` stored `scoreMargin = -0.05` (chosen overlap 0.22, competitor 0.27) and
+  showed the lower-overlap warning with `(0.27 vs 0.22)`, lead `-0.05`, and no
+  "same word-overlap score" wording.
+- Verification: backend full suite **2188 passed**, 4 warnings; dashboard
+  **282 passed**, 33 files; dashboard build/typecheck exit 0; focused backend 87
+  passed and `RunDetail.test.tsx` 55 passed. Committed locally as `42bd5f04`; not
+  pushed.
+
 ### Live verification (controlled, 2026-12-15)
 
 - **Ollama Generate with AI** through the running backend route and real `qwen3.5:9b`

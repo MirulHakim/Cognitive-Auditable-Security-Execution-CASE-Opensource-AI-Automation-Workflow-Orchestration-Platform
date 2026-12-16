@@ -33,7 +33,14 @@ text (subject, body and bounded attachment metadata) and classified:
    reported `confidence` is the C5 evidence score (template fit, shared request
    terms and lead over the next best candidate); the model's own estimate stays
    in `modelConfidence` and `confidenceBasis` says which score is shown. The
-   evidence score is display/measurement only and gates no decision.
+   evidence score is display/measurement only and gates no decision. For an
+   accepted match, `scoreMargin` is a signed two-decimal string: a negative value
+   means the next best candidate has more word overlap, and `0.00` means no positive
+   lead is shown (the run view compares the two stored overlap scores to tell a tie
+   from lower overlap; the evidence score still uses a non-negative lead). The payload
+   and stored Gate 1 decision also carry the nearest competitor's ID, name, overlap
+   score and extra tie count (`marginCompetitorId`, `marginCompetitorName`,
+   `marginCompetitorScore`, `marginTiedOthers`). These are display data only.
 3. **A deterministic weighted-F1 score is the safety net.** It answers when
    the model is unreachable, returns a non-dict, names an id outside the
    candidate list, or gives a confidence that cannot be parsed. Its score must be
@@ -60,6 +67,30 @@ After `NO_MATCH` the request has two outcomes:
 `reject_request` closes a request that classification could not route: it logs
 `REQUEST_UNSUPPORTED` then `EXECUTION_CLOSED` under the same execution id and
 attempts one provenance seal.
+
+### Gate 1 near-tie warning
+
+On an accepted `MATCHING_EVIDENCE` match, Gate 1 shows a warning when
+`scoreMargin <= 0.03`, including a negative margin, and changes the badge to
+**Review suggested**. The warning is advisory: it never refuses a match or blocks
+approval. Its wording depends on the stored scores:
+
+* **Lower overlap:** `Another workflow has more word overlap.` — the competitor has
+  a higher word-overlap score (for example `0.27 vs 0.22`).
+* **True tie:** `Tie with another workflow.` — `scoreMargin = 0.00` and the displayed
+  overlap scores are equal.
+* **Small positive lead:** `Close match.` — with the lead value.
+* **Legacy record without competitor scores:** `Check another workflow.` — a neutral
+  "same or higher" sentence because a stored clamped `0.00` cannot distinguish a
+  tie from lower overlap. A record with no `scoreMargin` shows no warning. A legacy
+  record that has both overlap scores shows the lower-overlap warning and the real
+  signed difference even if its stored margin is `0.00`.
+
+The card shows the competitor name and ID, both overlap scores where available, and
+any extra tied count. The competitor fields and warning live only in the match
+payload and run `aiDecision`. Audit payloads (`AI_TEMPLATE_SELECTED`,
+`AI_TEMPLATE_NO_MATCH`) and all match thresholds are unchanged. See
+[`C5_EVIDENCE_CONFIDENCE.md`](C5_EVIDENCE_CONFIDENCE.md#gate-1-near-tie-warning).
 
 ## 2. Execution sequence (`workflow/engine.py`)
 

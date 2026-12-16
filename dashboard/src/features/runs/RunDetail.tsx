@@ -249,6 +249,78 @@ function scoreText(value: string | null | undefined): string | null {
   return Math.min(1, Math.max(0, number)).toFixed(2);
 }
 
+/** Like scoreText, but a margin can be negative when the chosen workflow has less overlap. */
+function marginText(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const number = Number(value);
+  if (!Number.isFinite(number)) return null;
+  if (Math.abs(number) < 0.005) return "0.00";
+  return Math.min(1, number).toFixed(2);
+}
+
+/** At or below this lead, Gate 1 warns the approver to compare workflows. */
+const MARGIN_WARNING_THRESHOLD = 0.03;
+
+type MarginWarningKind = "lower" | "tie" | "check" | "close";
+
+function marginWarningKind(
+  showWarning: boolean,
+  marginValue: number | null,
+  competitorHigher: boolean,
+  chosenOverlap: number | null,
+  competitorOverlap: number | null,
+): MarginWarningKind | null {
+  if (!showWarning) return null;
+  if (competitorHigher) return "lower";
+  if (marginValue !== 0) return "close";
+  if (
+    chosenOverlap !== null &&
+    competitorOverlap !== null &&
+    competitorOverlap === chosenOverlap
+  ) {
+    return "tie";
+  }
+  return "check";
+}
+
+function marginWarningTitle(kind: MarginWarningKind): string {
+  if (kind === "lower") return "Another workflow has more word overlap.";
+  if (kind === "tie") return "Tie with another workflow.";
+  if (kind === "check") return "Check another workflow.";
+  return "Close match.";
+}
+
+function marginWarningText(
+  kind: MarginWarningKind,
+  competitorName: string | null,
+  chosenName: string,
+  margin: string | null,
+  chosenOverlap: string | null,
+  competitorOverlap: string | null,
+): string {
+  if (kind === "lower") {
+    if (
+      competitorName &&
+      chosenOverlap !== null &&
+      competitorOverlap !== null
+    ) {
+      return `"${competitorName}" has a higher word-overlap score than "${chosenName}" (${competitorOverlap} vs ${chosenOverlap}). The AI chose "${chosenName}" from the workflow content. Compare both before you approve.`;
+    }
+    return "Another active workflow has a higher word-overlap score. Compare active workflows before you approve.";
+  }
+  if (kind === "tie") {
+    return competitorName
+      ? `"${competitorName}" has the same word-overlap score as "${chosenName}". The AI chose "${chosenName}" from the workflow content. Compare both before you approve.`
+      : "Another active workflow has the same word-overlap score. Compare active workflows before you approve.";
+  }
+  if (kind === "check") {
+    return "Another active workflow may have the same or a higher word-overlap score. Compare active workflows before you approve.";
+  }
+  return competitorName
+    ? `"${competitorName}" is close to "${chosenName}" on word overlap (lead ${margin}). The AI chose "${chosenName}". Compare both before you approve.`
+    : `Another active workflow is close on word overlap (lead ${margin}). Compare active workflows before you approve.`;
+}
+
 /**
  * Gate 1: why the AI picked this template and how sure it was, so the approver
  * can judge the choice before any step runs.
@@ -272,7 +344,37 @@ const AiDecisionCard: React.FC<{ decision: AiDecision; templateName: string }> =
   // Only an evidence-based score uses `confidence` directly; the model estimate
   // stays beside it in `modelConfidence`.
   const evidenceScore = scoreText(evidenceBased ? decision.confidence : null);
-  const scoreMargin = scoreText(decision.scoreMargin);
+  const scoreMargin = marginText(decision.scoreMargin);
+  const marginValue = scoreMargin === null ? null : Number(scoreMargin);
+  const competitorName = decision.marginCompetitorName?.trim() || null;
+  const competitorId = decision.marginCompetitorId?.trim() || null;
+  const competitorScore = scoreText(decision.marginCompetitorScore);
+  const chosenOverlap = similarity === null ? null : Number(similarity);
+  const competitorOverlap = competitorScore === null ? null : Number(competitorScore);
+  const competitorHigher =
+    (marginValue !== null && marginValue < 0) ||
+    (chosenOverlap !== null &&
+      competitorOverlap !== null &&
+      competitorOverlap > chosenOverlap);
+  const showMarginWarning =
+    evidenceBased && marginValue !== null && marginValue <= MARGIN_WARNING_THRESHOLD;
+  const marginKind = marginWarningKind(
+    showMarginWarning,
+    marginValue,
+    competitorHigher,
+    chosenOverlap,
+    competitorOverlap,
+  );
+  // A legacy record clamped a lower overlap to 0.00. Show the real difference
+  // from the two stored overlap scores when they disagree with the margin.
+  const shownLead =
+    marginKind === "lower" && chosenOverlap !== null && competitorOverlap !== null
+      ? (chosenOverlap - competitorOverlap).toFixed(2)
+      : scoreMargin;
+  const tiedOthers =
+    typeof decision.marginTiedOthers === "number" && decision.marginTiedOthers > 0
+      ? decision.marginTiedOthers
+      : 0;
   if (decision.drafted) {
     return (
       <div
@@ -354,8 +456,14 @@ const AiDecisionCard: React.FC<{ decision: AiDecision; templateName: string }> =
           <FiCpu className="w-3.5 h-3.5" />
           {byKeywords ? "Chosen by keyword match" : "Chosen by the AI"}
         </span>
-        <span className="rounded-full border border-success/40 px-2 py-0.5 text-[11px] font-semibold text-success">
-          Match accepted
+        <span
+          className={
+            showMarginWarning
+              ? "rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-[11px] font-semibold text-warning"
+              : "rounded-full border border-success/40 px-2 py-0.5 text-[11px] font-semibold text-success"
+          }
+        >
+          {showMarginWarning ? "Review suggested" : "Match accepted"}
         </span>
       </div>
       <p className="mt-2 text-sm font-medium text-primary">{templateName}</p>
@@ -401,10 +509,10 @@ const AiDecisionCard: React.FC<{ decision: AiDecision; templateName: string }> =
             {similarity} — word overlap with this workflow, not a probability.
           </p>
         )}
-        {evidenceBased && scoreMargin && (
+        {evidenceBased && shownLead && (
           <p>
             <span className="font-semibold">Lead over the next best workflow: </span>
-            {scoreMargin}.
+            {shownLead}.
           </p>
         )}
         {typeof decision.matchedTerms === "number" && decision.matchedTerms > 0 && (
@@ -415,6 +523,41 @@ const AiDecisionCard: React.FC<{ decision: AiDecision; templateName: string }> =
           </p>
         )}
       </div>
+      {marginKind && (
+        <div
+          data-testid="ai-margin-warning"
+          className="mt-2 rounded-md border border-warning/30 bg-warning/10 p-2 text-xs text-warning"
+        >
+          <p className="font-semibold">{marginWarningTitle(marginKind)}</p>
+          <p className="mt-0.5">
+            {marginWarningText(
+              marginKind,
+              competitorName,
+              templateName,
+              scoreMargin,
+              similarity,
+              competitorScore,
+            )}
+          </p>
+          {similarity && competitorScore && (
+            <p className="mt-1">
+              Word overlap: {similarity} for this workflow, {competitorScore} for the other
+              workflow.
+            </p>
+          )}
+          {competitorId && (
+            <p className="mt-0.5">
+              Other workflow ID: <span className="font-mono">{competitorId}</span>
+            </p>
+          )}
+          {tiedOthers > 0 && (
+            <p className="mt-0.5">
+              {tiedOthers} more workflow{tiedOthers === 1 ? "" : "s"}{" "}
+              {tiedOthers === 1 ? "has" : "have"} the same score as this workflow.
+            </p>
+          )}
+        </div>
+      )}
       {decision.explanation && (
         <p className="mt-2 text-xs text-secondary">
           <span className="font-semibold">Why: </span>

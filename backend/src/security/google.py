@@ -10,6 +10,7 @@ than trusted for its claims.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
@@ -19,10 +20,16 @@ import jwt
 
 from .config import SecuritySettings
 
+logger = logging.getLogger(__name__)
+
 AUTHORIZATION_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
 JWKS_URI = "https://www.googleapis.com/oauth2/v3/certs"
 SCOPES = ("openid", "email", "profile")
+# Google can issue an ID token in the same second as the callback, and a local
+# clock may be a little behind Google's. A bounded leeway prevents a fresh
+# token's `iat`/`exp` from being rejected while still rejecting stale tokens.
+ID_TOKEN_LEEWAY_SECONDS = 60
 
 
 class GoogleNotConfigured(Exception):
@@ -126,10 +133,13 @@ class GoogleOAuth:
                 audience=self._settings.google_client_id,
                 issuer=["https://accounts.google.com", "accounts.google.com"],
                 options={"require": ["sub", "email", "aud", "iss", "exp", "iat"]},
+                leeway=ID_TOKEN_LEEWAY_SECONDS,
             )
         except GoogleAuthError:
             raise
-        except Exception:
+        except Exception as exc:
+            # Safe diagnostic only: never log the token, claims or exception text.
+            logger.warning("google.id_token_rejected error=%s", type(exc).__name__)
             raise GoogleAuthError("GOOGLE_TOKEN_INVALID") from None
 
         if claims.get("email_verified") is not True:
