@@ -497,10 +497,18 @@ export interface AiDecision {
   /** How many request terms also occur in the template's own steps/settings. */
   matchedTerms?: number | null;
   /**
-   * Lead of the chosen template over the next best candidate. Set only with a
+   * Lead of the chosen template over the next best candidate. Negative when the
+   * next best candidate has more word overlap. Set only with a
    * "MATCHING_EVIDENCE" score.
    */
   scoreMargin?: string | null;
+  /** Nearest other active workflow on word overlap. Display only. */
+  marginCompetitorId?: string | null;
+  marginCompetitorName?: string | null;
+  /** Word-overlap score of the nearest other workflow, as a decimal string. */
+  marginCompetitorScore?: string | null;
+  /** How many more workflows tie at the same two-decimal score. */
+  marginTiedOthers?: number | null;
   ambiguous?: boolean;
   /**
    * Why matching refused: NO_CONFIDENT_MATCH, BELOW_THRESHOLD,

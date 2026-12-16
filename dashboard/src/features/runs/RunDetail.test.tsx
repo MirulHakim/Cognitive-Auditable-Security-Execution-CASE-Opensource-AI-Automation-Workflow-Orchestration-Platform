@@ -1158,7 +1158,226 @@ describe("RunDetail Gate 1 AI decision", () => {
     expect(card).toHaveTextContent("Template fit: 0.90");
     expect(card).toHaveTextContent("Lead over the next best workflow: 0.00");
     expect(card).toHaveTextContent("3 request terms also occur");
+    // A zero lead suggests a review. An older record without competitor detail
+    // gets a neutral sentence because it cannot tell a tie from lower overlap.
+    expect(card).toHaveTextContent("Review suggested");
+    expect(card).not.toHaveTextContent("Match accepted");
+    const warning = screen.getByTestId("ai-margin-warning");
+    expect(warning).toHaveTextContent("Check another workflow.");
+    expect(warning).toHaveTextContent(
+      "Another active workflow may have the same or a higher word-overlap score. Compare active workflows before you approve.",
+    );
+    expect(warning).not.toHaveTextContent("Tie with another workflow.");
+  });
+
+  it("warns at Gate 1 when another workflow ties on word overlap", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.63",
+            confidenceBasis: "MATCHING_EVIDENCE",
+            modelConfidence: "0.95",
+            lexicalSimilarity: "0.90",
+            matchedTerms: 3,
+            scoreMargin: "0.00",
+            marginCompetitorId: "t-2",
+            marginCompetitorName: "Invoice payment approval request",
+            marginCompetitorScore: "0.90",
+            marginTiedOthers: 2,
+            explanation: "The steps review the invoice.",
+            intentLabel: "invoice request",
+            method: "LLM",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Review suggested");
+    expect(card).not.toHaveTextContent("Match accepted");
+    const warning = screen.getByTestId("ai-margin-warning");
+    expect(warning).toHaveTextContent("Tie with another workflow.");
+    expect(warning).toHaveTextContent(
+      '"Invoice payment approval request" has the same word-overlap score as "Refund case". The AI chose "Refund case" from the workflow content. Compare both before you approve.',
+    );
+    expect(warning).toHaveTextContent(
+      "Word overlap: 0.90 for this workflow, 0.90 for the other workflow.",
+    );
+    expect(warning).toHaveTextContent("Other workflow ID: t-2");
+    expect(warning).toHaveTextContent(
+      "2 more workflows have the same score as this workflow.",
+    );
+    expect(card).toHaveTextContent("Lead over the next best workflow: 0.00.");
+    expect(warning).not.toHaveTextContent("Another workflow has more word overlap.");
+  });
+
+  it("warns when the chosen workflow has less word overlap than another workflow", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.33",
+            confidenceBasis: "MATCHING_EVIDENCE",
+            modelConfidence: "0.95",
+            lexicalSimilarity: "0.22",
+            matchedTerms: 5,
+            scoreMargin: "-0.05",
+            marginCompetitorId: "t-2",
+            marginCompetitorName: "Live Verification Gmail 20261215-153700",
+            marginCompetitorScore: "0.27",
+            marginTiedOthers: 0,
+            explanation: "The steps summarise the email and send it to Telegram.",
+            intentLabel: "Email Summary to Telegram",
+            method: "LLM",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Review suggested");
+    expect(card).not.toHaveTextContent("Match accepted");
+    expect(card).toHaveTextContent("Lead over the next best workflow: -0.05.");
+    expect(card).not.toHaveTextContent("Lead over the next best workflow: 0.00.");
+    const warning = screen.getByTestId("ai-margin-warning");
+    expect(warning).toHaveTextContent("Another workflow has more word overlap.");
+    expect(warning).toHaveTextContent(
+      '"Live Verification Gmail 20261215-153700" has a higher word-overlap score than "Refund case" (0.27 vs 0.22). The AI chose "Refund case" from the workflow content. Compare both before you approve.',
+    );
+    expect(warning).toHaveTextContent(
+      "Word overlap: 0.22 for this workflow, 0.27 for the other workflow.",
+    );
+    expect(warning).toHaveTextContent("Other workflow ID: t-2");
+    expect(warning).not.toHaveTextContent("same word-overlap score");
+    expect(warning).not.toHaveTextContent("Tie with another workflow.");
+  });
+
+  it("treats a legacy zero margin with a higher competitor score as lower overlap", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.33",
+            confidenceBasis: "MATCHING_EVIDENCE",
+            modelConfidence: "0.95",
+            lexicalSimilarity: "0.22",
+            matchedTerms: 5,
+            scoreMargin: "0.00",
+            marginCompetitorId: "t-2",
+            marginCompetitorName: "Live Verification Gmail 20261215-153700",
+            marginCompetitorScore: "0.27",
+            marginTiedOthers: 0,
+            explanation: "The steps summarise the email and send it to Telegram.",
+            intentLabel: "Email Summary to Telegram",
+            method: "LLM",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Lead over the next best workflow: -0.05.");
+    expect(card).not.toHaveTextContent("Lead over the next best workflow: 0.00.");
+    const warning = screen.getByTestId("ai-margin-warning");
+    expect(warning).toHaveTextContent("Another workflow has more word overlap.");
+    expect(warning).toHaveTextContent(
+      '"Live Verification Gmail 20261215-153700" has a higher word-overlap score than "Refund case" (0.27 vs 0.22).',
+    );
+    expect(warning).not.toHaveTextContent("same word-overlap score");
+    expect(warning).not.toHaveTextContent("Tie with another workflow.");
+  });
+
+  it("warns at Gate 1 when the lead over the next workflow is small", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.64",
+            confidenceBasis: "MATCHING_EVIDENCE",
+            modelConfidence: "0.95",
+            lexicalSimilarity: "0.90",
+            matchedTerms: 3,
+            scoreMargin: "0.01",
+            marginCompetitorId: "t-2",
+            marginCompetitorName: "Refund case copy",
+            marginCompetitorScore: "0.89",
+            marginTiedOthers: 1,
+            explanation: "The steps review the refund.",
+            intentLabel: "refund request",
+            method: "LLM",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Review suggested");
+    const warning = screen.getByTestId("ai-margin-warning");
+    expect(warning).toHaveTextContent("Close match.");
+    expect(warning).toHaveTextContent(
+      '"Refund case copy" is close to "Refund case" on word overlap (lead 0.01). The AI chose "Refund case". Compare both before you approve.',
+    );
+    expect(warning).toHaveTextContent(
+      "1 more workflow has the same score as this workflow.",
+    );
+  });
+
+  it("shows no margin warning when the lead is above the threshold", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.70",
+            confidenceBasis: "MATCHING_EVIDENCE",
+            modelConfidence: "0.95",
+            lexicalSimilarity: "0.90",
+            matchedTerms: 3,
+            scoreMargin: "0.05",
+            marginCompetitorId: "t-2",
+            marginCompetitorName: "Refund case copy",
+            marginCompetitorScore: "0.85",
+            explanation: "The steps review the refund.",
+            intentLabel: "refund request",
+            method: "LLM",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
     expect(card).toHaveTextContent("Match accepted");
+    expect(card).not.toHaveTextContent("Review suggested");
+    expect(screen.queryByTestId("ai-margin-warning")).not.toBeInTheDocument();
+  });
+
+  it("shows no margin warning when an older record has no score margin", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.63",
+            confidenceBasis: "MATCHING_EVIDENCE",
+            modelConfidence: "0.95",
+            lexicalSimilarity: "0.90",
+            matchedTerms: 3,
+            explanation: "The steps review the refund.",
+            intentLabel: "refund request",
+            method: "LLM",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Match accepted");
+    expect(screen.queryByTestId("ai-margin-warning")).not.toBeInTheDocument();
   });
 
   it("shows the keyword score only when the model gave no estimate", async () => {
@@ -1183,6 +1402,8 @@ describe("RunDetail Gate 1 AI decision", () => {
     const card = await screen.findByTestId("ai-decision");
     expect(card).toHaveTextContent("Keyword similarity: 0.31");
     expect(card).not.toHaveTextContent("self-rated");
+    expect(card).toHaveTextContent("Match accepted");
+    expect(screen.queryByTestId("ai-margin-warning")).not.toBeInTheDocument();
   });
 
   it("explains a template the AI drafted because nothing matched", async () => {
@@ -1216,6 +1437,7 @@ describe("RunDetail Gate 1 AI decision", () => {
     expect(card).toHaveTextContent("This draft runs once, for this request only.");
     expect(card).not.toHaveTextContent("Chosen by the AI");
     expect(screen.queryByTestId("ai-missing-details")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("ai-margin-warning")).not.toBeInTheDocument();
   });
 
   it("names the reason matching refused when the AI drafted instead", async () => {

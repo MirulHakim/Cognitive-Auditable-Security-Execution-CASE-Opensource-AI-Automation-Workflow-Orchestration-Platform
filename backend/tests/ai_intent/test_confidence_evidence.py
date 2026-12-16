@@ -103,6 +103,69 @@ async def test_the_evidence_score_drops_when_another_template_is_close() -> None
     assert float(alone.score_margin) > 0
     assert contested.score_margin == "0.00"
     assert float(alone.confidence) > float(contested.confidence)
+    assert alone.margin_competitor_id is None
+    assert alone.margin_competitor_name is None
+    assert alone.margin_competitor_score is None
+    assert alone.margin_tied_others == 0
+    assert contested.margin_competitor_id == "t-2"
+    assert contested.margin_competitor_name == "Invoice payment approval request"
+    assert contested.margin_competitor_score == contested.similarity
+    assert contested.margin_tied_others == 0
+
+
+@pytest.mark.anyio
+async def test_a_chosen_template_with_lower_overlap_gets_a_negative_margin() -> None:
+    filler = " ".join(f"unrelated{i}" for i in range(12))
+    chosen = _template(
+        "t-1", "Invoice payment approval", f"Review the invoice {filler}"
+    )
+    higher = _template(
+        "t-2", "Invoice payment approval supplier", "Review the invoice payment"
+    )
+    llm = _StubLlm({"templateId": "t-1", "confidence": 0.95})
+
+    match = await match_template(
+        "invoice payment approval supplier", [chosen, higher], llm
+    )
+
+    assert match.matched is True
+    assert match.template_id == "t-1"
+    assert float(match.score_margin) < 0
+    assert float(match.margin_competitor_score) > float(match.similarity)
+    assert match.margin_competitor_id == "t-2"
+    assert match.margin_competitor_name == "Invoice payment approval supplier"
+    assert match.margin_tied_others == 0
+
+    fields = _score_fields(match)
+    assert fields["scoreMargin"] == match.score_margin
+    assert fields["marginCompetitorId"] == "t-2"
+    assert float(fields["marginCompetitorScore"]) > float(fields["lexicalSimilarity"])
+
+
+@pytest.mark.anyio
+async def test_gate_1_detail_names_the_nearest_competitor_and_other_ties() -> None:
+    templates = [
+        _invoice(),
+        _template("t-2", "Invoice payment approval!"),
+        _template("t-3", "Invoice payment approval?"),
+    ]
+    llm = _StubLlm({"templateId": "t-1", "confidence": 0.95})
+
+    match = await match_template("invoice payment approval", templates, llm)
+
+    assert match.matched is True
+    assert match.template_id == "t-1"
+    assert match.score_margin == "0.00"
+    assert match.margin_competitor_id == "t-2"
+    assert match.margin_competitor_name == "Invoice payment approval!"
+    assert match.margin_competitor_score == match.similarity
+    assert match.margin_tied_others == 1
+
+    fields = _score_fields(match)
+    assert fields["marginCompetitorId"] == "t-2"
+    assert fields["marginCompetitorName"] == "Invoice payment approval!"
+    assert fields["marginCompetitorScore"] == match.similarity
+    assert fields["marginTiedOthers"] == 1
 
 
 def test_the_evidence_function_returns_score_fit_and_margin() -> None:
@@ -191,13 +254,25 @@ async def test_score_fields_label_where_the_reported_score_came_from() -> None:
     assert matched_fields["modelConfidence"] == "0.95"
     assert matched_fields["scoreMargin"] == matched.score_margin
     assert matched_fields["scoreMargin"] is not None
+    assert matched_fields["marginCompetitorId"] is None
+    assert matched_fields["marginCompetitorName"] is None
+    assert matched_fields["marginCompetitorScore"] is None
+    assert matched_fields["marginTiedOthers"] == 0
 
     refused_fields = _score_fields(refused)
     assert refused_fields["confidenceBasis"] == "MODEL_ESTIMATE"
     assert refused_fields["scoreMargin"] is None
+    assert refused_fields["marginCompetitorId"] is None
+    assert refused_fields["marginCompetitorName"] is None
+    assert refused_fields["marginCompetitorScore"] is None
+    assert refused_fields["marginTiedOthers"] is None
 
     keyword_fields = _score_fields(keywords)
     assert keyword_fields["confidenceBasis"] == "LEXICAL_SIMILARITY"
     assert keyword_fields["scoreMargin"] is None
+    assert keyword_fields["marginCompetitorId"] is None
+    assert keyword_fields["marginCompetitorName"] is None
+    assert keyword_fields["marginCompetitorScore"] is None
+    assert keyword_fields["marginTiedOthers"] is None
     assert keywords.method == TOKEN_METHOD
     assert keywords.confidence == keywords.similarity

@@ -151,6 +151,11 @@ def ai_decision_of(decision: Mapping[str, Any]) -> dict[str, Any]:
         # Evidence-based confidence only: lead of the chosen template over the
         # next best candidate. Null on the keyword path and on model refusals.
         "scoreMargin": decision.get("scoreMargin"),
+        # Gate 1 near-tie warning detail (display only, never audit).
+        "marginCompetitorId": decision.get("marginCompetitorId"),
+        "marginCompetitorName": decision.get("marginCompetitorName"),
+        "marginCompetitorScore": decision.get("marginCompetitorScore"),
+        "marginTiedOthers": decision.get("marginTiedOthers"),
     }
 
 
