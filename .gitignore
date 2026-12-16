@@ -52,3 +52,12 @@ logs/
 
 # Tesseract language packs fetched by backend/scripts/fetch_ocr_languages.py
 backend/tessdata/
+
+# Frontend build output, caches and local tool state
+dashboard/dist/
+dashboard/.freebuff/
+.vite/
+*.tsbuildinfo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
