@@ -85,6 +85,40 @@ describe("IncomingRequests", () => {
     expect(screen.getByText(/Gave up after 3 attempts \(HANDLER_FAILED\)/)).toBeInTheDocument();
   });
 
+  it("names the matcher's reason when no template matched", () => {
+    renderList([
+      request({ outcome: "NO_MATCH", reasonCode: "NO_CONFIDENT_MATCH" }),
+    ]);
+
+    expect(
+      screen.getByText(/No workflow shared enough meaningful keywords with the request/),
+    ).toBeInTheDocument();
+  });
+
+  it("explains a catalogue with no active templates", () => {
+    renderList([
+      request({ outcome: "NO_MATCH", reasonCode: "NO_ACTIVE_TEMPLATES" }),
+    ]);
+
+    expect(
+      screen.getByText(/No approved workflow is active/),
+    ).toBeInTheDocument();
+  });
+
+  it("uses a safe fallback for an unknown or missing reason", () => {
+    renderList([
+      request({ id: "c-1", outcome: "NO_MATCH", reasonCode: "SOMETHING_NEW" }),
+      request({ id: "c-2", outcome: "NO_MATCH" }),
+    ]);
+
+    const fallbacks = screen.getAllByText(/No approved workflow matched this request/);
+    expect(fallbacks).toHaveLength(1);
+    expect(screen.queryByText(/SOMETHING_NEW/)).not.toBeInTheDocument();
+    expect(
+      screen.getAllByText(/No template matched and the AI could not draft one/),
+    ).toHaveLength(2);
+  });
+
   it("says so when there are no inbound requests", () => {
     renderList([]);
 

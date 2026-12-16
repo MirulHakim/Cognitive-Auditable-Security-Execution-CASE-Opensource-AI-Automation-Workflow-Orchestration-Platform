@@ -253,6 +253,36 @@ def test_the_real_engine_reads_mixed_english_and_malay() -> None:
 
 
 @REQUIRES_TESSERACT
+def test_the_real_engine_reads_a_scanned_pdf_page_by_page() -> None:
+    """A PDF with only two page images and no text layer is OCR'd in full."""
+    from PIL import Image, ImageDraw
+    import pymupdf
+
+    page_image = Image.new("RGB", (1100, 220), "white")
+    ImageDraw.Draw(page_image).text((30, 60), KNOWN_TEXT, fill="black", font=_font())
+    buffer = io.BytesIO()
+    page_image.save(buffer, format="PNG")
+
+    document = pymupdf.open()
+    try:
+        for _ in range(2):
+            page = document.new_page(width=595, height=842)
+            page.insert_image(pymupdf.Rect(40, 60, 555, 163), stream=buffer.getvalue())
+        data = document.tobytes()
+    finally:
+        document.close()
+
+    reading = read_upload(file_name="scan.pdf", mime_type="application/pdf", data=data)
+
+    assert reading["method"] == "pdf-ocr"
+    assert reading["pages"] == 2
+    assert reading["text"].upper().count("MAINTENANCE") >= 2
+    assert reading["confidence"] is not None
+    assert reading["confidence"] > 0
+    assert reading["language"] in {"eng", "eng+msa"}
+
+
+@REQUIRES_TESSERACT
 def test_a_slow_run_is_bounded_by_the_timeout_setting() -> None:
     """The timeout is a real bound: 0.001 s stops this page before it is read."""
     from src.ai_intent import file_reader

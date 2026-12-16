@@ -267,6 +267,7 @@ async def recent_requests(
             }
             stages: dict[str, str] = {}
             labels: dict[str, str] = {}
+            reasons: dict[str, str] = {}
             if ai_ids:
                 await cur.execute(
                     "SELECT DISTINCT ON (execution_id) execution_id, action "
@@ -279,18 +280,31 @@ async def recent_requests(
                     str(row["execution_id"]): _STAGE_BY_ACTION[str(row["action"])]
                     for row in await cur.fetchall()
                 }
-                # The intent label is written once, on the AI decision event.
+                # The intent label and the refusal reason are written once, on
+                # the AI decision event. The reason is a code, never request text.
                 await cur.execute(
-                    "SELECT execution_id, details->>'intent_label' AS intent_label "
+                    "SELECT DISTINCT ON (execution_id) execution_id, "
+                    "       details->>'intent_label' AS intent_label, "
+                    "       details->>'reason_code' AS reason_code "
                     "  FROM audit_events "
                     " WHERE execution_id = ANY(%s::text[]) "
                     "   AND action IN ('AI_TEMPLATE_SELECTED', 'AI_TEMPLATE_NO_MATCH') "
-                    "   AND details->>'intent_label' IS NOT NULL",
+                    "   AND (details->>'intent_label' IS NOT NULL "
+                    "        OR details->>'reason_code' IS NOT NULL) "
+                    " ORDER BY execution_id, seq DESC",
                     (list(ai_ids.values()),),
                 )
+                ai_rows = list(await cur.fetchall())
                 labels = {
                     str(row["execution_id"]): str(row["intent_label"])
-                    for row in await cur.fetchall()
+                    for row in ai_rows
+                    if row["intent_label"] is not None
+                }
+                # Only a refusal has a reason; the selected event has none.
+                reasons = {
+                    str(row["execution_id"]): str(row["reason_code"])
+                    for row in ai_rows
+                    if row["reason_code"] is not None
                 }
 
     now = datetime.now(timezone.utc)
@@ -328,6 +342,8 @@ async def recent_requests(
                 "error": row["last_error"] or None,
                 "executionIds": [str(item) for item in (raw_ids or [])],
                 "intentLabel": labels.get(ai_id),
+                # Why matching refused, when it did. Absent on an old claim.
+                "reasonCode": reasons.get(ai_id),
                 "receivedAt": _iso(row["claimed_at"]),
                 "updatedAt": _iso(updated),
                 "completedAt": _iso(row["completed_at"]),

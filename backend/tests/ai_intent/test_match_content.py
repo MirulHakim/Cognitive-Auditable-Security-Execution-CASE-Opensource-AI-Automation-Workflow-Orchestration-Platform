@@ -370,7 +370,9 @@ async def test_a_grounded_model_choice_is_still_used():
 
     assert match.matched is True
     assert match.method == LLM_METHOD
-    assert match.confidence == "0.90"
+    assert match.model_confidence == "0.90"
+    assert 0.0 <= float(match.confidence) <= 1.0
+    assert match.confidence != match.model_confidence
 
 
 # ---------------------------------------------------------------------------

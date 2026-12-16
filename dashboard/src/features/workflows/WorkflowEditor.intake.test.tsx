@@ -76,6 +76,15 @@ describe("File intake under an AI step", () => {
       template([step("in-1", "intake", 0, { acceptedFileTypes: ["pdf"] })]),
     );
     const [saved] = stepsFromGraph(graph.nodes, graph.edges);
-    expect(saved.acceptedFileTypes).toEqual(["pdf", "docx", "xlsx", "jpg", "jpeg", "png"]);
+    expect(saved.acceptedFileTypes).toEqual([
+      "pdf",
+      "docx",
+      "xlsx",
+      "txt",
+      "csv",
+      "jpg",
+      "jpeg",
+      "png",
+    ]);
   });
 });

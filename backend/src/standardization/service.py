@@ -14,7 +14,7 @@ No AI in this module. Everything here is deterministic Python.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any, Literal, Optional, Union
+from typing import TYPE_CHECKING, Any, Literal, Optional, Sequence, Union
 
 from pydantic import ValidationError
 
@@ -127,6 +127,7 @@ async def standardize_message(
     ingress: Optional["IngressGate"] = None,
     operator_id: Optional[str] = None,
     sender_identifier: Optional[str] = None,
+    sender_identifiers: Optional[Sequence[str]] = None,
     request_ref: Optional[str] = None,
 ) -> StandardMessage:
     """Convert a raw inbound payload into a StandardMessage.
@@ -139,11 +140,17 @@ async def standardize_message(
     StandardMessage — and therefore no workflow run — is ever produced. An
     allowed sender is marked verified. `operator_id` and `sender_identifier` are
     required in that mode.
+
+    `sender_identifiers` is optional and carries every identity of the sender,
+    most stable first (Telegram: numeric id, then username). The whitelist may
+    match any of them; `sender_identifier` stays the primary, and the message
+    identity the adapter records never changes.
     """
     log = audit or NullAuditLogger()
 
     if ingress is not None and channel in ("GMAIL", "TELEGRAM"):
-        if not operator_id or not sender_identifier:
+        identities = tuple(sender_identifiers or ())
+        if not operator_id or (not identities and not sender_identifier):
             raise ValueError(
                 "operator_id and sender_identifier are required when ingress is provided"
             )
@@ -151,7 +158,8 @@ async def standardize_message(
             workspace_id=workspace_id,
             operator_id=operator_id,
             channel=channel,
-            sender_identifier=sender_identifier,
+            sender_identifier=sender_identifier or "",
+            sender_identifiers=identities,
             execution_id=execution_id,
             request_ref=request_ref,
         )

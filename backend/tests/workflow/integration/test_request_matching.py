@@ -111,7 +111,7 @@ async def _run(stack, user, text: str, *, run_id: str) -> dict:
 
 @pytest.mark.anyio
 async def test_an_active_approved_template_is_matched_and_run(
-    custom_stack, user, audit_actions, db
+    custom_stack, user, audit_actions, db, fresh_candidates
 ) -> None:
     stack = custom_stack(_ModelLlm())
     name = "Quarantine permit beekeeping hives"
@@ -127,7 +127,11 @@ async def test_an_active_approved_template_is_matched_and_run(
     assert preview["matched"] is True
     assert preview["templateId"] == template["templateId"]
     assert preview["method"] == "LLM"
-    assert preview["confidence"] == "0.92"
+    assert preview["modelConfidence"] == "0.92"
+    assert preview["confidenceBasis"] == "MATCHING_EVIDENCE"
+    assert 0.0 <= float(preview["confidence"]) <= 1.0
+    assert preview["confidence"] != preview["modelConfidence"]
+    assert preview["scoreMargin"] is not None
     assert preview["candidatesChecked"] >= 1
 
     result = await _run(stack, user, name, run_id=run_id)
@@ -158,7 +162,7 @@ async def test_an_active_approved_template_is_matched_and_run(
 
 @pytest.mark.anyio
 async def test_an_inactive_template_is_never_selected_even_when_the_model_names_it(
-    custom_stack, user, audit_actions
+    custom_stack, user, audit_actions, fresh_candidates
 ) -> None:
     stack = custom_stack(_ModelLlm())
     name = "Zebra beekeeping licence renewal"
@@ -190,7 +194,7 @@ async def test_an_inactive_template_is_never_selected_even_when_the_model_names_
 
 @pytest.mark.anyio
 async def test_the_token_score_still_matches_when_the_model_is_unreachable(
-    custom_stack, user, audit_actions
+    custom_stack, user, audit_actions, fresh_candidates
 ) -> None:
     stack = custom_stack(_OfflineLlm())
     name = "Hive relocation permit for a rooftop garden"

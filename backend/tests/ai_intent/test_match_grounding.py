@@ -90,7 +90,10 @@ async def test_a_grounded_model_choice_still_matches_with_its_confidence() -> No
     assert match.matched is True
     assert match.template_id == "t-2"
     assert match.method == LLM_METHOD
-    assert match.confidence == "0.87"
+    # The model's own estimate is kept; the reported confidence is evidence.
+    assert match.model_confidence == "0.87"
+    assert 0.0 <= float(match.confidence) <= 1.0
+    assert match.confidence != match.model_confidence
     assert match.intent_label == "invoice approval"
 
 

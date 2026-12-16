@@ -1,8 +1,16 @@
 """CASE — one shared Ollama client.
 
-Every AI call in the unified backend goes through this module, so the endpoint
-and model are configured once. A failure is raised as `LlmUnavailable` with a
-stable reason code; callers decide whether to degrade or return 503.
+Every AI call in the unified backend goes through this module, so the endpoint,
+model and generation limits are configured once. A failure is raised as
+`LlmUnavailable` with a stable reason code; callers decide whether to degrade or
+return 503.
+
+The request states its own context window (`num_ctx`) and answer bound
+(`num_predict`). Ollama's server default window was smaller than the matching
+prompt, so a long catalogue could cut the answer short. The client also refuses
+a prompt that its conservative estimate says cannot fit, before anything is
+sent, and it never accepts an answer that Ollama reports as stopped by the
+output bound (`done_reason="length"`), even when that answer happens to parse.
 
 The document generators ask for a Pydantic-shaped answer through
 `generate_structured`, which sends the schema as Ollama's JSON format. They use
@@ -11,18 +19,38 @@ this same client, so they have no endpoint, model or key of their own.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
-from .config import AiSettings, get_ai_settings
+from .budget import estimate_messages_tokens, prompt_fits
+from .config import (
+    DEFAULT_NUM_CTX,
+    DEFAULT_NUM_PREDICT,
+    AiSettings,
+    get_ai_settings,
+)
 from ..security.workspace import get_runtime
 
 logger = logging.getLogger(__name__)
 
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
+
+# Shipped defaults, kept here under these names for callers that need to show
+# them. The effective values come from AiSettings (OLLAMA_NUM_CTX and
+# OLLAMA_NUM_PREDICT) and are read on every call.
+MAX_CONTEXT_TOKENS = DEFAULT_NUM_CTX
+MAX_OUTPUT_TOKENS = DEFAULT_NUM_PREDICT
+
+# One bounded retry for a transient failure. A permanent error (bad model,
+# bad request) and a truncated answer are never retried: the same request would
+# fail the same way, and a second generation cannot fix an output bound.
+MAX_ATTEMPTS = 2
+RETRY_DELAY_SECONDS = 0.5
+TRANSIENT_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504})
 
 
 def _loads(raw: str) -> Any:
@@ -37,6 +65,24 @@ def _loads(raw: str) -> Any:
             except json.JSONDecodeError:
                 pass
         raise LlmUnavailable("OLLAMA_INVALID_JSON") from None
+
+
+def _field(value: Any, name: str) -> Any:
+    """Read a field from a dict (tests) or a typed ollama response."""
+    if isinstance(value, dict):
+        return value.get(name)
+    return getattr(value, name, None)
+
+
+def _is_transient(exc: Exception) -> bool:
+    """A failure that a single retry may clear; everything else is permanent."""
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return status in TRANSIENT_STATUS or status >= 500
+    if isinstance(exc, (ConnectionError, TimeoutError)):
+        return True
+    name = type(exc).__name__.lower()
+    return "timeout" in name or "connect" in name
 
 
 class LlmUnavailable(Exception):
@@ -88,6 +134,35 @@ class LlmClient:
         except Exception:
             return {"reachable": False, "models": []}
 
+    @staticmethod
+    def _content(response: Any) -> str:
+        """Read one completed answer, or name why it cannot be used.
+
+        `done_reason="length"` means the model stopped at `num_predict`, not that
+        it finished. Such an answer is refused even when it is valid JSON: a
+        cut-short object may parse and still be missing steps or fields.
+        """
+        if response is None:
+            raise LlmUnavailable("OLLAMA_BAD_RESPONSE")
+        done_reason = _field(response, "done_reason")
+        if isinstance(done_reason, str) and done_reason.strip().lower() == "length":
+            logger.warning("llm.truncated reason=length")
+            raise LlmUnavailable("OLLAMA_TRUNCATED")
+        if _field(response, "done") is False:
+            # A non-streaming call should return `done: true`; an explicit false
+            # means the answer is incomplete, not a finished one.
+            logger.warning("llm.truncated reason=not_done")
+            raise LlmUnavailable("OLLAMA_TRUNCATED")
+        message = _field(response, "message")
+        if message is None:
+            raise LlmUnavailable("OLLAMA_BAD_RESPONSE")
+        content = _field(message, "content")
+        if not isinstance(content, str):
+            raise LlmUnavailable("OLLAMA_BAD_RESPONSE")
+        if not content.strip():
+            raise LlmUnavailable("OLLAMA_EMPTY_RESPONSE")
+        return content.strip()
+
     async def _chat(
         self,
         messages: list[dict[str, str]],
@@ -96,43 +171,79 @@ class LlmClient:
         json_mode: bool = False,
         format_schema: dict[str, Any] | None = None,
         model: str | None = None,
+        timeout_seconds: float | None = None,
+        retry_transient: bool = True,
     ) -> str:
         try:
             from ollama import AsyncClient
         except Exception:  # pragma: no cover - dependency is pinned
             raise LlmUnavailable("OLLAMA_SDK_MISSING") from None
 
+        budget = self.settings.prompt_token_budget
+        if not prompt_fits(messages, budget):
+            # Refuse before sending: a cut prompt would silently lose the tail of
+            # the request or the catalogue. Report sizes only, never content.
+            logger.warning(
+                "llm.prompt_too_large estimated_tokens=%d budget=%d",
+                estimate_messages_tokens(messages),
+                budget,
+            )
+            raise LlmUnavailable("OLLAMA_PROMPT_TOO_LARGE")
+
         options: dict[str, Any] = {
-            "temperature": self.settings.temperature if temperature is None else temperature
+            "temperature": self.settings.temperature if temperature is None else temperature,
+            "num_ctx": self.settings.num_ctx,
+            "num_predict": self.settings.num_predict,
         }
+        # A caller may set its own bound for this call (a cold draft needs more
+        # than the matching timeout). A timeout under that explicit bound is not
+        # retried, because a retry would double the wait the caller allowed.
+        timeout = (
+            max(0.001, float(timeout_seconds))
+            if timeout_seconds is not None
+            else self.settings.timeout_seconds
+        )
         base_url, runtime_model, token = self._target()
-        try:
-            client = AsyncClient(
-                host=base_url,
-                timeout=self.settings.timeout_seconds,
-                headers=self._auth_headers(token),
-            )
-            response = await client.chat(
-                model=model or runtime_model,
-                messages=messages,
-                options=options,
-                format=format_schema or ("json" if json_mode else None),
-                # A thinking model (qwen3.5:9b) can spend the whole request budget
-                # reasoning and answer with empty content: extraction measured
-                # 14k reasoning characters and 0 content after 92s, against 5s
-                # and valid JSON with thinking off. Non-thinking models ignore it.
-                think=False,
-            )
-            message = response.get("message") if isinstance(response, dict) else response.message
-            content = message.get("content") if isinstance(message, dict) else message.content
-        except Exception as exc:
-            name = type(exc).__name__.lower()
-            reason = "OLLAMA_TIMEOUT" if "timeout" in name else "OLLAMA_UNAVAILABLE"
-            logger.warning("llm.call_failed reason=%s", reason)
-            raise LlmUnavailable(reason) from None
-        if not isinstance(content, str) or not content.strip():
-            raise LlmUnavailable("OLLAMA_EMPTY_RESPONSE")
-        return content.strip()
+        attempts = MAX_ATTEMPTS if retry_transient else 1
+        response: Any = None
+        for attempt in range(1, attempts + 1):
+            try:
+                client = AsyncClient(
+                    host=base_url,
+                    timeout=timeout,
+                    headers=self._auth_headers(token),
+                )
+                response = await client.chat(
+                    model=model or runtime_model,
+                    messages=messages,
+                    options=options,
+                    format=format_schema or ("json" if json_mode else None),
+                    # A thinking model (qwen3.5:9b) can spend the whole request
+                    # budget reasoning and answer with empty content: extraction
+                    # measured 14k reasoning characters and 0 content after 92s,
+                    # against 5s and valid JSON with thinking off. Non-thinking
+                    # models ignore it.
+                    think=False,
+                )
+                break
+            except Exception as exc:
+                name = type(exc).__name__.lower()
+                reason = "OLLAMA_TIMEOUT" if "timeout" in name else "OLLAMA_UNAVAILABLE"
+                timed_out_at_caller_bound = (
+                    reason == "OLLAMA_TIMEOUT" and timeout_seconds is not None
+                )
+                if (
+                    attempt < attempts
+                    and _is_transient(exc)
+                    and not timed_out_at_caller_bound
+                ):
+                    logger.info("llm.retry attempt=%d reason=%s", attempt, reason)
+                    if RETRY_DELAY_SECONDS:
+                        await asyncio.sleep(RETRY_DELAY_SECONDS)
+                    continue
+                logger.warning("llm.call_failed reason=%s", reason)
+                raise LlmUnavailable(reason) from None
+        return self._content(response)
 
     async def generate_text(
         self,
@@ -141,12 +252,20 @@ class LlmClient:
         system: str | None = None,
         temperature: float | None = None,
         model: str | None = None,
+        timeout_seconds: float | None = None,
+        retry_transient: bool = True,
     ) -> str:
         messages = []
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
-        return await self._chat(messages, temperature=temperature, model=model)
+        return await self._chat(
+            messages,
+            temperature=temperature,
+            model=model,
+            timeout_seconds=timeout_seconds,
+            retry_transient=retry_transient,
+        )
 
     async def generate_json(
         self,
@@ -155,6 +274,8 @@ class LlmClient:
         system: str | None = None,
         temperature: float | None = None,
         model: str | None = None,
+        timeout_seconds: float | None = None,
+        retry_transient: bool = True,
     ) -> Any:
         raw = await self._chat(
             ([{"role": "system", "content": system}] if system else [])
@@ -162,6 +283,8 @@ class LlmClient:
             temperature=temperature,
             json_mode=True,
             model=model,
+            timeout_seconds=timeout_seconds,
+            retry_transient=retry_transient,
         )
         return _loads(raw)
 
@@ -173,6 +296,8 @@ class LlmClient:
         system: str | None = None,
         temperature: float | None = None,
         model: str | None = None,
+        timeout_seconds: float | None = None,
+        retry_transient: bool = True,
     ) -> _ModelT:
         """Ask for one object shaped by a Pydantic schema (document generators).
 
@@ -187,6 +312,8 @@ class LlmClient:
             temperature=temperature,
             format_schema=schema.model_json_schema(),
             model=model,
+            timeout_seconds=timeout_seconds,
+            retry_transient=retry_transient,
         )
         return schema.model_validate(_loads(raw))
 
@@ -201,4 +328,12 @@ def get_llm_client() -> LlmClient:
     return _default_client
 
 
-__all__ = ["LlmClient", "LlmUnavailable", "get_llm_client"]
+__all__ = [
+    "LlmClient",
+    "LlmUnavailable",
+    "get_llm_client",
+    "MAX_ATTEMPTS",
+    "MAX_CONTEXT_TOKENS",
+    "MAX_OUTPUT_TOKENS",
+    "RETRY_DELAY_SECONDS",
+]

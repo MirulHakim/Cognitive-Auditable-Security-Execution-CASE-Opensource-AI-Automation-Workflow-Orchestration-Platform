@@ -28,7 +28,9 @@ def test_rules_accept_a_review_document_and_terminal_step():
         WorkflowStep.model_validate(
             {"id": "d", "name": "Report", "type": "document", "config": {"title": "Report"}}
         ),
-        WorkflowStep.model_validate({"id": "g", "name": "Send", "type": "gmail", "config": {}}),
+        WorkflowStep.model_validate(
+            {"id": "g", "name": "Send", "type": "gmail", "config": {"emailRecipient": "ops@example.com"}}
+        ),
     ]
     assert validate_business_rules("Weekly report", steps, max_steps=20, supported_roles=(), supported_channels=()) == []
 

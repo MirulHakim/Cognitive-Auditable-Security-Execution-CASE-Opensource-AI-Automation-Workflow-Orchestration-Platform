@@ -178,13 +178,22 @@ async def test_a_matched_request_hands_the_decision_to_the_run():
         execution_id=str(uuid4()),
     )
 
-    assert instances.calls[0]["ai_decision"] == {
-        "confidence": "0.87",
+    decision = instances.calls[0]["ai_decision"]
+    assert {key: decision[key] for key in ("explanation", "intentLabel", "method", "reasonCode")} == {
         "explanation": REASON,
         "intentLabel": None,
         "method": "LLM",
         "reasonCode": None,
     }
+    # The two scores travel together and stay distinguishable.
+    assert decision["confidenceBasis"] == "MATCHING_EVIDENCE"
+    assert decision["modelConfidence"] == "0.87"
+    assert 0.0 <= float(decision["confidence"]) <= 1.0
+    assert decision["confidence"] != decision["modelConfidence"]
+    assert float(decision["lexicalSimilarity"]) > 0
+    assert decision["matchedTerms"] >= 2
+    assert decision["scoreMargin"] is not None
+    assert decision["ambiguous"] is False
 
 
 @pytest.mark.anyio
@@ -197,7 +206,8 @@ async def test_the_explanation_never_enters_the_audit_log():
 
     events = await repository.list_events(WS)
     assert [event.action for event in events] == ["AI_TEMPLATE_SELECTED"]
-    assert events[0].details["confidence"] == "0.87"
+    assert 0.0 <= float(events[0].details["confidence"]) <= 1.0
+    assert events[0].details["confidence"] != "0.87"
     assert REASON not in str(events[0].details)
 
 

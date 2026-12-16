@@ -6,12 +6,19 @@ Ollama is always stubbed, and Audit is the real `AuditService` over
 these tests are about the decision, not persistence.
 """
 
+import types
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import pytest
 
-from src.ai_intent.drafter import CLARIFY_QUESTION, CLARIFY_QUESTION_MS, draft_template
+from src.ai_intent.drafter import (
+    CLARIFY_QUESTION,
+    CLARIFY_QUESTION_MS,
+    DEFAULT_DRAFT_TIMEOUT_SECONDS,
+    draft_template,
+    repair_draft,
+)
 from src.ai_intent.llm import LlmUnavailable
 from src.audit.repository import InMemoryAuditRepository
 from src.audit.service import AuditService
@@ -134,6 +141,41 @@ async def test_drafter_returns_a_clarifying_question_when_the_model_asks_one():
 
     assert draft is None
     assert question == "Who approves it?"
+
+
+@pytest.mark.anyio
+async def test_drafting_uses_the_longer_draft_timeout_and_its_repair_does_too():
+    class _Recording(_StubLlm):
+        def __init__(self, settings=None) -> None:
+            super().__init__(
+                json_value={"needsClarification": True, "question": "Who approves it?"}
+            )
+            self.seen: list[dict] = []
+            if settings is not None:
+                self.settings = settings
+
+        async def generate_json(self, *args, **kwargs):
+            self.seen.append(kwargs)
+            return await super().generate_json(*args, **kwargs)
+
+    catalogue = [
+        {"type": "review", "title": "Review", "category": "manual", "description": "x"}
+    ]
+
+    # A cold draft needs more than the 60 s matching bound.
+    plain = _Recording()
+    await draft_template(PROMPT, catalogue, plain)
+    await repair_draft(PROMPT, {"name": "x", "steps": []}, [], plain)
+    assert [call["timeout_seconds"] for call in plain.seen] == [
+        DEFAULT_DRAFT_TIMEOUT_SECONDS,
+        DEFAULT_DRAFT_TIMEOUT_SECONDS,
+    ]
+    assert DEFAULT_DRAFT_TIMEOUT_SECONDS > 60.0
+
+    # A configured draft timeout on the client's settings wins.
+    configured = _Recording(settings=types.SimpleNamespace(draft_timeout_seconds=150.0))
+    await draft_template(PROMPT, catalogue, configured)
+    assert configured.seen[0]["timeout_seconds"] == 150.0
 
 
 @pytest.mark.anyio
@@ -383,7 +425,20 @@ async def test_ollama_unavailable_is_an_upstream_error_not_a_bad_draft():
     assert refused.value.status_code == 502
     assert refused.value.code == "UPSTREAM_UNAVAILABLE"
     assert refused.value.details["reason"] == "OLLAMA_UNAVAILABLE"
+    # The user is told what to do, not only that generation failed.
+    assert "Start Ollama" in refused.value.message
     assert templates.created == []
+
+
+def test_each_generation_failure_names_the_next_step():
+    from src.workflow.template_service import _generation_failure_message
+
+    assert "Start Ollama" in _generation_failure_message("OLLAMA_UNAVAILABLE")
+    assert "too long" in _generation_failure_message("OLLAMA_TIMEOUT")
+    assert "cut short" in _generation_failure_message("OLLAMA_TRUNCATED")
+    assert "too long" in _generation_failure_message("OLLAMA_PROMPT_TOO_LARGE")
+    assert "could not be read" in _generation_failure_message("OLLAMA_INVALID_JSON")
+    assert "try again" in _generation_failure_message("A_NEW_CODE").lower()
 
 
 @pytest.mark.anyio
@@ -555,6 +610,27 @@ async def test_an_ai_step_left_without_an_instruction_is_rejected():
     assert refused.value.status_code == 422
     rules = {issue["rule"] for issue in refused.value.details["businessRules"]}
     assert "llm-instruction" in rules
+    assert templates.created == []
+
+
+@pytest.mark.anyio
+async def test_a_repair_timeout_is_reported_as_an_upstream_error():
+    class _RepairTimesOut(_StubLlm):
+        async def generate_json(self, *args, **kwargs):
+            self.json_calls += 1
+            if self.json_calls == 1:
+                return NO_INSTRUCTION_DRAFT
+            raise LlmUnavailable("OLLAMA_TIMEOUT")
+
+    service, templates = _service(_RepairTimesOut())
+
+    with pytest.raises(WorkflowError) as refused:
+        await service.generate(PROMPT, _user())
+
+    assert refused.value.status_code == 502
+    assert refused.value.code == "UPSTREAM_UNAVAILABLE"
+    assert refused.value.details["reason"] == "OLLAMA_TIMEOUT"
+    assert "too long" in refused.value.message
     assert templates.created == []
 
 

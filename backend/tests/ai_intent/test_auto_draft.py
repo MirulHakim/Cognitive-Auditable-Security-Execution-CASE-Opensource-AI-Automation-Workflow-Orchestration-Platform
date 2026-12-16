@@ -168,7 +168,19 @@ async def test_gate_1_explains_the_draft(extracted):
         "draftName": "Beekeeping permit",
         "missingDetails": [],
         "clarificationQuestion": None,
+        # The match evidence is carried separately from the audit string. An LLM
+        # match has no lexical similarity, and the model did not self-report a
+        # score here, so these are empty rather than invented.
+        "confidenceBasis": None,
+        "modelConfidence": None,
+        "lexicalSimilarity": None,
+        "matchedTerms": None,
+        "ambiguous": False,
         "reasonCode": "NO_CONFIDENT_MATCH",
+        # The keyword match was not a model fallback: the model answered.
+        "fallbackReason": None,
+        # No chosen template, so there is no lead over another template.
+        "scoreMargin": None,
     }
 
 

@@ -227,7 +227,7 @@ Rules:
 - Values are plain strings; never output numbers with decimal points.
 {wanted}
 Request:
-{wrap_document(text.strip()[:8000])}"""
+{wrap_document(text.strip())}"""
 
 
 def _norm(value: str) -> str:

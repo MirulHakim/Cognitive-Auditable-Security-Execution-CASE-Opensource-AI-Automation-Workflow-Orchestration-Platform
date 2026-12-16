@@ -65,6 +65,8 @@ async def test_timeout_falls_back_to_the_grounded_lexical_result() -> None:
     assert result.status == baseline.status
     assert result.template_id == baseline.template_id
     assert result.method == TOKEN_METHOD
+    # The run view can say keyword matching chose because the model timed out.
+    assert result.fallback_reason == "OLLAMA_TIMEOUT"
 
 
 @pytest.mark.anyio
@@ -73,6 +75,7 @@ async def test_unavailable_model_cannot_invent_a_choice() -> None:
 
     assert result.status == NO_MATCH
     assert result.template_id is None
+    assert result.fallback_reason == "OLLAMA_UNAVAILABLE"
 
 
 @pytest.mark.anyio
@@ -170,7 +173,8 @@ async def test_concurrent_identical_requests_are_deterministic() -> None:
     )
 
     assert {r.template_id for r in results} == {"maintenance"}
-    assert {r.confidence for r in results} == {"0.90"}
+    assert {r.model_confidence for r in results} == {"0.90"}
+    assert len({r.confidence for r in results}) == 1
 
 
 @pytest.mark.anyio
@@ -224,3 +228,75 @@ def test_the_safety_tests_do_not_change_the_thresholds() -> None:
     assert matcher.MATCH_THRESHOLD == 0.15
     assert matcher.MODEL_CONFIDENCE_THRESHOLD == 0.20
     assert MODEL_CONFIDENCE_THRESHOLD == 0.20
+
+
+def test_an_empty_purpose_and_a_missing_purpose_are_the_same_content() -> None:
+    empty = {"name": "X", "purpose": "", "steps": []}
+    missing = {"name": "X", "steps": []}
+    empty_text = {"name": "X", "purpose": None, "purpose_text": "", "steps": []}
+
+    assert matcher._content_signature(empty) == matcher._content_signature(missing)
+    assert matcher._content_signature(empty_text) == matcher._content_signature(missing)
+
+
+@pytest.mark.anyio
+async def test_a_model_choice_below_the_near_duplicate_floor_is_accepted() -> None:
+    # Two rows with different purposes are not near-duplicates.
+    other = dict(dataset.TEMPLATES[0], templateId="leave_report", name="Leave Balance Report",
+                 purpose="Report the remaining leave balance for a staff member.")
+    templates = [dataset.TEMPLATES[0], other]
+
+    result = await match_template(
+        "I want to apply for annual leave next week",
+        templates,
+        _ValueLlm({"templateId": "leave", "confidence": 0.95}),
+    )
+
+    assert result.status == "MATCH"
+    assert result.template_id == "leave"
+
+
+class _EchoLlm:
+    """Answers with the first candidate id in the prompt after a short delay."""
+
+    model_name = "stub"
+
+    def __init__(self) -> None:
+        self.active = 0
+        self.peak = 0
+
+    async def generate_json(self, prompt: str, *args, **kwargs):
+        self.active += 1
+        self.peak = max(self.peak, self.active)
+        try:
+            await asyncio.sleep(0.01)
+            marker = '"id": "'
+            start = prompt.index(marker) + len(marker)
+            return {
+                "templateId": prompt[start : prompt.index('"', start)],
+                "confidence": 0.95,
+            }
+        finally:
+            self.active -= 1
+
+
+@pytest.mark.anyio
+async def test_concurrent_calls_do_not_share_a_choice_or_a_candidate_list() -> None:
+    llm = _EchoLlm()
+    leave = next(t for t in dataset.TEMPLATES if t["templateId"] == "leave")
+    maintenance = next(t for t in dataset.TEMPLATES if t["templateId"] == "maintenance")
+
+    results = await asyncio.gather(
+        *[
+            match_template("I want to take annual leave next week", [leave], llm)
+            for _ in range(10)
+        ],
+        *[
+            match_template("The office air conditioner is broken", [maintenance], llm)
+            for _ in range(10)
+        ],
+    )
+
+    assert {result.template_id for result in results[:10]} == {"leave"}
+    assert {result.template_id for result in results[10:]} == {"maintenance"}
+    assert llm.peak > 1

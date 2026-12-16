@@ -1,7 +1,11 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { InstanceDetail, PendingApproval, StepRun } from "../../api/types";
+import type {
+  InstanceDetail,
+  PendingApproval,
+  StepRun,
+} from "../../api/types";
 import { RunDetail } from "./RunDetail";
 
 const api = vi.hoisted(() => ({
@@ -351,7 +355,10 @@ describe("RunDetail", () => {
 });
 
 describe("RunDetail Gate 2 recipient choice", () => {
-  function gate2With(deliveries: PendingApproval["deliveries"]): InstanceDetail {
+  function gate2With(
+    deliveries: PendingApproval["deliveries"],
+    account?: PendingApproval["account"],
+  ): InstanceDetail {
     const gate2: PendingApproval = {
       kind: "approval",
       instanceId: "i-1",
@@ -359,6 +366,7 @@ describe("RunDetail Gate 2 recipient choice", () => {
       totalSteps: 4,
       step: { id: "gate_2", name: "Gate 2 — approve delivery", type: "review", description: "" },
       deliveries,
+      ...(account ? { account } : {}),
     };
     return withRuns([], {
       instance: { ...base.instance, currentStep: "gate_2" },
@@ -460,6 +468,135 @@ describe("RunDetail Gate 2 recipient choice", () => {
       comments: undefined,
       deliveries: { "send-1": "finance@example.com" },
     });
+  });
+
+  it("shows a blocked destination before the reviewer approves", async () => {
+    renderDetail(
+      gate2With([
+        {
+          stepId: "send-1",
+          channel: "GMAIL",
+          mode: "manual",
+          resolved: true,
+          recipient: "outsider@example.org",
+          suggestedRecipient: "outsider@example.org",
+          allowed: false,
+          reasonCode: "BLOCKED_NOT_WHITELISTED",
+        },
+      ]),
+    );
+
+    await screen.findByText(/Recipient set in the workflow/);
+    expect(screen.getByTestId("blocked-send-1")).toHaveTextContent(
+      /not on the workspace or personal whitelist/,
+    );
+    expect(screen.getByTestId("blocked-send-1")).toHaveTextContent(
+      /approval will be refused/,
+    );
+  });
+
+  it("hides the block once the reviewer picks a listed destination", async () => {
+    const user = userEvent.setup();
+    renderDetail(
+      gate2With([
+        {
+          stepId: "send-1",
+          channel: "GMAIL",
+          mode: "manual",
+          resolved: true,
+          recipient: "outsider@example.org",
+          suggestedRecipient: "outsider@example.org",
+          allowed: false,
+          reasonCode: "BLOCKED_NOT_WHITELISTED",
+        },
+      ]),
+    );
+
+    await screen.findByText(/Recipient set in the workflow/);
+    expect(screen.getByTestId("blocked-send-1")).toBeInTheDocument();
+
+    const select = screen.getByRole("combobox");
+    await waitFor(() =>
+      expect(
+        within(select)
+          .getAllByRole("option")
+          .map((option) => option.textContent),
+      ).toContain("finance@example.com"),
+    );
+    await user.click(screen.getByRole("button", { name: /Choose recipient/ }));
+    await user.selectOptions(select, "finance@example.com");
+
+    // The server checks the reviewer's pick, not the old destination, so the
+    // block about the old one no longer applies.
+    expect(screen.queryByTestId("blocked-send-1")).not.toBeInTheDocument();
+  });
+
+  it("does not block a destination the server allows", async () => {
+    renderDetail(
+      gate2With([
+        {
+          stepId: "send-1",
+          channel: "GMAIL",
+          mode: "manual",
+          resolved: true,
+          recipient: "finance@example.com",
+          suggestedRecipient: "finance@example.com",
+          allowed: true,
+          reasonCode: null,
+        },
+      ]),
+    );
+
+    await screen.findByText(/Recipient set in the workflow/);
+    expect(screen.queryByTestId("blocked-send-1")).not.toBeInTheDocument();
+  });
+
+  it("shows a rejected Gmail password before the reviewer approves", async () => {
+    renderDetail(
+      gate2With(
+        [
+          {
+            stepId: "send-1",
+            channel: "GMAIL",
+            mode: "manual",
+            resolved: true,
+            recipient: "finance@example.com",
+            suggestedRecipient: "finance@example.com",
+            allowed: true,
+            reasonCode: null,
+          },
+        ],
+        { channel: "GMAIL", state: "REJECTED" },
+      ),
+    );
+
+    await screen.findByText(/Recipient set in the workflow/);
+    expect(screen.getByTestId("gmail-account")).toHaveTextContent(
+      /Reconnect Gmail in Integrations/,
+    );
+  });
+
+  it("shows no Gmail account warning while the account works", async () => {
+    renderDetail(
+      gate2With(
+        [
+          {
+            stepId: "send-1",
+            channel: "GMAIL",
+            mode: "manual",
+            resolved: true,
+            recipient: "finance@example.com",
+            suggestedRecipient: "finance@example.com",
+            allowed: true,
+            reasonCode: null,
+          },
+        ],
+        { channel: "GMAIL", state: "OK" },
+      ),
+    );
+
+    await screen.findByText(/Recipient set in the workflow/);
+    expect(screen.queryByTestId("gmail-account")).not.toBeInTheDocument();
   });
 
   it("keeps the AI choice when the reviewer leaves it on auto", async () => {
@@ -612,7 +749,9 @@ describe("RunDetail Gate 1 AI decision", () => {
 
     const card = await screen.findByTestId("ai-decision");
     expect(card).toHaveTextContent("Refund case");
-    expect(card).toHaveTextContent("87% match");
+    expect(card).toHaveTextContent("AI self-rated confidence: 0.87");
+    expect(card).toHaveTextContent("not a probability");
+    expect(card).not.toHaveTextContent("87% match");
     expect(card).toHaveTextContent("Chosen by the AI");
     expect(card).toHaveTextContent("Request type: refund request");
     expect(card).toHaveTextContent(
@@ -637,7 +776,159 @@ describe("RunDetail Gate 1 AI decision", () => {
 
     const card = await screen.findByTestId("ai-decision");
     expect(card).toHaveTextContent("Chosen by keyword match");
-    expect(card).toHaveTextContent("25% match");
+    expect(card).toHaveTextContent("Keyword similarity: 0.25");
+    expect(card).toHaveTextContent("not a probability");
+    // No fallback reason was recorded, so no outage note is shown.
+    expect(screen.queryByTestId("ai-fallback-note")).not.toBeInTheDocument();
+  });
+
+  it("says when keyword matching chose because the AI model was unreachable", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.25",
+            explanation: "Chosen by keyword overlap.",
+            intentLabel: null,
+            method: "TOKENS",
+            fallbackReason: "OLLAMA_UNAVAILABLE",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Chosen by keyword match");
+    expect(card).toHaveTextContent(
+      "The AI model was not reachable, so keyword matching chose this workflow instead.",
+    );
+    expect(card).not.toHaveTextContent("OLLAMA_UNAVAILABLE");
+  });
+
+  it("explains a model timeout with plain words, not the raw code", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.25",
+            explanation: "Chosen by keyword overlap.",
+            intentLabel: null,
+            method: "TOKENS",
+            fallbackReason: "OLLAMA_TIMEOUT",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(screen.getByTestId("ai-fallback-note")).toHaveTextContent(
+      "The AI model took too long to answer, so keyword matching chose this workflow instead.",
+    );
+    expect(card).not.toHaveTextContent("OLLAMA_TIMEOUT");
+  });
+
+  it("uses a safe sentence for a fallback code it does not know", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.25",
+            explanation: "Chosen by keyword overlap.",
+            intentLabel: null,
+            method: "TOKENS",
+            fallbackReason: "OLLAMA_SOMETHING_NEW",
+          },
+        },
+      }),
+    );
+
+    const note = await screen.findByTestId("ai-fallback-note");
+    expect(note).toHaveTextContent(
+      "The AI model did not give a usable answer, so keyword matching chose this workflow instead.",
+    );
+    expect(note).not.toHaveTextContent("OLLAMA_SOMETHING_NEW");
+  });
+
+  it("separates the model estimate from the word overlap, and shows the evidence", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.95",
+            confidenceBasis: "MODEL_ESTIMATE",
+            modelConfidence: "0.95",
+            lexicalSimilarity: "0.34",
+            matchedTerms: 5,
+            explanation: "The steps review the refund request.",
+            intentLabel: "refund request",
+            method: "LLM",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("AI self-rated confidence: 0.95");
+    expect(card).toHaveTextContent("Word overlap with this workflow: 0.34");
+    expect(card).toHaveTextContent("5 request terms also occur in this workflow's steps");
+    expect(card).toHaveTextContent("Match accepted");
+  });
+
+  it("shows the evidence score beside the model estimate, fit and lead", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.63",
+            confidenceBasis: "MATCHING_EVIDENCE",
+            modelConfidence: "0.95",
+            lexicalSimilarity: "0.90",
+            matchedTerms: 3,
+            scoreMargin: "0.00",
+            explanation: "The steps review the invoice.",
+            intentLabel: "invoice request",
+            method: "LLM",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Matching evidence score: 0.63");
+    expect(card).toHaveTextContent("AI self-rated confidence: 0.95");
+    expect(card).toHaveTextContent("Template fit: 0.90");
+    expect(card).toHaveTextContent("Lead over the next best workflow: 0.00");
+    expect(card).toHaveTextContent("3 request terms also occur");
+    expect(card).toHaveTextContent("Match accepted");
+  });
+
+  it("shows the keyword score only when the model gave no estimate", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.31",
+            confidenceBasis: "LEXICAL_SIMILARITY",
+            modelConfidence: null,
+            lexicalSimilarity: "0.31",
+            matchedTerms: 3,
+            explanation: "Chosen by keyword overlap.",
+            intentLabel: null,
+            method: "TOKENS",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Keyword similarity: 0.31");
+    expect(card).not.toHaveTextContent("self-rated");
   });
 
   it("explains a template the AI drafted because nothing matched", async () => {
@@ -698,6 +989,51 @@ describe("RunDetail Gate 1 AI decision", () => {
     );
   });
 
+  it("hides an unknown reason code instead of printing it", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.95",
+            explanation: "The steps review the permit request.",
+            intentLabel: "permit application",
+            method: "LLM",
+            drafted: true,
+            draftName: "Beekeeping permit",
+            reasonCode: "SOMETHING_NEW",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).not.toHaveTextContent("SOMETHING_NEW");
+    expect(card).not.toHaveTextContent("Why no automatic match");
+  });
+
+  it("renders a record with no reason code, as an older run has none", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.95",
+            explanation: "The steps review the permit request.",
+            intentLabel: "permit application",
+            method: "LLM",
+            drafted: true,
+            draftName: "Beekeeping permit",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Beekeeping permit");
+    expect(card).not.toHaveTextContent("Why no automatic match");
+  });
+
   it("warns the approver about details the AI thinks are missing", async () => {
     renderDetail(
       withRuns([], {
@@ -749,7 +1085,9 @@ describe("RunDetail Gate 1 AI decision", () => {
               fileName: "aduan.png",
               method: "ocr",
               text: "Aduan kerosakan penghawa dingin",
-              language: "eng+msa",
+              language: "msa",
+              languagesRequested: "eng+msa",
+              languageFallback: true,
               confidence: 91.5,
               lowConfidence: false,
               truncated: true,
@@ -774,7 +1112,11 @@ describe("RunDetail Gate 1 AI decision", () => {
     );
 
     await screen.findByText("Upload the scan");
-    expect(screen.getByText("Language: eng+msa")).toBeInTheDocument();
+    expect(screen.getByText("Language: msa")).toBeInTheDocument();
+    // A requested language that was not installed is shown, not hidden.
+    expect(
+      screen.getByText("Requested eng+msa; read with msa"),
+    ).toBeInTheDocument();
     expect(screen.getByText("Confidence: 91.5%")).toBeInTheDocument();
     expect(
       screen.getByText(
@@ -823,7 +1165,7 @@ describe("RunDetail Gate 1 AI decision", () => {
     const card = await screen.findByTestId("intake-step");
     expect(card).toHaveTextContent("Upload the signed form");
     expect(card).toHaveTextContent("Attach the form for this case.");
-    expect(card).toHaveTextContent("A document is required to continue.");
+    expect(card).toHaveTextContent("Choose one document to continue.");
     expect(card).toHaveTextContent("Accepts pdf / docx");
     expect(card).toHaveTextContent("AI will read: Read the signed form.");
     // The upload interface belongs to this step, not to a gate.
@@ -873,6 +1215,173 @@ describe("RunDetail Gate 1 AI decision", () => {
     expect(api.uploadIntake).toHaveBeenCalledWith("i-1", file);
   });
 
+  it("replaces the chosen file and lets it be removed", async () => {
+    const intake = {
+      kind: "intake" as const,
+      instanceId: "i-1",
+      stepNumber: 2,
+      totalSteps: 4,
+      step: {
+        id: "intake-1",
+        name: "Upload the documents",
+        type: "intake" as const,
+        description: "",
+      },
+      acceptedFileTypes: ["pdf", "txt"],
+      instruction: null,
+    };
+    const detail = withRuns([], {
+      pendingApproval: intake,
+      instance: {
+        ...base.instance,
+        currentStep: "intake-1",
+        steps: [
+          ...base.instance.steps,
+          {
+            id: "intake-1",
+            name: "Upload the documents",
+            type: "intake",
+            description: "",
+          },
+        ],
+      },
+    });
+    api.uploadIntake.mockResolvedValue({
+      ...detail,
+      instance: { ...detail.instance, status: "COMPLETED", currentStep: null },
+      pendingApproval: null,
+    });
+    renderDetail(detail);
+    const user = userEvent.setup();
+    await screen.findByTestId("intake-step");
+
+    const letter = new File(["%PDF-1.4"], "letter.pdf", { type: "application/pdf" });
+    const notes = new File(["notes"], "notes.txt", { type: "text/plain" });
+    const input = screen.getByLabelText("Execution document");
+
+    // One pick shows one name; a second pick replaces the first.
+    await user.upload(input, [letter, notes]);
+    expect(screen.getByTestId("intake-file")).toHaveTextContent("letter.pdf");
+    expect(screen.getByTestId("intake-file")).not.toHaveTextContent("notes.txt");
+
+    await user.upload(input, notes);
+    expect(screen.getByTestId("intake-file")).toHaveTextContent("notes.txt");
+    expect(screen.getByTestId("intake-file")).not.toHaveTextContent("letter.pdf");
+
+    await user.click(screen.getByRole("button", { name: "Remove notes.txt" }));
+    expect(screen.queryByTestId("intake-file")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Upload & read file" }),
+    ).toBeDisabled();
+  });
+
+  it("shows the 422 message, resets the button and lets the operator retry", async () => {
+    const intake = {
+      kind: "intake" as const,
+      instanceId: "i-1",
+      stepNumber: 2,
+      totalSteps: 4,
+      step: {
+        id: "intake-1",
+        name: "Upload the document",
+        type: "intake" as const,
+        description: "",
+      },
+      acceptedFileTypes: ["pdf"],
+      instruction: null,
+    };
+    const detail = withRuns([], {
+      pendingApproval: intake,
+      instance: {
+        ...base.instance,
+        currentStep: "intake-1",
+        steps: [
+          ...base.instance.steps,
+          { id: "intake-1", name: "Upload the document", type: "intake", description: "" },
+        ],
+      },
+    });
+    api.uploadIntake
+      .mockRejectedValueOnce(new Error("The file must be 15 MB or smaller."))
+      .mockResolvedValueOnce({
+        ...detail,
+        instance: { ...detail.instance, status: "COMPLETED", currentStep: null },
+        pendingApproval: null,
+      });
+    renderDetail(detail);
+    const user = userEvent.setup();
+    await screen.findByTestId("intake-step");
+
+    const file = new File(["%PDF-1.4"], "letter.pdf", { type: "application/pdf" });
+    await user.upload(screen.getByLabelText("Execution document"), file);
+    await user.click(screen.getByRole("button", { name: "Upload & read file" }));
+
+    expect(await screen.findByText("The file must be 15 MB or smaller.")).toBeInTheDocument();
+    // The chosen file and the button are ready for a second try.
+    expect(screen.getByTestId("intake-file")).toHaveTextContent("letter.pdf");
+    const retry = screen.getByRole("button", { name: "Upload & read file" });
+    expect(retry).toBeEnabled();
+
+    await user.click(retry);
+    await waitFor(() =>
+      expect(api.uploadIntake).toHaveBeenCalledTimes(2),
+    );
+  });
+
+  it("prevents a second submission while the first upload runs", async () => {
+    const intake = {
+      kind: "intake" as const,
+      instanceId: "i-1",
+      stepNumber: 2,
+      totalSteps: 4,
+      step: {
+        id: "intake-1",
+        name: "Upload the document",
+        type: "intake" as const,
+        description: "",
+      },
+      acceptedFileTypes: ["pdf"],
+      instruction: null,
+    };
+    const detail = withRuns([], {
+      pendingApproval: intake,
+      instance: {
+        ...base.instance,
+        currentStep: "intake-1",
+        steps: [
+          ...base.instance.steps,
+          { id: "intake-1", name: "Upload the document", type: "intake", description: "" },
+        ],
+      },
+    });
+    let finish: ((value: InstanceDetail) => void) | undefined;
+    api.uploadIntake.mockReturnValue(
+      new Promise<InstanceDetail>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    renderDetail(detail);
+    const user = userEvent.setup();
+    await screen.findByTestId("intake-step");
+
+    const file = new File(["%PDF-1.4"], "letter.pdf", { type: "application/pdf" });
+    await user.upload(screen.getByLabelText("Execution document"), file);
+    const button = screen.getByRole("button", { name: "Upload & read file" });
+    await user.click(button);
+    await user.click(button);
+
+    expect(api.uploadIntake).toHaveBeenCalledTimes(1);
+    finish?.({
+      ...detail,
+      instance: { ...detail.instance, status: "COMPLETED", currentStep: null },
+      pendingApproval: null,
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId("intake-step")).toBeNull(),
+    );
+  });
+
+
   it("marks a low-confidence OCR reading as something to check", async () => {
     renderDetail(
       withRuns(
@@ -912,5 +1421,46 @@ describe("RunDetail Gate 1 AI decision", () => {
 
     await screen.findByText("Upload the scan");
     expect(screen.getByText(/Confidence: 24.5% \(low — check the text\)/)).toBeInTheDocument();
+  });
+
+  it("says when the timeline shows only the start of a long reading", async () => {
+    renderDetail(
+      withRuns(
+        [
+          {
+            runId: "r-3",
+            instanceId: "i-1",
+            stepId: "intake-1",
+            stepType: "intake",
+            status: "COMPLETED",
+            performedBy: "u-operator",
+            result: {
+              fileName: "long-letter.txt",
+              method: "text",
+              text: "x".repeat(4_000),
+              chars: 12_000,
+              totalChars: 12_000,
+              truncated: false,
+            },
+            startedAt: "2026-12-04T10:00:00Z",
+            finishedAt: "2026-12-04T10:01:00Z",
+          },
+        ],
+        {
+          instance: {
+            ...base.instance,
+            steps: [
+              ...base.instance.steps,
+              { id: "intake-1", name: "Upload the scan", type: "intake", description: "" },
+            ],
+          },
+        },
+      ),
+    );
+
+    await screen.findByText("Upload the scan");
+    expect(screen.getByTestId("reading-capped")).toHaveTextContent(
+      "Showing first 4,000 of 12,000 characters.",
+    );
   });
 });

@@ -20,6 +20,21 @@ from typing import Any
 from .concepts import tokenise
 from .llm import LlmClient, LlmUnavailable
 
+# Generate with AI runs on a cold model more often than matching does: the
+# model must load before it can answer. Measured on qwen3.5:9b: a cold 7-step
+# draft took 30.8 s and a warm one about 20 s. The 60 s matching timeout leaves
+# little room, so each draft call gets its own, longer bound.
+DEFAULT_DRAFT_TIMEOUT_SECONDS = 120.0
+
+
+def _draft_timeout(llm: Any) -> float:
+    """The drafting bound: the configured draft timeout, else the default."""
+    settings = getattr(llm, "settings", None)
+    value = getattr(settings, "draft_timeout_seconds", None)
+    if isinstance(value, (int, float)) and value > 0:
+        return float(value)
+    return DEFAULT_DRAFT_TIMEOUT_SECONDS
+
 # C4.2: a drafted purpose must come from the user's own words. These words are
 # too generic to prove that: any workflow description contains them.
 _PURPOSE_GENERIC = {
@@ -107,8 +122,9 @@ CONFIG_RULES = (
     "- document_reader: \"instruction\".\n"
     "- http_request: \"endpoint\" only when the request states the address; "
     "otherwise do not use this node.\n"
-    "- gmail / telegram: \"recipientMode\" only (manual or ai); never invent an "
-    "address or chat id.\n"
+    "- gmail / telegram: \"recipientMode\" (manual or ai). In manual mode also "
+    "give the \"emailRecipient\" (or \"telegramChatId\") the request states; if "
+    "the request states none, use \"ai\" and never invent one.\n"
     "Never invent a recipient, endpoint, template id, credential or other "
     "operational value. Never add an approval or decision gate as a step."
 )
@@ -172,7 +188,12 @@ async def draft_template(
 
     Raises LlmUnavailable when the model could not be reached.
     """
-    raw = await llm.generate_json(build_prompt(prompt, catalogue), system=SYSTEM, temperature=0.1)
+    raw = await llm.generate_json(
+        build_prompt(prompt, catalogue),
+        system=SYSTEM,
+        temperature=0.1,
+        timeout_seconds=_draft_timeout(llm),
+    )
     if not isinstance(raw, dict):
         raise LlmUnavailable("OLLAMA_INVALID_JSON")
     if raw.get("needsClarification") is True:
@@ -201,7 +222,10 @@ async def repair_draft(
     clarification or something that is not a template.
     """
     raw = await llm.generate_json(
-        build_repair_prompt(prompt, draft, issues), system=SYSTEM, temperature=0.0
+        build_repair_prompt(prompt, draft, issues),
+        system=SYSTEM,
+        temperature=0.0,
+        timeout_seconds=_draft_timeout(llm),
     )
     if not isinstance(raw, dict) or raw.get("needsClarification") is True:
         return None
@@ -222,6 +246,7 @@ __all__ = [
     "grounded_purpose",
     "CLARIFY_QUESTION",
     "CLARIFY_QUESTION_MS",
+    "DEFAULT_DRAFT_TIMEOUT_SECONDS",
     "SYSTEM",
     "CONFIG_RULES",
 ]

@@ -85,6 +85,7 @@ database. The keys that matter:
 | `DATABASE_URL` | `postgresql://case_app:case_app_dev@127.0.0.1:5433/case_workflow_db` |
 | `CASE_MIGRATION_URL` | `postgresql://case_owner:case_owner_dev@127.0.0.1:5433/case_workflow_db` |
 | `CASE_WORKSPACE_ID` | keep the template UUID |
+| `OLLAMA_NUM_CTX` / `OLLAMA_NUM_PREDICT` | context window and answer bound sent to Ollama; defaults `8192` / `1024` |
 | `AUTH_JWT_SECRET` | generated on first run; long random string |
 | `VAULT_MASTER_KEY` | generated on first run; exactly 32 bytes, hex (64 characters) |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OAuth Web client |
@@ -378,6 +379,8 @@ admin and `/setup` runs from a clean slate.
 | Google `redirect_uri_mismatch` | Console URI must equal `AUTH_GOOGLE_REDIRECT_URI` exactly (`:5174` by default) |
 | CORS error | Add the browser origin to `CORS_ORIGINS` (defaults include `:5174` and `:4174`) |
 | AI `502` | Start Ollama and pull `OLLAMA_MODEL`; everything else still runs |
+| AI error `OLLAMA_TRUNCATED` | The answer hit `OLLAMA_NUM_PREDICT`; raise it (and `OLLAMA_NUM_CTX`) in `backend/.env` and restart the backend |
+| AI error `OLLAMA_PROMPT_TOO_LARGE` | The request cannot fit `OLLAMA_NUM_CTX`; raise it, or shorten the request. Matching falls back to its keyword score instead |
 | Vault `400 INVALID_TELEGRAM_TOKEN` | Token must come from @BotFather and the bot must answer `getMe` within 10 s |
 | Vault `400 INVALID_GMAIL_CREDENTIALS` | Gmail needs the mailbox address plus a 16-character app password (2-Step Verification on); an account password never works |
 | Vault `503 VAULT_NOT_CONFIGURED` | `VAULT_MASTER_KEY` is missing or not 32 bytes |

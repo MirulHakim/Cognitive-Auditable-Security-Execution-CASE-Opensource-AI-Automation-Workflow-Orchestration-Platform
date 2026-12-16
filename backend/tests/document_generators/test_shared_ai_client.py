@@ -15,7 +15,12 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from src.ai_intent.llm import LlmClient, LlmUnavailable
+from src.ai_intent.llm import (
+    MAX_CONTEXT_TOKENS,
+    MAX_OUTPUT_TOKENS,
+    LlmClient,
+    LlmUnavailable,
+)
 from src.document_generators.pdf.schemas import PDFDocumentSchema
 from src.document_generators.word.word_schemas import WordDocumentSchema
 from src.document_generators.xlsx.excel_schemas import ExcelDocumentSchema
@@ -218,7 +223,12 @@ async def test_structured_call_uses_workspace_settings_and_the_schema(monkeypatc
     assert recorded["client"]["headers"] == {"authorization": "Bearer workspace-key"}
     assert recorded["chat"]["model"] == "mistral-small:24b"
     assert recorded["chat"]["format"] == PDFDocumentSchema.model_json_schema()
-    assert recorded["chat"]["options"] == {"temperature": 0.1}
+    # The request states its own context window and answer bound (C-SAM-P1).
+    assert recorded["chat"]["options"] == {
+        "temperature": 0.1,
+        "num_ctx": MAX_CONTEXT_TOKENS,
+        "num_predict": MAX_OUTPUT_TOKENS,
+    }
     # A thinking model must not burn the budget and answer with empty content.
     assert recorded["chat"]["think"] is False
     assert recorded["chat"]["messages"] == [

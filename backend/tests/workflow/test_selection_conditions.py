@@ -87,6 +87,10 @@ def test_fail_closed_policy_is_opt_in_and_never_used_by_execution():
 
 
 def _step(step_id: str, kind: str, config: dict | None = None) -> WorkflowStep:
+    if kind == "gmail" and config is None:
+        # A manual Gmail send must name a usable recipient; these tests are
+        # about selection conditions, so give every send a plain address.
+        config = {"emailRecipient": "ops@example.com"}
     return WorkflowStep.model_validate(
         {"id": step_id, "name": step_id, "type": kind, "config": config or {}}
     )

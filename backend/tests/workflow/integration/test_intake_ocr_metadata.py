@@ -114,8 +114,26 @@ def _steps() -> list[WorkflowStep]:
     ]
 
 
-async def _paused(stack, user) -> str:
-    created = await stack.template_service.create("OCR metadata case", _steps(), user)
+def _text_steps() -> list[WorkflowStep]:
+    return [
+        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(
+            id="intake-1",
+            name="Upload the notes",
+            type="intake",
+            config={"acceptedFileTypes": ["txt", "csv"], "instruction": ""},
+        ),
+        WorkflowStep(
+            id="ai-1",
+            name="Summarise",
+            type="llm_agent",
+            config={"instruction": "Summarise the case."},
+        ),
+    ]
+
+
+async def _paused(stack, user, steps=None, name: str = "OCR metadata case") -> str:
+    created = await stack.template_service.create(name, steps or _steps(), user)
     template = await stack.template_service.approve(
         created["templateId"], user, "Approved for the test."
     )
@@ -127,6 +145,79 @@ async def _paused(stack, user) -> str:
         instance_id, approved=True, comments="Run it.", user=user
     )
     return instance_id
+
+
+@pytest.mark.anyio
+async def test_a_text_file_is_read_at_the_intake_pause(custom_stack, user, engine) -> None:
+    """Workstream A: `.txt` reaches the workflow through the same intake route."""
+    llm = _Llm()
+    stack = custom_stack(llm)
+    instance_id = await _paused(
+        stack, user, steps=_text_steps(), name="Text intake case"
+    )
+
+    resumed = await stack.instance_service.submit_intake(
+        instance_id,
+        file_name="aduan.txt",
+        mime_type="text/plain",
+        data="Paip bocor di blok B. Please repair it.".encode("utf-8"),
+        user=user,
+    )
+
+    result = next(
+        run for run in resumed["stepRuns"] if run["stepId"] == "intake-1"
+    )["result"]
+    assert result["method"] == "text"
+    assert result["text"] == "Paip bocor di blok B. Please repair it."
+    assert result["truncated"] is False
+    assert "Paip bocor" in "\n".join(call["prompt"] for call in llm.text_calls)
+
+
+@pytest.mark.anyio
+async def test_a_csv_file_keeps_its_rows_and_columns(custom_stack, user, engine) -> None:
+    stack = custom_stack(_Llm())
+    instance_id = await _paused(
+        stack, user, steps=_text_steps(), name="CSV intake case"
+    )
+
+    resumed = await stack.instance_service.submit_intake(
+        instance_id,
+        file_name="aset.csv",
+        mime_type="text/csv",
+        data=b"id,item\n1,Pump\n2,Valve\n",
+        user=user,
+    )
+
+    result = next(
+        run for run in resumed["stepRuns"] if run["stepId"] == "intake-1"
+    )["result"]
+    assert result["method"] == "csv-text"
+    assert result["text"].splitlines() == ["| id | item |", "| 1 | Pump |", "| 2 | Valve |"]
+
+
+@pytest.mark.anyio
+async def test_a_file_with_the_wrong_bytes_is_refused_and_the_run_stays_paused(
+    custom_stack, user, engine
+) -> None:
+    stack = custom_stack(_Llm())
+    instance_id = await _paused(
+        stack, user, steps=_text_steps(), name="Signature intake case"
+    )
+
+    with pytest.raises(WorkflowError) as failure:
+        await stack.instance_service.submit_intake(
+            instance_id,
+            file_name="report.txt",
+            mime_type="text/plain",
+            data=b"\x00\x01binary",
+            user=user,
+        )
+    assert failure.value.code == "FILE_SIGNATURE_MISMATCH"
+    assert failure.value.status_code == 422
+
+    still = await stack.instance_service.detail(instance_id)
+    assert still["instance"]["status"] == "PAUSED"
+    assert still["instance"]["currentStep"] == "intake-1"
 
 
 @pytest.fixture

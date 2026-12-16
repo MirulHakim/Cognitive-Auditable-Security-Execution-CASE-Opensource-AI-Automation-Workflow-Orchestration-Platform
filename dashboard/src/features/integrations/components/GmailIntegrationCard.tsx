@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { FiMail, FiCheckCircle, FiTrash2, FiLock } from "react-icons/fi";
+import { FiMail, FiCheckCircle, FiTrash2, FiLock, FiAlertTriangle } from "react-icons/fi";
+import type { VaultConnectionState } from "../../../api/types";
 import SecretInputModal from "./SecretInputModal";
 
 interface GmailIntegrationCardProps {
@@ -7,6 +8,11 @@ interface GmailIntegrationCardProps {
   connected: boolean;
   /** Masked mailbox address returned by the live SMTP handshake. */
   label?: string | null;
+  /**
+   * The cached live check of the saved app password. A row can stay while the
+   * password is revoked, so `connected` alone is not proof it still works.
+   */
+  state?: VaultConnectionState | null;
   onSaveCredentials: (credential: string, email?: string) => Promise<void>;
   onDisconnect: () => void;
 }
@@ -17,12 +23,17 @@ interface GmailIntegrationCardProps {
 export const GmailIntegrationCard: React.FC<GmailIntegrationCardProps> = ({
   connected,
   label,
+  state,
   onSaveCredentials,
   onDisconnect,
 }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   const isConnected = connected;
+  // Gmail answered and refused the saved password: the row must go.
+  const needsReconnect = isConnected && (state === "REJECTED" || state === "MISSING");
+  // The check could not run. The password is not known to be bad.
+  const unverified = isConnected && state === "UNREACHABLE";
 
   return (
     <div className="bg-surface border border-subtle rounded-xl p-5 shadow-sm flex flex-col justify-between">
@@ -39,12 +50,20 @@ export const GmailIntegrationCard: React.FC<GmailIntegrationCardProps> = ({
                 </h3>
                 <span
                   className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
-                    isConnected
-                      ? "bg-success/10 text-success border-success/20"
-                      : "bg-surface-hover text-muted border-strong"
+                    needsReconnect
+                      ? "bg-danger/10 text-danger border-danger/20"
+                      : isConnected
+                        ? "bg-success/10 text-success border-success/20"
+                        : "bg-surface-hover text-muted border-strong"
                   }`}
                 >
-                  {isConnected ? "Linked" : "Disconnected"}
+                  {needsReconnect
+                    ? "Needs reconnect"
+                    : unverified
+                      ? "Not checked"
+                      : isConnected
+                        ? "Linked"
+                        : "Disconnected"}
                 </span>
               </div>
               <p className="text-xs text-muted mt-0.5">
@@ -61,16 +80,40 @@ export const GmailIntegrationCard: React.FC<GmailIntegrationCardProps> = ({
             <>
               <div className="flex items-center justify-between gap-3">
                 <span className="text-muted font-mono">Linked Inbox:</span>
-                <span className="font-mono text-success font-medium">
-                  Encrypted in your vault
+                <span
+                  className={`font-mono font-medium ${
+                    needsReconnect ? "text-danger" : "text-success"
+                  }`}
+                >
+                  {needsReconnect ? "Password no longer works" : "Encrypted in your vault"}
                 </span>
               </div>
-              <p className="text-[11px] text-success flex items-center gap-1.5 pt-1 border-t border-subtle">
-                <FiCheckCircle className="w-3.5 h-3.5 shrink-0" />
-                {label
-                  ? `Verified with Gmail: ${label}`
-                  : "Credentials verified with Gmail."}
-              </p>
+              {needsReconnect ? (
+                <p
+                  data-testid="gmail-reconnect"
+                  className="text-[11px] text-danger flex items-center gap-1.5 pt-1 border-t border-subtle"
+                >
+                  <FiAlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  Gmail no longer accepts the saved app password. Unlink this mailbox and
+                  connect it again.
+                </p>
+              ) : unverified ? (
+                <p
+                  data-testid="gmail-unverified"
+                  className="text-[11px] text-warning flex items-center gap-1.5 pt-1 border-t border-subtle"
+                >
+                  <FiAlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  CASE could not reach Gmail to check the saved password. It will be
+                  checked again shortly.
+                </p>
+              ) : (
+                <p className="text-[11px] text-success flex items-center gap-1.5 pt-1 border-t border-subtle">
+                  <FiCheckCircle className="w-3.5 h-3.5 shrink-0" />
+                  {label
+                    ? `Verified with Gmail: ${label}`
+                    : "Credentials verified with Gmail."}
+                </p>
+              )}
             </>
           ) : (
             <p className="text-faint text-[11px]">

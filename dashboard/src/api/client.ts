@@ -144,44 +144,69 @@ async function request<T>(
   path: string,
   init: RequestInit = {},
   allowRefresh = true,
+  timeoutMs?: number,
 ): Promise<T> {
   const headers: Record<string, string> = {
     "content-type": "application/json",
     ...((init.headers as Record<string, string> | undefined) ?? {}),
   };
 
-  const response = await fetch(`${BASE}${path}`, {
-    ...init,
-    headers,
-    credentials: "include",
-  });
+  // A slow AI call must not leave the UI waiting forever. The timer aborts the
+  // fetch and the caller gets a clear, retryable error instead of a spinner.
+  const controller = timeoutMs ? new AbortController() : null;
+  const timer = controller
+    ? setTimeout(() => controller.abort(), timeoutMs)
+    : null;
+  // The timer stays armed until the body has been read. Clearing it when the
+  // headers arrive would leave a server that stalls mid-body running forever.
+  try {
+    const response = await fetch(`${BASE}${path}`, {
+      ...init,
+      headers,
+      credentials: "include",
+      signal: controller?.signal ?? init.signal,
+    });
 
-  // An expired access cookie is a normal condition: refresh once and replay the
-  // same request. Auth endpoints opt out to avoid recursion.
-  // Only the sign-in lifecycle opts out. Vault and presence live under
-  // /api/auth too, and they must still recover from an expired access cookie.
-  const isAuthLifecycle =
-    path.startsWith("/api/auth/refresh") ||
-    path.startsWith("/api/auth/google") ||
-    path.startsWith("/api/auth/logout");
-  if (response.status === 401 && allowRefresh && !isAuthLifecycle) {
-    if (await refreshSession()) {
-      return request<T>(path, init, false);
+    // An expired access cookie is a normal condition: refresh once and replay
+    // the same request. Auth endpoints opt out to avoid recursion. Only the
+    // sign-in lifecycle opts out; Vault and presence live under /api/auth too
+    // and must still recover from an expired access cookie.
+    const isAuthLifecycle =
+      path.startsWith("/api/auth/refresh") ||
+      path.startsWith("/api/auth/google") ||
+      path.startsWith("/api/auth/logout");
+    if (response.status === 401 && allowRefresh && !isAuthLifecycle) {
+      if (await refreshSession()) {
+        return await request<T>(path, init, false, timeoutMs);
+      }
     }
-  }
 
-  const payload = await readResponseBody<ApiErrorEnvelope & T>(response);
+    const payload = await readResponseBody<ApiErrorEnvelope & T>(response);
 
-  if (!response.ok) {
-    const error = payload?.error;
-    throw new ApiError(
-      response.status,
-      error?.code ?? "UNKNOWN",
-      error?.message ?? `Request failed (${response.status}).`,
-      error?.details ?? {},
-    );
+    if (!response.ok) {
+      const error = payload?.error;
+      throw new ApiError(
+        response.status,
+        error?.code ?? "UNKNOWN",
+        error?.message ?? `Request failed (${response.status}).`,
+        error?.details ?? {},
+      );
+    }
+    return payload as T;
+  } catch (error) {
+    // An abort caused by our own timer is a timeout, never a network failure.
+    if (controller?.signal.aborted) {
+      throw new ApiError(
+        504,
+        "REQUEST_TIMEOUT",
+        "The server took too long to answer. Check that the AI service is running, then try again.",
+        {},
+      );
+    }
+    throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-  return payload as T;
 }
 
 /* ---------------- session & members ---------------- */
@@ -535,10 +560,15 @@ export type GenerateResult =
 export async function generateTemplate(prompt: string): Promise<GenerateResult> {
   const payload = await request<
     { template: Template } | { needsClarification: true; question: string }
-  >("/api/templates/generate", {
-    method: "POST",
-    body: JSON.stringify({ prompt }),
-  });
+  >(
+    "/api/templates/generate",
+    { method: "POST", body: JSON.stringify({ prompt }) },
+    true,
+    // Generation waits for a draft call and a possible repair call (each up to
+    // OLLAMA_DRAFT_TIMEOUT_MS: 120 s default, 140 s maximum) plus validation.
+    // Five minutes outlasts both calls so the UI never abandons a cold draft.
+    300_000,
+  );
 
   if ("needsClarification" in payload) {
     return { kind: "clarification", question: payload.question };
@@ -679,7 +709,7 @@ export function cancelInstance(id: string): Promise<InstanceDetail> {
 }
 
 /**
- * Uploads the PDF/JPG an intake step is waiting for. The server reads the file
+ * Uploads the one document an intake step is waiting for. The server reads it
  * and only then resumes the run, so a successful response means the file was
  * readable. The browser must not set content-type: multipart needs a boundary.
  */

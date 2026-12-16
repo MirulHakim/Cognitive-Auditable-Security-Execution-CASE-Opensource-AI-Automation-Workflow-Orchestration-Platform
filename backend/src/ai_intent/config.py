@@ -27,6 +27,20 @@ def _int(name: str, default: int, *, low: int, high: int) -> int:
     return min(high, max(low, value))
 
 
+# Ollama generation limits. `num_ctx` is the whole window (prompt and answer);
+# `num_predict` caps the answer. 8192 keeps the matching prompt, the reserved
+# answer and the KV cache within a small-GPU budget for a 9B model; a bigger
+# window is available through OLLAMA_NUM_CTX when the hardware allows it.
+DEFAULT_NUM_CTX = 8192
+DEFAULT_NUM_PREDICT = 1024
+MIN_NUM_CTX = 512
+MAX_NUM_CTX_LIMIT = 131_072
+MIN_NUM_PREDICT = 64
+MAX_NUM_PREDICT_LIMIT = 32_768
+# Tokens kept free for the chat template and the conservative estimate error.
+CONTEXT_SAFETY_TOKENS = 256
+
+
 @dataclass(frozen=True, slots=True)
 class AiSettings:
     base_url: str
@@ -47,11 +61,40 @@ class AiSettings:
     # Empty keeps the system tessdata folder; a value selects the folder that
     # holds the downloaded language packs (see scripts/fetch_ocr_languages.py).
     tessdata_dir: str = ""
+    # Scanned PDF: each page is rendered to an image at this DPI and goes
+    # through the image OCR path. The page cap keeps one file from holding a
+    # worker for minutes; a larger scan is refused, not cut.
+    ocr_pdf_dpi: int = 200
+    ocr_pdf_max_pages: int = 10
+    # Sent as Ollama's `options.num_ctx` and `options.num_predict` on every
+    # call. They have defaults so an existing AiSettings(...) keeps working.
+    num_ctx: int = DEFAULT_NUM_CTX
+    num_predict: int = DEFAULT_NUM_PREDICT
+    # Generate with AI: a cold model must load before it can answer, so one
+    # draft call (or its one repair call) gets a longer bound than a match.
+    draft_timeout_seconds: float = 120.0
+
+    @property
+    def prompt_token_budget(self) -> int:
+        """Tokens a prompt may use, after the answer and the safety margin."""
+        return max(0, self.num_ctx - self.num_predict - CONTEXT_SAFETY_TOKENS)
 
 
 @lru_cache(maxsize=1)
 def get_ai_settings() -> AiSettings:
     base_url = (os.getenv("OLLAMA_BASE_URL") or "http://127.0.0.1:11434").rstrip("/")
+    num_ctx = _int(
+        "OLLAMA_NUM_CTX", DEFAULT_NUM_CTX, low=MIN_NUM_CTX, high=MAX_NUM_CTX_LIMIT
+    )
+    num_predict = _int(
+        "OLLAMA_NUM_PREDICT",
+        DEFAULT_NUM_PREDICT,
+        low=MIN_NUM_PREDICT,
+        high=MAX_NUM_PREDICT_LIMIT,
+    )
+    # The answer may never take the room the prompt needs. The smallest window
+    # (512) still leaves 256 here, above MIN_NUM_PREDICT.
+    num_predict = min(num_predict, num_ctx - CONTEXT_SAFETY_TOKENS)
     return AiSettings(
         base_url=base_url,
         model=(os.getenv("OLLAMA_MODEL") or "qwen3.5:9b").strip(),
@@ -70,6 +113,20 @@ def get_ai_settings() -> AiSettings:
         tesseract_cmd=(os.getenv("CASE_TESSERACT_CMD") or "").strip(),
         ocr_timeout_seconds=_float("CASE_OCR_TIMEOUT_SECONDS", 60.0, low=5.0, high=600.0),
         tessdata_dir=(os.getenv("CASE_TESSDATA_DIR") or "").strip(),
+        # 200 DPI keeps an A4 page near 4 MP, inside the default pixel guard.
+        ocr_pdf_dpi=_int("CASE_OCR_PDF_DPI", 200, low=72, high=400),
+        ocr_pdf_max_pages=_int("CASE_OCR_PDF_MAX_PAGES", 10, low=1, high=100),
+        num_ctx=num_ctx,
+        num_predict=num_predict,
+        # Measured on qwen3.5:9b: a cold 7-step draft took 30.8 s, a warm one
+        # about 20 s. 120 s covers a cold start with headroom; one draft or
+        # repair call uses this bound instead of the 60 s matching timeout.
+        # The 140 s cap keeps two calls plus validation inside the dashboard's
+        # 300 s request budget.
+        draft_timeout_seconds=_int(
+            "OLLAMA_DRAFT_TIMEOUT_MS", 120_000, low=5_000, high=140_000
+        )
+        / 1000,
     )
 
 

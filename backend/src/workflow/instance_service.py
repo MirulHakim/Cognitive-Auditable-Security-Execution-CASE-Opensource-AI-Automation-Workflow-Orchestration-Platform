@@ -30,7 +30,7 @@ from ..audit.catalogue import AuditAction
 from ..audit.port import AuditLogger, NullAuditLogger
 from ..security.models import CurrentUser
 from ..security.services import VaultService
-from ..security.whitelist import WhitelistStore, evaluate_ingress
+from ..security.whitelist import IngressDecision, WhitelistStore, evaluate_ingress
 from ..standardization.utils import sha256_hex
 from ..storage.database import Database
 from .config import get_workflow_settings
@@ -43,6 +43,7 @@ from .lease_repo import LeaseHeartbeat, LeaseRepo, LeaseToken
 from .outbound import DeliveryError, latest_ai_text, resolve_plan
 from .rules import validate_business_rules
 from .schemas import (
+    FILE_TYPES,
     QUERYABLE_TABLES,
     QUERY_COLUMNS,
     TERMINAL_TYPES,
@@ -457,15 +458,25 @@ class InstanceService:
         """
         return await self._instances.get(instance_id) is not None
 
-    async def detail(self, instance_id: str) -> dict[str, Any]:
+    async def detail(
+        self, instance_id: str, *, user: CurrentUser | None = None
+    ) -> dict[str, Any]:
         instance = await self._instances.get(instance_id)
         if instance is None:
             raise not_found(f"Workflow instance {instance_id} not found.")
         runs = await self._instances.step_runs(instance_id)
         pending = self.pending_gate(instance)
         if pending and pending.get("kind") == "approval" and pending["step"]["id"] == "gate_2":
-            # The reviewer must see exactly where the approved result will go.
+            # The reviewer must see exactly where the approved result will go,
+            # and whether the whitelist and the Gmail account allow it, before
+            # deciding.
             pending["deliveries"] = self._delivery_preview(instance, runs)
+            if user is not None:
+                await self._mark_delivery_allowed(pending["deliveries"], user)
+                if any(item["channel"] == "GMAIL" for item in pending["deliveries"]):
+                    state = await self._gmail_account(instance, user)
+                    if state is not None:
+                        pending["account"] = {"channel": "GMAIL", "state": state}
         return {
             "instance": instance,
             "stepRuns": runs,
@@ -540,19 +551,55 @@ class InstanceService:
             )
         return previews
 
+    async def _mark_delivery_allowed(
+        self, previews: list[dict[str, Any]], user: CurrentUser
+    ) -> None:
+        """Record, for the Gate 2 preview, whether each destination is allowed.
+
+        This uses the same evaluator and the same reviewer rules as the approval
+        path, which stays the real gate. It only lets a person see a block before
+        they click, instead of an error after.
+        """
+        for preview in previews:
+            if not preview.get("resolved") or not preview.get("recipient"):
+                continue
+            decided = await self._destination_decision(
+                str(preview["channel"]), str(preview["recipient"]), user
+            )
+            preview["allowed"] = decided.allowed
+            preview["reasonCode"] = None if decided.allowed else decided.reason_code
+
+    async def _destination_decision(
+        self, channel: str, destination: str, user: CurrentUser
+    ) -> IngressDecision:
+        """Ask the layered whitelist about one destination, as this person.
+
+        The Gate 2 preview and the approval use this one call, so they can never
+        disagree about who is asking or which rules apply.
+        """
+        return await evaluate_ingress(
+            store=self._whitelist,
+            workspace_id=str(self.settings.workspace_id),
+            operator_id=user.user_id,
+            channel=channel,
+            sender_identifier=destination,
+        )
+
     async def _review_delivery_choices(
         self,
         instance_id: str,
         requested: dict[str, str],
         user: CurrentUser,
     ) -> tuple[dict[str, str], dict[str, Any]]:
-        """Check the Gate 2 destinations a reviewer picked.
+        """Check every Gate 2 destination, chosen or already resolved.
 
-        A reviewer may only send to an address or chat id that the workspace or
-        their own whitelist already allows (the same layered evaluator as the
-        ingress gate). An unknown step, an empty value or an unlisted
-        destination is refused: the run never guesses a destination and never
-        silently drops the choice.
+        The send uses the reviewer's pick when there is one, otherwise the
+        destination the template configured or the AI answered. Both go through
+        the same layered whitelist as the ingress gate (workspace rules, then
+        the reviewer's own rules). An unknown step or an unlisted destination is
+        refused: the run never guesses a destination and never silently drops
+        the choice. An empty or unresolvable destination is not blocked here; the
+        delivery step reports its own precise failure code.
 
         Returns the cleaned choices and the audit summary of the modes.
         """
@@ -577,6 +624,9 @@ class InstanceService:
                 {"stepIds": unknown},
             )
 
+        if any(step.get("type") == "gmail" for step in terminal.values()):
+            await self._require_connected_gmail(instance, user)
+
         runs = await self._instances.step_runs(instance_id)
         events = [
             {
@@ -597,10 +647,6 @@ class InstanceService:
                 (step.get("config") or {}).get("recipientMode") or "manual"
             ).strip().lower()
             chosen = requested.get(step_id)
-            if chosen is None:
-                modes.append("AI_DECIDED" if configured == "ai" else "MANUAL")
-                continue
-
             channel = "GMAIL" if step.get("type") == "gmail" else "TELEGRAM"
             try:
                 suggestion = resolve_plan(
@@ -612,18 +658,22 @@ class InstanceService:
             except DeliveryError:
                 suggestion = ""
 
-            decided = await evaluate_ingress(
-                store=self._whitelist,
-                workspace_id=str(self.settings.workspace_id),
-                operator_id=user.user_id,
-                channel=channel,
-                sender_identifier=chosen,
-            )
-            if not decided.allowed:
-                raise unprocessable(
-                    "This recipient is not on the workspace or personal whitelist.",
-                    {"stepId": step_id, "reasonCode": decided.reason_code},
-                )
+            # The reviewer's pick wins; otherwise the configured or AI-resolved
+            # address goes out. Both are checked, so neither can bypass the list.
+            # An empty or unresolvable destination is never blocked here.
+            destination = chosen or suggestion
+            if destination:
+                decided = await self._destination_decision(channel, destination, user)
+                if not decided.allowed:
+                    source = "REVIEWER" if chosen else ("AI" if configured == "ai" else "TEMPLATE")
+                    raise unprocessable(
+                        "This recipient is not on the workspace or personal whitelist.",
+                        {"stepId": step_id, "reasonCode": decided.reason_code, "source": source},
+                    )
+
+            if chosen is None:
+                modes.append("AI_DECIDED" if configured == "ai" else "MANUAL")
+                continue
 
             same = (
                 chosen.lower() == suggestion.lower()
@@ -642,6 +692,53 @@ class InstanceService:
                 "recipient_changed_by_human": changed,
             }
         return cleaned, summary
+
+    async def _gmail_account(
+        self, instance: dict[str, Any], user: CurrentUser
+    ) -> str | None:
+        """Prove the run sender's Gmail credential, or None when no vault is set.
+
+        The approval and the preview call this one helper, so the preview can
+        never show a different account state from the one the gate will use.
+        Without a configured vault the delivery stays simulated: nothing to
+        connect, no state to report.
+        """
+        vault = self._vault
+        if vault is None or not getattr(vault, "configured", False):
+            return None
+        operator_id = str(instance.get("createdBy") or user.user_id)
+        return await vault.check_connection(operator_id, "gmail")
+
+    async def _require_connected_gmail(
+        self, instance: dict[str, Any], user: CurrentUser
+    ) -> None:
+        """Refuse Gate 2 unless the run's sender has a working Gmail credential.
+
+        A send uses the credential of the operator who started the run, so the
+        answer is knowable before the approval. A stored row is not enough: the
+        vault proves the app password with the provider, and caches that proof
+        briefly.
+        """
+        outcome = await self._gmail_account(instance, user)
+        if outcome is None or outcome == "OK":
+            return
+        if outcome == "UNREACHABLE":
+            raise unprocessable(
+                "CASE could not reach Gmail to confirm the account for the operator "
+                "who started this run. Try again in a moment.",
+                {"channel": "GMAIL", "reason": "UNREACHABLE"},
+            )
+        if outcome == "MISSING":
+            raise unprocessable(
+                "The operator who started this run has no connected Gmail account. "
+                "Connect Gmail in Integrations before this step can send.",
+                {"channel": "GMAIL", "reason": "NOT_CONNECTED"},
+            )
+        raise unprocessable(
+            "Gmail rejected the stored app password for the operator who started "
+            "this run. Reconnect Gmail in Integrations, then try again.",
+            {"channel": "GMAIL", "reason": "CREDENTIAL_REJECTED"},
+        )
 
     def pending_gate(self, instance: dict[str, Any]) -> dict[str, Any] | None:
         if instance.get("status") != "PAUSED":
@@ -1276,6 +1373,12 @@ class InstanceService:
         data: bytes,
         user: CurrentUser,
     ) -> dict[str, Any]:
+        """Read the one document an intake pause is waiting for.
+
+        The file is validated and read before anything is stored. If it fails,
+        the run stays paused, so the operator can retry and a partial reading is
+        never sent to the next step as if it were complete.
+        """
         instance = await self._instances.get(instance_id)
         if instance is None:
             raise not_found(f"Workflow instance {instance_id} not found.")
@@ -1291,10 +1394,11 @@ class InstanceService:
             raise conflict("This workflow is not waiting for a file.", {"instanceStatus": instance["status"]})
 
         gate = self.pending_gate(instance) or {}
-        accepted = gate.get("acceptedFileTypes") or ["pdf", "docx", "xlsx", "jpg", "jpeg", "png"]
+        accepted = gate.get("acceptedFileTypes") or list(FILE_TYPES)
         try:
-            # Reading a file is CPU work (unzip, OCR, image decode). It runs off
-            # the event loop so one large scan cannot stall every other request.
+            # Reading a file is CPU work (unzip, OCR, image decode). It runs
+            # off the event loop so one large scan cannot stall every other
+            # request.
             reading = await asyncio.to_thread(
                 read_upload,
                 file_name=file_name,
@@ -1304,39 +1408,36 @@ class InstanceService:
             )
         except FileReadError as exc:
             # Keep the reader's status: a bad upload is 4xx, while a missing
-            # PDF/OCR dependency is 503. The specific code stays on the
-            # envelope as well as in details for existing clients.
+            # PDF/OCR dependency is 503. No file is named in the audit trail.
             raise WorkflowError(
-                exc.status_code, exc.code, exc.message, {"code": exc.code}
+                exc.status_code,
+                exc.code,
+                exc.message,
+                {"code": exc.code},
             ) from None
-
         digest = file_hash(data)
+
         instruction = gate.get("instruction")
         ai_summary = None
         if instruction:
             try:
                 ai_summary = await self._llm.generate_text(
-                    f"Instruction: {instruction}\n\nDocument:\n"
-                    f"{wrap_document(reading['text'][:12_000])}\n\nAnswer:",
+                    f"Instruction: {instruction}\n\n"
+                    + wrap_document(str(reading["text"])[:12_000])
+                    + "\n\nAnswer:",
                     system=UNTRUSTED_DATA_SYSTEM,
                     temperature=0.2,
                 )
             except LlmUnavailable:
                 ai_summary = None
-        reading["aiSummary"] = ai_summary
-        reading["fileHash"] = digest
 
-        facts, extraction_status = await self._extract_facts(reading["text"])
+        facts, extraction_status = await self._extract_facts(str(reading["text"]))
 
-        # The whole reading record is kept: the operator sees how the text was
-        # read, how sure the engine was and whether it was cut short. These
-        # fields stay in the step result; the audit event is unchanged
-        # (hash, count and character total only).
         submission = {
             **reading,
             "by": user.user_id,
-            "aiSummary": ai_summary,
             "fileHash": digest,
+            "aiSummary": ai_summary,
             "facts": facts,
             "factCount": len(facts),
             "extractionStatus": extraction_status,
@@ -1371,7 +1472,7 @@ class InstanceService:
                 details={
                     "attachment_count": 1,
                     "file_hashes": [digest],
-                    "extracted_chars": int(reading["chars"]),
+                    "extracted_chars": int(reading.get("chars") or 0),
                 },
                 session=tx,
             )
