@@ -1031,7 +1031,7 @@ pushed. `backend/src/audit/` and `docs/audit/` were not modified.
   `CASE_OCR_LANG`/Tesseract, supported formats, Generate with AI and integration status,
   single-file manual intake, and test counts; roadmap created at `ROADMAP.md`.
 
-### Uncommitted follow-up (2026-12-16): signed margin and Gate 1 near-tie warning
+### Committed local follow-up (2026-12-16): signed margin and Gate 1 near-tie warning
 
 - `scoreMargin` is now signed: negative when the nearest competitor has more word
   overlap; `-0.00` is normalized to `0.00`. The evidence score still uses
@@ -1054,7 +1054,8 @@ pushed. `backend/src/audit/` and `docs/audit/` were not modified.
   "same word-overlap score" wording.
 - Verification: backend full suite **2188 passed**, 4 warnings; dashboard
   **282 passed**, 33 files; dashboard build/typecheck exit 0; focused backend 87
-  passed and `RunDetail.test.tsx` 55 passed. Work remains uncommitted.
+  passed and `RunDetail.test.tsx` 55 passed. Committed locally as `42bd5f04`; not
+  pushed.
 
 ### Live verification (controlled, 2026-12-15)
 
