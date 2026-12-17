@@ -1895,9 +1895,12 @@ async def synthesize_custom_payload(
         "values. Never copy the field names or the example wording.\n\n"
         f"Output format: {chosen}\nRequired shape: {shape}\n"
         + (
-            'Use one object in "sheets" for each worksheet. Give each worksheet a '
-            "different name. Put that worksheet's own columns and rows in that "
-            "object.\n"
+            'Use one object in "sheets" for each worksheet requested in the '
+            "Instructions or present in the workflow data, in the same order. Give "
+            "each worksheet a different name. Put only that worksheet's own headers "
+            "and rows in its object. Do not return only the first worksheet. If three "
+            "worksheets are requested, return three objects in \"sheets\". Never "
+            "merge separate tables into one worksheet.\n"
             if chosen == "XLSX"
             else ""
         )
@@ -1911,6 +1914,12 @@ async def synthesize_custom_payload(
         + "Workflow data (JSON):\n"
         + wrap_document(json.dumps(context, ensure_ascii=False, default=str)[:24000])
         + "\n"
+        + (
+            'Reminder: list every requested worksheet as its own object in "sheets". '
+            "Do not return only the first worksheet.\n"
+            if chosen == "XLSX"
+            else ""
+        )
     )
     try:
         payload = await llm.generate_json(

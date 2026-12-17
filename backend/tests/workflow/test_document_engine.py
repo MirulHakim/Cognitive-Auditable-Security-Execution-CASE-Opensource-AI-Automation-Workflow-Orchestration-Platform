@@ -643,6 +643,9 @@ async def test_the_custom_xlsx_prompt_describes_multiple_worksheets() -> None:
     assert '"name": "<worksheet name>"' in prompt
     assert 'one object in "sheets" for each worksheet' in prompt
     assert "different name" in prompt
+    assert "Do not return only the first worksheet." in prompt
+    assert "return three objects in \"sheets\"" in prompt
+    assert "Reminder: list every requested worksheet as its own object in \"sheets\"." in prompt
     assert '"Column"' not in prompt
     assert '"value"' not in prompt
     assert "Use separate worksheets for each table." in prompt
