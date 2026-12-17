@@ -618,8 +618,59 @@ async def test_the_custom_xlsx_prompt_asks_for_real_values() -> None:
 
 
 @pytest.mark.anyio
+async def test_the_custom_xlsx_prompt_describes_multiple_worksheets() -> None:
+    payload = {
+        "title": "Complaint summary",
+        "sheets": [
+            {
+                "name": "Employees",
+                "headers": ["Complainant"],
+                "rows": [["A. Rahman"]],
+            }
+        ],
+    }
+    llm = _PayloadLlm(payload)
+
+    answer, used_ai, model = await synthesize_custom_payload(
+        llm, "XLSX", {"case": CASE}, "Use separate worksheets for each table."
+    )
+
+    assert answer == payload
+    assert used_ai is True
+    assert model == "payload-model"
+    prompt = llm.prompts[0]
+    assert '"sheets"' in prompt
+    assert '"name": "<worksheet name>"' in prompt
+    assert 'one object in "sheets" for each worksheet' in prompt
+    assert "different name" in prompt
+    assert '"Column"' not in prompt
+    assert '"value"' not in prompt
+    assert "Use separate worksheets for each table." in prompt
+
+
+@pytest.mark.anyio
 async def test_a_custom_xlsx_answer_that_copies_the_example_falls_back() -> None:
     llm = _PayloadLlm({"title": "T", "headers": ["Column"], "rows": [["value"]]})
+
+    answer, used_ai, model = await synthesize_custom_payload(llm, "XLSX", {"case": CASE}, None)
+
+    assert used_ai is False
+    assert model is None
+    assert answer["headers"] == list(CASE.keys())
+    assert answer["rows"] == [list(CASE.values())]
+
+
+@pytest.mark.anyio
+async def test_a_multisheet_xlsx_answer_that_copies_the_example_falls_back() -> None:
+    llm = _PayloadLlm(
+        {
+            "title": "T",
+            "sheets": [
+                {"name": "Employees", "headers": ["Column"], "rows": [["value"]]},
+                {"name": "Summary", "headers": ["Header", "Value"], "rows": []},
+            ],
+        }
+    )
 
     answer, used_ai, model = await synthesize_custom_payload(llm, "XLSX", {"case": CASE}, None)
 
@@ -646,6 +697,41 @@ def test_echoes_the_shape_only_matches_the_example_words() -> None:
     assert echoes_the_shape({"headers": ["Column", "Complainant"]}) is False
     assert echoes_the_shape({"headers": []}) is False
     assert echoes_the_shape({"title": "Column"}) is False
+    assert echoes_the_shape({"sheets": [{"name": "One", "headers": ["Column"]}]}) is True
+    assert (
+        echoes_the_shape(
+            {
+                "sheets": [
+                    {"name": "One", "headers": ["Column"], "rows": [["value"]]},
+                    {"name": "Two", "headers": ["Field", "Value"], "rows": []},
+                ]
+            }
+        )
+        is True
+    )
+    assert (
+        echoes_the_shape(
+            {
+                "sheets": [
+                    {"name": "One", "headers": ["Column"]},
+                    {"name": "Two", "headers": ["Complainant"]},
+                ]
+            }
+        )
+        is False
+    )
+    assert (
+        echoes_the_shape(
+            {
+                "sheets": [
+                    {"name": "One", "headers": []},
+                    {"name": "Two", "headers": ["Header"]},
+                ]
+            }
+        )
+        is True
+    )
+    assert echoes_the_shape({"sheets": [{"name": "One"}]}) is False
 
 
 def test_a_custom_docx_compiles_its_title_and_paragraphs(tmp_path: Path) -> None:

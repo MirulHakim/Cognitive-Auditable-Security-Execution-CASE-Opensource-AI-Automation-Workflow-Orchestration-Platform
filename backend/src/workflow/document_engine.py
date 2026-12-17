@@ -1835,11 +1835,24 @@ EXAMPLE_HEADERS = frozenset({"column", "column name", "header", "field", "value"
 def echoes_the_shape(payload: dict[str, Any]) -> bool:
     """True when the model copied the prompt's example cells instead of data.
 
-    Only a table answer can be checked this way: an answer whose every header is
-    an example word carries no real column names, so it is not case data.
+    Each flat table is checked by its top-level headers. A multi-sheet XLSX
+    answer is checked across the headers of every sheet: when every header is
+    an example word, the answer carries no real column names, so it is not
+    case data.
     """
-    headers = payload.get("headers")
-    if not isinstance(headers, list) or not headers:
+    candidates: list[Any] = [payload.get("headers")]
+    sheets = payload.get("sheets")
+    if isinstance(sheets, list):
+        candidates.extend(
+            sheet.get("headers") for sheet in sheets if isinstance(sheet, dict)
+        )
+    headers = [
+        item
+        for candidate in candidates
+        if isinstance(candidate, list)
+        for item in candidate
+    ]
+    if not headers:
         return False
     words = {str(item).strip().lower() for item in headers}
     return bool(words) and words <= EXAMPLE_HEADERS
@@ -1857,9 +1870,14 @@ async def synthesize_custom_payload(
             '{"title": "<short document title>", "subtitle": "<one line, optional>", '
             '"content": "<the document body, as plain text paragraphs>"}'
         )
-    elif chosen in {"XLSX", "CSV"}:
+    elif chosen == "XLSX":
         shape = (
-            '{"title": "<short workbook title>", "headers": ["<column name>", ...], '
+            '{"title": "<short workbook title>", "sheets": [{"name": "<worksheet name>", '
+            '"headers": ["<column name>", ...], "rows": [["<cell value>", ...], ...]}]}'
+        )
+    elif chosen == "CSV":
+        shape = (
+            '{"title": "<short CSV title>", "headers": ["<column name>", ...], '
             '"rows": [["<cell value>", ...], ...]}'
         )
     elif chosen == "PPTX":
@@ -1876,6 +1894,13 @@ async def synthesize_custom_payload(
         "is a real column name for this case and each row holds that case's real "
         "values. Never copy the field names or the example wording.\n\n"
         f"Output format: {chosen}\nRequired shape: {shape}\n"
+        + (
+            'Use one object in "sheets" for each worksheet. Give each worksheet a '
+            "different name. Put that worksheet's own columns and rows in that "
+            "object.\n"
+            if chosen == "XLSX"
+            else ""
+        )
         + (
             'Also add exactly one extra top-level key "'
             f'{SUGGESTED_FILENAME_KEY}": a short, specific 2-6 word title for this '
