@@ -26,6 +26,7 @@ interface Selection {
   event: AuditEvent;
   previous: AuditEvent | null;
   next: AuditEvent | null;
+  isLatest: boolean;
 }
 
 export const AuditView: React.FC = () => {
@@ -57,7 +58,7 @@ export const AuditView: React.FC = () => {
     workspace: "case_workspace",
     action: event.action,
     target: event.targetType ? `${event.targetType}/${event.targetId || "—"}` : "Workspace",
-    source: "CASE API",
+    source: event.source,
     outcome: OUTCOME_LABEL[event.outcome],
     details: event.details,
     prevHash: event.prevHash,
@@ -66,7 +67,13 @@ export const AuditView: React.FC = () => {
   });
 
   if (!selection) {
-    return <AuditTrailList onSelectRecord={(event, previous, next) => setSelection({ event, previous, next })} />;
+    return (
+      <AuditTrailList
+        onSelectRecord={(event, previous, next, isLatest) =>
+          setSelection({ event, previous, next, isLatest })
+        }
+      />
+    );
   }
 
   const record = toRecord(selection.event);
@@ -115,6 +122,7 @@ export const AuditView: React.FC = () => {
           currentRecord={record}
           previousRecord={previousRecord}
           nextRecord={nextRecord}
+          isLatest={selection.isLatest}
           onVerify={async () => {
             try {
               const result = await verifyAudit();
