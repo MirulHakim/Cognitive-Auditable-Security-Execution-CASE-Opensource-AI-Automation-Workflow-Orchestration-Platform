@@ -70,7 +70,8 @@ blanket superset.
 
 | Method | Path | Access |
 |---|---|---|
-| GET | `/api/auth/google/start` | public |
+| GET | `/api/auth/config` | public (non-secret `googleConfigured` flag) |
+| GET | `/api/auth/google/start` | public (503 when Google is not configured) |
 | GET | `/api/auth/google/callback` | public (state cookie required) |
 | POST | `/api/auth/refresh` | refresh cookie |
 | POST | `/api/auth/logout` | session |
@@ -136,18 +137,25 @@ See `backend/.env.example`. Security-specific keys:
 | `DATABASE_URL` | yes | app role (`case_app`) |
 | `CASE_WORKSPACE_ID` | yes | one workspace UUID |
 | `AUTH_JWT_SECRET` | prod | dev falls back to an ephemeral secret with a warning |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | yes for sign-in | OAuth Web client |
-| `AUTH_GOOGLE_REDIRECT_URI` | yes | exact callback registered in Google |
-| `AUTH_PUBLIC_URL` / `DASHBOARD_URL` | yes | redirect origins |
+| `APP_BASE_URL` | yes | public browser origin, no trailing slash: `http://localhost:5174`, `https://<machine>.<tailnet>.ts.net`, or `https://case.example.com` |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | no | OAuth Web client; when blank the login screen hides Google and the backend still starts |
+| `GOOGLE_REDIRECT_URI` | no | defaults to `${APP_BASE_URL}/api/auth/google/callback`; `AUTH_GOOGLE_REDIRECT_URI` is still accepted |
+| `AUTH_COOKIE_SECURE` | for HTTPS | `true` for Tailscale, tunnel or TLS proxy |
+| `AUTH_PUBLIC_URL` / `DASHBOARD_URL` | no | legacy overrides; fall back to `APP_BASE_URL` |
 | `VAULT_MASTER_KEY` | for vault | 32 bytes: 64 hex, base64 or raw |
 | `SMTP_*` | no | invitations; else dev log |
-| `CORS_ORIGINS` | yes | browser origins |
+| `CORS_ORIGINS` | no | extra comma-separated browser origins; `APP_BASE_URL` is always allowed |
 
 Google callback for local development:
 
 ```text
-http://localhost:8000/api/auth/google/callback
+http://localhost:5174/api/auth/google/callback
 ```
+
+For Tailscale (`tailscale serve --bg 5174` on the host) or a custom domain, set
+`APP_BASE_URL` to the HTTPS origin and register
+`${APP_BASE_URL}/api/auth/google/callback` in Google Cloud Console. Keep
+Tailscale outside Docker; Compose only publishes `127.0.0.1` ports.
 
 ## Tests
 

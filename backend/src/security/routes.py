@@ -164,6 +164,14 @@ class TutorialCompleteBody(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+@router.get("/auth/config")
+async def auth_config(context: SecurityContext = Depends(get_security_context)):
+    """Public, non-secret sign-in options for the dashboard login screen."""
+    response = JSONResponse({"googleConfigured": context.settings.google_configured})
+    _no_store(response)
+    return response
+
+
 @router.get("/auth/google/start")
 async def google_start(context: SecurityContext = Depends(get_security_context)):
     if not context.settings.google_configured:
