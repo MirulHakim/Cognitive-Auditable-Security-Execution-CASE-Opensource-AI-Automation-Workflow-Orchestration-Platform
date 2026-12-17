@@ -27,7 +27,7 @@ interface AuditGroupedListProps {
   outcome: "" | AuditOutcome;
   canVerify: boolean;
   resolveActor: (id: string) => string;
-  onSelectRecord: (event: AuditEvent, previous: AuditEvent | null, next: AuditEvent | null) => void;
+  onSelectRecord: (event: AuditEvent) => void;
 }
 
 type Row =
@@ -212,7 +212,7 @@ export const AuditGroupedList: React.FC<AuditGroupedListProps> = ({
                   <button
                     key={row.key}
                     type="button"
-                    onClick={() => onSelectRecord(event, null, null)}
+                    onClick={() => onSelectRecord(event)}
                     className="w-full text-left grid grid-cols-[minmax(0,1fr)_90px_150px_110px_130px] gap-3 px-4 py-3 border-b border-subtle/60 hover:bg-surface-hover/40 text-xs"
                   >
                     <span className="min-w-0 pl-9">
@@ -401,13 +401,11 @@ export const AuditGroupedList: React.FC<AuditGroupedListProps> = ({
 
                       {detail && (
                         <ul className="rounded-lg border border-subtle bg-surface divide-y divide-subtle/60">
-                          {detail.events.map((event, index) => (
+                          {detail.events.map((event) => (
                             <li key={event.id}>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  onSelectRecord(event, detail.events[index - 1] ?? null, detail.events[index + 1] ?? null)
-                                }
+                                onClick={() => onSelectRecord(event)}
                                 className="w-full text-left grid grid-cols-[56px_minmax(0,1fr)_140px_160px_180px] gap-3 px-3 py-2 hover:bg-surface-hover/40"
                               >
                                 <span className="font-mono text-faint">#{event.sequence}</span>
