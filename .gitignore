@@ -19,6 +19,9 @@ dashboard/.env*
 #Generated Artifacts
 backend/src/storage/files/
 
+# Runtime image left in the source attachment folder (not a fixture)
+backend/src/document_generators/attachments/73b2a9d3e8da4407a2fd711282aa27a9.jpeg
+
 #Frontend (nanti bila frontend wujud)
 frontend/node_modules/
 frontend/.env

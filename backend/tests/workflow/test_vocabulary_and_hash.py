@@ -8,6 +8,8 @@ from src.workflow.schemas import (
     QUERY_COLUMNS,
     STEP_TYPES,
     WorkflowStep,
+    normalise_steps,
+    step_to_json,
 )
 from src.workflow.template_service import compute_template_hash
 
@@ -59,6 +61,51 @@ def test_template_hash_ignores_canvas_position_and_wiring():
 
     changed = [{**plain[0], "config": {"assignedRole": "officer"}}]
     assert compute_template_hash(plain) != compute_template_hash(changed)
+
+
+def test_template_hash_ignores_json_key_order_in_steps_and_config():
+    first = [
+        {
+            "id": "s1",
+            "name": "Review",
+            "type": "review",
+            "description": "",
+            "config": {"assignedRole": "officer", "instruction": "Check"},
+        }
+    ]
+    reordered = [
+        {
+            "config": {"instruction": "Check", "assignedRole": "officer"},
+            "description": "",
+            "type": "review",
+            "name": "Review",
+            "id": "s1",
+        }
+    ]
+    assert compute_template_hash(first) == compute_template_hash(reordered)
+    assert compute_template_hash(first, "Handle staff leave applications.") == compute_template_hash(
+        reordered, "Handle staff leave applications."
+    )
+
+
+def test_missing_and_explicit_empty_config_use_the_same_stored_schema():
+    omitted = WorkflowStep(id="r", name="Review", type="review")
+    explicit = WorkflowStep(id="r", name="Review", type="review", config={})
+
+    assert step_to_json(omitted) == step_to_json(explicit)
+    assert normalise_steps([omitted]) == normalise_steps([explicit])
+    assert compute_template_hash([omitted]) == compute_template_hash([explicit])
+
+
+def test_effective_node_defaults_do_not_mutate_stored_step_content():
+    step = WorkflowStep(id="r", name="Review", type="review")
+    before = step_to_json(step)
+    before_hash = compute_template_hash([step])
+
+    assert step.effective_config()["assignedRole"] == ""
+    # Runtime defaults are derived for execution; the stored approved content is unchanged.
+    assert step_to_json(step) == before
+    assert compute_template_hash([step]) == before_hash
 
 
 def test_query_catalogue_points_at_the_new_audit_columns():

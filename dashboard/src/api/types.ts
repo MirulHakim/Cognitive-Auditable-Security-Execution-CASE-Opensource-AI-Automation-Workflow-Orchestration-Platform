@@ -197,6 +197,23 @@ export type VaultProvider = "telegram" | "gmail";
 /** Result of the server's live check of a stored credential. */
 export type VaultConnectionState = "OK" | "MISSING" | "REJECTED" | "UNREACHABLE";
 
+/** Verified private Telegram account linked to the signed-in operator. */
+export interface TelegramLinkStatus {
+  linked: boolean;
+  username: string | null;
+  botUsername?: string | null;
+  linkedAt?: string | null;
+  updatedAt?: string | null;
+}
+
+/** Single-use, expiring Telegram deep link for connecting a private account. */
+export interface TelegramDeepLink {
+  botUsername: string;
+  deepLink: string;
+  expiresAt: string;
+  expiresInSeconds: number;
+}
+
 /** Safe provider metadata: a connection flag, a verified label, a timestamp. */
 export interface VaultConnection {
   connected: boolean;
@@ -204,11 +221,14 @@ export interface VaultConnection {
   label: string | null;
   updatedAt: string | null;
   /**
-   * Gmail only: the cached live check of the saved app password. Absent when
-   * nothing is stored, on an older server, or in simulated mode. `REJECTED`
-   * means the row exists but Gmail no longer accepts it.
+   * Cached live check of the saved credential for the connected provider.
+   * Absent when nothing is stored, on an older server, or in simulated mode.
+   * `REJECTED` means the provider no longer accepts the credential;
+   * `UNREACHABLE` means the check could not run.
    */
   state?: VaultConnectionState;
+  /** Telegram only: the linked private recipient account, never its numeric id. */
+  link?: TelegramLinkStatus | null;
 }
 
 export type VaultStatus = Record<VaultProvider, VaultConnection>;
@@ -431,6 +451,18 @@ export interface DeliveryPreview {
   bodyPreview?: string;
   attachments?: string[];
   workflowDeliverables?: string[];
+  /** What the reviewer is approving: text, a document, or both. */
+  deliveryType?: string;
+  /** EMAIL for Gmail, NUMERIC or USERNAME for Telegram. */
+  destinationType?: string;
+  /** Telegram chat information returned by getChat, when checked. */
+  resolvedDestination?: {
+    id?: string;
+    type?: string;
+    username?: string;
+  } | null;
+  executionId?: string;
+  templateId?: string;
   /**
    * Gate 2 preview only: whether the resolved destination passes the same
    * whitelist check the approval runs. Absent on an older server or when the
@@ -465,10 +497,18 @@ export interface AiDecision {
   /** How many request terms also occur in the template's own steps/settings. */
   matchedTerms?: number | null;
   /**
-   * Lead of the chosen template over the next best candidate. Set only with a
+   * Lead of the chosen template over the next best candidate. Negative when the
+   * next best candidate has more word overlap. Set only with a
    * "MATCHING_EVIDENCE" score.
    */
   scoreMargin?: string | null;
+  /** Nearest other active workflow on word overlap. Display only. */
+  marginCompetitorId?: string | null;
+  marginCompetitorName?: string | null;
+  /** Word-overlap score of the nearest other workflow, as a decimal string. */
+  marginCompetitorScore?: string | null;
+  /** How many more workflows tie at the same two-decimal score. */
+  marginTiedOthers?: number | null;
   ambiguous?: boolean;
   /**
    * Why matching refused: NO_CONFIDENT_MATCH, BELOW_THRESHOLD,
@@ -495,11 +535,11 @@ export interface AiDecision {
   clarificationQuestion?: string | null;
 }
 
-/** Gate 2 preview: the sender's Gmail credential, proved by the vault. */
+/** Gate 2 preview: the sender's delivery credential, proved by the vault. */
 export type DeliveryAccountState = VaultConnectionState;
 
 export interface DeliveryAccount {
-  channel: "GMAIL";
+  channel: "GMAIL" | "TELEGRAM";
   /** API name kept in step with the server's ConnectionCheck values. */
   state: DeliveryAccountState;
 }
@@ -517,6 +557,11 @@ export interface PendingApproval {
    * Absent on an older server, without a caller, or in simulated mode.
    */
   account?: DeliveryAccount;
+  /**
+   * Only on Gate 2 with a Telegram send: the bot connection state the approval
+   * will use. Absent on an older server, without a caller, or in simulated mode.
+   */
+  telegramAccount?: DeliveryAccount;
   /** Only on Gate 1 of a run the AI started from a request. */
   aiDecision?: AiDecision;
 }

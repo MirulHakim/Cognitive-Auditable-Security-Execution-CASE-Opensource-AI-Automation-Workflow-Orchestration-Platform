@@ -5,7 +5,14 @@ import {
   FiTrash2,
   FiExternalLink,
   FiKey,
+  FiAlertTriangle,
+  FiLink,
 } from "react-icons/fi";
+import type {
+  TelegramDeepLink,
+  TelegramLinkStatus,
+  VaultConnectionState,
+} from "../../../api/types";
 import SecretInputModal from "./SecretInputModal";
 
 interface TelegramIntegrationCardProps {
@@ -13,19 +20,72 @@ interface TelegramIntegrationCardProps {
   connected: boolean;
   /** Verified bot label (@username) returned by the live getMe check. */
   label?: string | null;
+  /**
+   * The cached live check of the saved bot token. A row can stay while the
+   * token is revoked, so `connected` alone is not proof it still works.
+   */
+  state?: VaultConnectionState | null;
+  /** Verified private Telegram account linked to this employee profile. */
+  linkedAccount?: TelegramLinkStatus | null;
   onSaveToken: (token: string) => Promise<void>;
+  onCreateLink?: () => Promise<TelegramDeepLink>;
+  onUnlinkAccount?: () => Promise<void>;
   onDisconnect: () => void;
 }
 
 // UI-REGION: Telegram integration card — connect/disconnect states for the
 // user's personal bot token. The token is verified with Telegram before it is
-// encrypted, so there is no separate "test" step here.
+// encrypted, and GET /api/auth/vault reports the cached live check.
 export const TelegramIntegrationCard: React.FC<
   TelegramIntegrationCardProps
-> = ({ connected, label, onSaveToken, onDisconnect }) => {
+> = ({
+  connected,
+  label,
+  state,
+  linkedAccount,
+  onSaveToken,
+  onCreateLink,
+  onUnlinkAccount,
+  onDisconnect,
+}) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [deepLink, setDeepLink] = useState<TelegramDeepLink | null>(null);
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
+
+  const handleCreateLink = async () => {
+    if (!onCreateLink || linkBusy) return;
+    setLinkBusy(true);
+    setLinkError(null);
+    setDeepLink(null);
+    try {
+      setDeepLink(await onCreateLink());
+    } catch (error) {
+      setLinkError(error instanceof Error ? error.message : "Could not create a Telegram link.");
+    } finally {
+      setLinkBusy(false);
+    }
+  };
+
+  const handleUnlinkAccount = async () => {
+    if (!onUnlinkAccount || linkBusy) return;
+    setLinkBusy(true);
+    setLinkError(null);
+    try {
+      await onUnlinkAccount();
+      setDeepLink(null);
+    } catch (error) {
+      setLinkError(error instanceof Error ? error.message : "Could not unlink the Telegram account.");
+    } finally {
+      setLinkBusy(false);
+    }
+  };
 
   const isConnected = connected;
+  // Telegram answered and refused the saved token: the row must go.
+  const needsReconnect = isConnected && (state === "REJECTED" || state === "MISSING");
+  // The check could not run. The token is not known to be bad.
+  const unverified = isConnected && state === "UNREACHABLE";
 
   return (
     <div className="bg-surface border border-subtle rounded-xl p-5 shadow-sm flex flex-col justify-between">
@@ -42,12 +102,22 @@ export const TelegramIntegrationCard: React.FC<
                 </h3>
                 <span
                   className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
-                    isConnected
-                      ? "bg-success/10 text-success border-success/20"
-                      : "bg-surface-hover text-muted border-strong"
+                    needsReconnect
+                      ? "bg-danger/10 text-danger border-danger/20"
+                      : unverified
+                        ? "bg-warning/10 text-warning border-warning/20"
+                        : isConnected
+                          ? "bg-success/10 text-success border-success/20"
+                          : "bg-surface-hover text-muted border-strong"
                   }`}
                 >
-                  {isConnected ? "Connected" : "Not Linked"}
+                  {needsReconnect
+                    ? "Needs reconnect"
+                    : unverified
+                      ? "Unreachable"
+                      : isConnected
+                        ? "Connected"
+                        : "Not Linked"}
                 </span>
               </div>
               <p className="text-xs text-muted mt-0.5">
@@ -66,16 +136,109 @@ export const TelegramIntegrationCard: React.FC<
                 <span className="text-muted font-mono">
                   Personal Bot Token:
                 </span>
-                <span className="font-mono text-success font-medium">
-                  Encrypted in your vault
+                <span
+                  className={`font-mono font-medium ${
+                    needsReconnect
+                      ? "text-danger"
+                      : unverified
+                        ? "text-warning"
+                        : "text-success"
+                  }`}
+                >
+                  {needsReconnect
+                    ? "Token no longer works"
+                    : unverified
+                      ? "Could not check token"
+                      : "Encrypted in your vault"}
                 </span>
               </div>
-              {label && (
+              {needsReconnect ? (
+                <p
+                  data-testid="telegram-reconnect"
+                  className="text-[11px] text-danger flex items-center gap-1.5 pt-1 border-t border-subtle"
+                >
+                  <FiAlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  Telegram no longer accepts the saved bot token. Unlink this bot and
+                  connect it again.
+                </p>
+              ) : unverified ? (
+                <p
+                  data-testid="telegram-unverified"
+                  className="text-[11px] text-warning flex items-center gap-1.5 pt-1 border-t border-subtle"
+                >
+                  <FiAlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  CASE could not reach Telegram to check the saved bot token. It will be
+                  checked again shortly.
+                </p>
+              ) : (
                 <p className="text-[11px] text-success flex items-center gap-1.5 pt-1 border-t border-subtle">
                   <FiCheckCircle className="w-3.5 h-3.5 shrink-0" />
-                  Verified with Telegram: {label}
+                  {label
+                    ? `Verified with Telegram: ${label}`
+                    : "Bot token verified with Telegram."}
                 </p>
               )}
+              <div className="pt-2 border-t border-subtle space-y-2">
+                {linkedAccount?.linked && linkedAccount.username ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-success" data-testid="telegram-linked-account">
+                      Linked account: {linkedAccount.username}
+                    </span>
+                    {onUnlinkAccount && (
+                      <button
+                        type="button"
+                        onClick={handleUnlinkAccount}
+                        disabled={linkBusy}
+                        className="text-[11px] text-danger hover:underline disabled:opacity-50"
+                      >
+                        Unlink account
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    <p className="text-[11px] text-muted">
+                      Connect your personal Telegram account to receive approved
+                      private deliveries by username. Linking does not add you to
+                      the delivery whitelist.
+                    </p>
+                    {onCreateLink && (
+                      <button
+                        type="button"
+                        onClick={handleCreateLink}
+                        disabled={linkBusy || needsReconnect}
+                        className="inline-flex w-fit items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-info/25 bg-info/10 text-info hover:bg-info/20 font-medium disabled:opacity-50"
+                      >
+                        <FiLink className="w-3.5 h-3.5" />
+                        <span>{linkBusy ? "Creating link..." : "Link Telegram Account"}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+                {deepLink && !(linkedAccount?.linked && linkedAccount.username) && (
+                  <div className="rounded-lg border border-info/20 bg-info/5 p-2 space-y-1">
+                    <a
+                      href={deepLink.deepLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      data-testid="telegram-deep-link"
+                      className="text-info font-medium hover:underline inline-flex items-center gap-1"
+                    >
+                      Open Telegram and press Start
+                      <FiExternalLink className="w-3 h-3" />
+                    </a>
+                    <p className="text-[10px] text-muted">
+                      Single-use link for {deepLink.botUsername}; expires in{" "}
+                      {Math.max(1, Math.round(deepLink.expiresInSeconds / 60))} minutes.
+                    </p>
+                  </div>
+                )}
+                {linkError && (
+                  <p role="alert" className="text-[11px] text-danger">
+                    {linkError}
+                  </p>
+                )}
+              </div>
             </>
           ) : (
             <p className="text-faint text-[11px]">

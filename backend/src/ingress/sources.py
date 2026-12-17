@@ -41,6 +41,17 @@ IMAP_SELECT_FAILED = "IMAP_SELECT_FAILED"
 IMAP_SEARCH_FAILED = "IMAP_SEARCH_FAILED"
 IMAP_CREDENTIAL_INVALID = "IMAP_CREDENTIAL_INVALID"
 
+TELEGRAM_FILE_FAILED = "TELEGRAM_FILE_FAILED"
+TELEGRAM_FILE_TOO_LARGE = "TELEGRAM_FILE_TOO_LARGE"
+
+
+class TelegramFileError(Exception):
+    """A classified Telegram attachment download failure."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
 
 class ImapError(Exception):
     """A classified IMAP failure. `code` is safe to log; the cause is not kept."""
@@ -226,6 +237,62 @@ async def fetch_gmail_messages(
     )
 
 
+async def fetch_telegram_file(
+    token: str,
+    file_id: str,
+    *,
+    max_bytes: int = 15 * 1024 * 1024,
+    timeout_seconds: float = 30.0,
+) -> bytes:
+    """Resolve and download one attachment; the token never leaves this call.
+
+    The Bot API exposes a file path from getFile, then the bytes from /file.
+    Only one file is held in memory at a time and its size is checked before
+    the caller parses it.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+            meta_response = await client.get(
+                f"{TELEGRAM_API_ROOT}/bot{token}/getFile",
+                params={"file_id": str(file_id)},
+            )
+            try:
+                meta = meta_response.json()
+            except ValueError:
+                raise TelegramFileError(TELEGRAM_FILE_FAILED) from None
+            if (
+                meta_response.status_code != 200
+                or not isinstance(meta, dict)
+                or meta.get("ok") is not True
+                or not isinstance(meta.get("result"), dict)
+                or not meta["result"].get("file_path")
+            ):
+                raise TelegramFileError(TELEGRAM_FILE_FAILED)
+            result = meta["result"]
+            try:
+                declared = int(result.get("file_size") or 0)
+            except (TypeError, ValueError):
+                declared = 0
+            if declared > int(max_bytes):
+                raise TelegramFileError(TELEGRAM_FILE_TOO_LARGE)
+            file_path = str(result["file_path"]).lstrip("/")
+            response = await client.get(
+                f"{TELEGRAM_API_ROOT}/file/bot{token}/{file_path}"
+            )
+    except TelegramFileError:
+        raise
+    except Exception:
+        raise TelegramFileError(TELEGRAM_FILE_FAILED) from None
+    if response.status_code != 200:
+        raise TelegramFileError(TELEGRAM_FILE_FAILED)
+    data = response.content
+    if not isinstance(data, (bytes, bytearray)):
+        raise TelegramFileError(TELEGRAM_FILE_FAILED)
+    if len(data) > int(max_bytes):
+        raise TelegramFileError(TELEGRAM_FILE_TOO_LARGE)
+    return bytes(data)
+
+
 async def fetch_telegram_updates(
     token: str, *, offset: int, limit: int, timeout_seconds: int = 5
 ) -> list[dict[str, Any]]:
@@ -257,7 +324,11 @@ __all__ = [
     "IMAP_SEARCH_FAILED",
     "IMAP_SELECT_FAILED",
     "IMAP_TIMEOUT",
+    "TELEGRAM_FILE_FAILED",
+    "TELEGRAM_FILE_TOO_LARGE",
+    "TelegramFileError",
     "fetch_gmail_messages",
+    "fetch_telegram_file",
     "fetch_telegram_updates",
     "gmail_latest_uid",
 ]

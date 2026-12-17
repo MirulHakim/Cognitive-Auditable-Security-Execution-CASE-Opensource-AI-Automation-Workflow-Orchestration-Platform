@@ -10,10 +10,12 @@ import { useSectionTour } from "../../components/tour/useTour";
 import { INTEGRATIONS_TOUR, TOUR_SECTIONS } from "../../components/tour/tourSteps";
 import {
   connectVaultSecret,
+  createTelegramLink,
   disconnectVaultSecret,
   errorMessage,
   getIngressStatus,
   getVaultStatus,
+  unlinkTelegramAccount,
 } from "../../api/client";
 import type { IngressStatus, VaultProvider, VaultStatus } from "../../api/types";
 
@@ -25,11 +27,11 @@ const EMPTY_STATUS: VaultStatus = {
 /**
  * How often the page re-checks the saved credentials.
  *
- * A password can be revoked at the provider while this page is open, so no
+ * A credential can be revoked at the provider while this page is open, so no
  * action in this tab can announce it. A poll is the only way the card stops
- * saying "Linked". The interval is longer than the server's one-minute proof
- * cache, and the server may wait on Gmail, so a poll never starts while the
- * previous one is still running.
+ * saying "Connected" or "Linked". The interval is longer than the server's
+ * one-minute proof cache, and the server may wait on a provider, so a poll
+ * never starts while the previous one is still running.
  */
 const VAULT_REFRESH_MS = 30_000;
 
@@ -156,7 +158,7 @@ export const IntegrationsView: React.FC = () => {
           label: result.label,
           updatedAt: result.updatedAt,
           // The server proved this credential just before it saved it.
-          state: provider === "gmail" ? "OK" : undefined,
+          state: "OK",
         },
       }));
       // A new credential can change the listener's state or its mailbox.
@@ -166,6 +168,34 @@ export const IntegrationsView: React.FC = () => {
       // Rethrown so the modal stays open and renders the server's message.
       if (error instanceof Error) throw error;
       throw new Error("Could not save the credential.", { cause: error });
+    }
+  };
+
+  const handleCreateTelegramLink = async () => {
+    setActionError(null);
+    try {
+      return await createTelegramLink();
+    } catch (error) {
+      setActionError(errorMessage(error));
+      throw error;
+    }
+  };
+
+  const handleUnlinkTelegramAccount = async () => {
+    setActionError(null);
+    try {
+      await unlinkTelegramAccount();
+      setStatus((previous) =>
+        previous
+          ? {
+              ...previous,
+              telegram: { ...previous.telegram, link: null },
+            }
+          : previous,
+      );
+    } catch (error) {
+      setActionError(errorMessage(error));
+      throw error;
     }
   };
 
@@ -293,7 +323,11 @@ export const IntegrationsView: React.FC = () => {
           <TelegramIntegrationCard
             connected={status?.telegram.connected ?? false}
             label={status?.telegram.label ?? null}
+            state={status?.telegram.state ?? null}
+            linkedAccount={status?.telegram.link ?? null}
             onSaveToken={(token) => handleConnect("telegram", token)}
+            onCreateLink={handleCreateTelegramLink}
+            onUnlinkAccount={handleUnlinkTelegramAccount}
             onDisconnect={() => {
               setActionError(null);
               setDisconnectType("telegram");

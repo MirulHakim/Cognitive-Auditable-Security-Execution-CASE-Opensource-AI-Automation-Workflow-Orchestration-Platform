@@ -18,6 +18,13 @@ interface RecordDetailsCardProps {
 // data arrives from the selected audit record (see the /api/audit TODO in
 // AuditView). The tamper/rehash demo controls live in AuditView and are
 // prototype-only — they must never be wired to production APIs.
+const OUTCOME_TONE: Record<AuditRecord["outcome"], { text: string; dot: string }> = {
+  Success: { text: "text-success", dot: "bg-success" },
+  Failure: { text: "text-danger", dot: "bg-danger" },
+  Pending: { text: "text-warning", dot: "bg-warning" },
+  "In progress": { text: "text-warning", dot: "bg-warning" },
+};
+
 export const RecordDetailsCard: React.FC<RecordDetailsCardProps> = ({
   record,
 }) => {
@@ -106,8 +113,10 @@ export const RecordDetailsCard: React.FC<RecordDetailsCardProps> = ({
 
         <div className="flex items-center justify-between gap-3 py-1">
           <span className="text-muted">Outcome</span>
-          <span className="inline-flex items-center gap-1.5 text-success font-sans font-medium text-[11px]">
-            <span className="w-1.5 h-1.5 rounded-full bg-success" />
+          <span
+            className={`inline-flex items-center gap-1.5 font-sans font-medium text-[11px] ${OUTCOME_TONE[record.outcome].text}`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${OUTCOME_TONE[record.outcome].dot}`} />
             {record.outcome}
           </span>
         </div>

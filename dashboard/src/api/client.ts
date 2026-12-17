@@ -28,6 +28,7 @@ import type {
   SetupCompleteInput,
   SetupStatus,
   Template,
+  TelegramDeepLink,
   ThemePreference,
   ThemePreferenceResult,
   VaultConnectResult,
@@ -354,6 +355,20 @@ export function disconnectVaultSecret(
     `/api/auth/vault/${encodeURIComponent(provider)}`,
     { method: "DELETE" },
   );
+}
+
+/** Creates a single-use, expiring deep link to the member's connected CASE bot. */
+export function createTelegramLink(): Promise<TelegramDeepLink> {
+  return request<TelegramDeepLink>("/api/auth/telegram/link", {
+    method: "POST",
+  });
+}
+
+/** Revokes the member's linked private Telegram account and pending links. */
+export function unlinkTelegramAccount(): Promise<{ linked: false; deleted: boolean }> {
+  return request<{ linked: false; deleted: boolean }>("/api/auth/telegram/link", {
+    method: "DELETE",
+  });
 }
 
 /* ---------------- ingress listener health ---------------- */

@@ -11,6 +11,8 @@ from ..ai_intent.llm import LlmClient, get_llm_client
 from ..audit.port import AuditLogger, NullAuditLogger
 from ..integrations import DeliveryService
 from ..security.services import VaultService
+from ..security.store import SecurityStore
+from ..security.whitelist import WhitelistStore
 from ..storage.database import Database
 from .config import WorkflowSettings, get_workflow_settings
 from .db_query import run_query
@@ -59,8 +61,9 @@ def build_workflow_context(
     async def query_runner(table: str, column: str, value: str, limit: int) -> list[dict[str, Any]]:
         return await run_query(database, table, column, value, limit)
 
-    delivery = DeliveryService(vault)
+    delivery = DeliveryService(vault, SecurityStore(database))
     outbox = DeliveryOutbox(database, delivery)
+    whitelist = WhitelistStore(database)
     engine = WorkflowEngine(
         checkpointer=checkpointer,
         llm=client,
@@ -69,6 +72,7 @@ def build_workflow_context(
         document_service=document_service,
         delivery=delivery,
         outbox=outbox,
+        whitelist=whitelist,
     )
     # Phase 1: the fence is only armed when the flag is on. Off keeps the
     # pre-Phase-1 behaviour exactly: no lease rows, no ownership checks.

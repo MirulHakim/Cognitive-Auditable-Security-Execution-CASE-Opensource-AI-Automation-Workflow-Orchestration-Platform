@@ -61,9 +61,9 @@ class AiSettings:
     # Empty keeps the system tessdata folder; a value selects the folder that
     # holds the downloaded language packs (see scripts/fetch_ocr_languages.py).
     tessdata_dir: str = ""
-    # Scanned PDF: each page is rendered to an image at this DPI and goes
-    # through the image OCR path. The page cap keeps one file from holding a
-    # worker for minutes; a larger scan is refused, not cut.
+    # PDF OCR: an image-only page is rendered at this DPI and goes through the
+    # image OCR path. The page cap applies to every PDF and keeps one file from
+    # holding a worker for minutes; a larger PDF is refused, not cut.
     ocr_pdf_dpi: int = 200
     ocr_pdf_max_pages: int = 10
     # Sent as Ollama's `options.num_ctx` and `options.num_predict` on every
@@ -103,8 +103,8 @@ def get_ai_settings() -> AiSettings:
         ocr_enabled=(os.getenv("CASE_OCR_ENABLED") or "true").strip().lower()
         in {"1", "true", "yes", "on"},
         max_text_chars=_int("CASE_MAX_EXTRACTED_CHARS", 40_000, low=1_000, high=200_000),
-        # `msa` is Malay. A missing pack falls back to the installed part of the
-        # request and the reading says so, instead of failing the whole upload.
+        # `msa` is Malay. Every requested pack must be installed; if any is
+        # missing, OCR returns 503 instead of reading a partial language set.
         ocr_lang=(os.getenv("CASE_OCR_LANG") or "eng+msa").strip() or "eng+msa",
         # 40 MP is a large phone photo; anything bigger is refused before OCR.
         ocr_max_pixels=_int("CASE_OCR_MAX_PIXELS", 40_000_000, low=1_000, high=200_000_000),

@@ -9,6 +9,7 @@ the workflow instance id, so a restart resumes exactly where the run stopped.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import operator
 from typing import Annotated, Any, TypedDict
@@ -16,11 +17,20 @@ from typing import Annotated, Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from ..ai_intent.llm import LlmClient
+from ..ai_intent.extraction import ExtractionError, extract_request
+from ..ai_intent.file_reader import FileReadError, read_upload
+from ..ai_intent.llm import LlmClient, LlmUnavailable
 from ..integrations import DeliveryService
 from ..security.services import VaultService
+from ..security.whitelist import WhitelistStore, evaluate_ingress
 from .branching import branch_plan, routes_of
+from .config import get_workflow_settings
 from .document_service import DocumentService
+from .inbound_attachments import (
+    StagedAttachmentError,
+    discard_staged_attachments,
+    load_staged_attachment,
+)
 from .outbound import DeliveryError, deliver_terminal
 from .steps import (
     QueryRunner,
@@ -28,6 +38,7 @@ from .steps import (
     attachment_event,
     evaluate_case_condition,
     execute_step,
+    file_hash,
     intake_payload,
 )
 from .schemas import TERMINAL_TYPES
@@ -60,6 +71,17 @@ class ExecutionState(TypedDict, total=False):
     # Gate 2 only: step id -> the recipient the reviewer picked. Steps left out
     # keep the AI or configured destination.
     deliveryChoices: dict[str, str]
+    # Gate 2 only: step id -> the authorised recipient resolved by the system
+    # (for example a single whitelisted Telegram contact).
+    resolvedDeliveries: dict[str, str]
+    # Gate 2 approval: step id -> the immutable payload snapshot the reviewer
+    # approved, plus the reviewer id kept for the pre-send whitelist recheck.
+    deliverySnapshots: dict[str, dict[str, Any]]
+    deliveryApprovedBy: str
+    # Opaque references to staged raw Gmail/Telegram attachments that arrived
+    # with the request. They are read and consumed by the first intake step
+    # after Gate 1.
+    inboundAttachments: list[dict[str, Any]]
 
 
 def _gate_payload(state: ExecutionState, gate: int) -> dict[str, Any]:
@@ -100,6 +122,56 @@ def _gate_event(gate: int, approved: bool, decision: dict[str, Any]) -> dict[str
     }
 
 
+async def _read_inbound_attachments(
+    refs: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, str] | None]:
+    """Read staged Gmail/Telegram files after Gate 1 with the shared reader.
+
+    Every staged file is discarded afterwards, whether reading succeeded or
+    failed. A failed file stops the batch with the reader's stable code so the
+    intake step can fail cleanly instead of passing partial content on.
+    """
+    readings: list[dict[str, Any]] = []
+    failed: dict[str, str] | None = None
+    try:
+        for ref in refs:
+            if not isinstance(ref, dict):
+                failed = {
+                    "errorCode": "ATTACHMENT_UNAVAILABLE",
+                    "error": "An inbound attachment is no longer available.",
+                }
+                break
+            error_code = str(ref.get("errorCode") or "")
+            if error_code:
+                failed = {
+                    "errorCode": error_code,
+                    "error": str(ref.get("error") or ""),
+                }
+                break
+            try:
+                data = await asyncio.to_thread(load_staged_attachment, ref)
+            except StagedAttachmentError as exc:
+                failed = {"errorCode": exc.code, "error": exc.message}
+                break
+            digest = file_hash(data)
+            try:
+                reading = await asyncio.to_thread(
+                    read_upload,
+                    file_name=str(ref.get("fileName") or "attachment"),
+                    mime_type=str(ref.get("mimeType") or "application/octet-stream"),
+                    data=data,
+                )
+            except FileReadError as exc:
+                failed = {"errorCode": exc.code, "error": exc.message}
+                break
+            entry = dict(reading)
+            entry["fileHash"] = digest
+            readings.append(entry)
+    finally:
+        await asyncio.to_thread(discard_staged_attachments, refs)
+    return readings, failed
+
+
 def build_execution_graph(
     *,
     llm: LlmClient,
@@ -108,15 +180,37 @@ def build_execution_graph(
     document_service: DocumentService | None = None,
     delivery: DeliveryService | None = None,
     outbox: Any = None,
+    whitelist: WhitelistStore | None = None,
 ):
+    recipient_authorizer = None
+    if whitelist is not None:
+
+        async def authorise_recipient(
+            operator_id: str, channel: str, recipient: str
+        ) -> bool:
+            decision = await evaluate_ingress(
+                store=whitelist,
+                workspace_id=str(get_workflow_settings().workspace_id),
+                operator_id=operator_id,
+                channel=channel,
+                sender_identifier=recipient,
+            )
+            return decision.allowed
+
+        recipient_authorizer = authorise_recipient
+
     async def gate1(state: ExecutionState) -> dict[str, Any]:
         decision = interrupt(_gate_payload(state, 1))
         decision = decision if isinstance(decision, dict) else {}
         approved = bool(decision.get("approved"))
         if not approved:
+            staged = state.get("inboundAttachments") or []
+            if staged:
+                await asyncio.to_thread(discard_staged_attachments, staged)
             return {
                 "outcome": "REJECTED",
                 "finalStatus": "REJECTED_GATE1",
+                "inboundAttachments": [],
                 "events": [_gate_event(1, False, decision)],
             }
         update: dict[str, Any] = {"events": [_gate_event(1, True, decision)]}
@@ -196,6 +290,124 @@ def build_execution_graph(
             }
 
         if step["type"] == "intake":
+            inbound = [
+                item
+                for item in (state.get("inboundAttachments") or [])
+                if isinstance(item, dict)
+            ]
+            if inbound:
+                readings, failed = await _read_inbound_attachments(inbound)
+                if failed is not None:
+                    code = str(failed.get("errorCode") or "ATTACHMENT_READ_FAILED")
+                    return {
+                        "outcome": "FAILED",
+                        "finalStatus": "FAILED",
+                        "failureCode": code,
+                        "inboundAttachments": [],
+                        "events": [
+                            {
+                                "stepId": step["id"],
+                                "stepType": "intake",
+                                "status": "FAILED",
+                                "performedBy": None,
+                                "result": {
+                                    "reason": code,
+                                    "message": str(failed.get("error") or ""),
+                                },
+                            }
+                        ],
+                    }
+                inbound = readings
+                combined_text = "\n\n".join(
+                    str(item.get("text") or "").strip()
+                    for item in inbound
+                    if str(item.get("text") or "").strip()
+                )
+                if not combined_text.strip():
+                    return {
+                        "outcome": "FAILED",
+                        "finalStatus": "FAILED",
+                        "failureCode": "INTAKE_NO_TEXT",
+                        "inboundAttachments": [],
+                        "events": [
+                            {
+                                "stepId": step["id"],
+                                "stepType": "intake",
+                                "status": "FAILED",
+                                "performedBy": None,
+                                "result": {
+                                    "reason": "No readable file was supplied at the intake step."
+                                },
+                            }
+                        ],
+                    }
+                wanted: list[str] = []
+                for candidate in state.get("steps") or []:
+                    if candidate.get("type") != "validation":
+                        continue
+                    config = dict(candidate.get("config") or {})
+                    for name in config.get("requiredFields") or []:
+                        name = str(name).strip()
+                        if name and name not in wanted:
+                            wanted.append(name)
+                facts: dict[str, str] = {}
+                extraction_status = "SKIPPED"
+                try:
+                    extracted = await extract_request(
+                        combined_text, llm, wanted_fields=wanted or None
+                    )
+                    facts = {fact.field: fact.value for fact in extracted.facts}
+                    extraction_status = "EXTRACTED" if facts else "NO_FACTS"
+                except (ExtractionError, LlmUnavailable):
+                    extraction_status = "FAILED"
+                file_hashes = [
+                    str(item.get("fileHash"))
+                    for item in inbound
+                    if item.get("fileHash")
+                ]
+                page_values = [
+                    int(item["pages"])
+                    for item in inbound
+                    if isinstance(item.get("pages"), int)
+                ]
+                first = inbound[0]
+                submission = {
+                    "fileName": first.get("fileName"),
+                    "mimeType": first.get("mimeType"),
+                    "bytes": sum(int(item.get("bytes") or 0) for item in inbound),
+                    "method": (
+                        first.get("method")
+                        if len(inbound) == 1
+                        else "combined"
+                    ),
+                    "chars": sum(int(item.get("chars") or 0) for item in inbound),
+                    "text": combined_text,
+                    "totalChars": sum(
+                        int(item.get("totalChars") or item.get("chars") or 0)
+                        for item in inbound
+                    ),
+                    "truncated": any(bool(item.get("truncated")) for item in inbound),
+                    "pages": sum(page_values) if page_values else None,
+                    "fileHash": first.get("fileHash") if len(inbound) == 1 else None,
+                    "fileHashes": file_hashes,
+                    "attachmentCount": len(inbound),
+                    "facts": facts,
+                    "factCount": len(facts),
+                    "extractionStatus": extraction_status,
+                    "source": "INBOUND",
+                    "by": state.get("operatorId"),
+                }
+                updated_input = dict(state.get("input") or {})
+                for key, value in facts.items():
+                    if not str(updated_input.get(key) or "").strip():
+                        updated_input[key] = value
+                updated_input[f"intake.{step['id']}"] = combined_text
+                return {
+                    "cursor": plan.next_after(cursor),
+                    "input": updated_input,
+                    "inboundAttachments": [],
+                    "events": [attachment_event(step, submission)],
+                }
             submission = interrupt(intake_payload(state, step))
             submission = submission if isinstance(submission, dict) else {}
             if not submission.get("text"):
@@ -275,6 +487,11 @@ def build_execution_graph(
         return {"cursor": plan.next_after(cursor), "events": [event]}
 
     async def gate2(state: ExecutionState) -> dict[str, Any]:
+        # No intake step can run after Gate 2, so staged files left unconsumed
+        # (for example a workflow without an intake step) are removed here.
+        staged = state.get("inboundAttachments") or []
+        if staged:
+            await asyncio.to_thread(discard_staged_attachments, staged)
         decision = interrupt(_gate_payload(state, 2))
         decision = decision if isinstance(decision, dict) else {}
         approved = bool(decision.get("approved"))
@@ -282,9 +499,13 @@ def build_execution_graph(
             return {
                 "outcome": "REJECTED",
                 "finalStatus": "REJECTED_GATE2",
+                "inboundAttachments": [],
                 "events": [_gate_event(2, False, decision)],
             }
-        update: dict[str, Any] = {"events": [_gate_event(2, True, decision)]}
+        update: dict[str, Any] = {
+            "events": [_gate_event(2, True, decision)],
+            "inboundAttachments": [],
+        }
         chosen = decision.get("deliveries")
         if isinstance(chosen, dict) and chosen:
             update["deliveryChoices"] = {
@@ -292,6 +513,23 @@ def build_execution_graph(
                 for key, value in chosen.items()
                 if str(value or "").strip()
             }
+        resolved = decision.get("resolvedDeliveries")
+        if isinstance(resolved, dict) and resolved:
+            update["resolvedDeliveries"] = {
+                str(key): str(value).strip()
+                for key, value in resolved.items()
+                if str(value or "").strip()
+            }
+        snapshots = decision.get("deliverySnapshots")
+        if isinstance(snapshots, dict) and snapshots:
+            update["deliverySnapshots"] = {
+                str(key): value
+                for key, value in snapshots.items()
+                if isinstance(value, dict)
+            }
+        approved_by = str(decision.get("by") or "").strip()
+        if approved_by:
+            update["deliveryApprovedBy"] = approved_by
         return update
 
     async def deliver(state: ExecutionState) -> dict[str, Any]:
@@ -341,8 +579,20 @@ def build_execution_graph(
                     recipient_choice=(state.get("deliveryChoices") or {}).get(
                         str(step["id"])
                     ),
+                    resolved_recipient=(state.get("resolvedDeliveries") or {}).get(
+                        str(step["id"])
+                    ),
+                    approved_snapshot=(state.get("deliverySnapshots") or {}).get(
+                        str(step["id"])
+                    ),
+                    approved_by=state.get("deliveryApprovedBy"),
+                    authorise_recipient=recipient_authorizer,
                 )
             except DeliveryError as exc:
+                failed_result: dict[str, Any] = {"reason": exc.code}
+                integrity = getattr(exc, "integrity_verified", None)
+                if integrity is not None:
+                    failed_result["integrityVerified"] = bool(integrity)
                 return {
                     "outcome": "FAILED",
                     "finalStatus": "FAILED",
@@ -354,7 +604,7 @@ def build_execution_graph(
                             "stepType": step["type"],
                             "status": "FAILED",
                             "performedBy": None,
-                            "result": {"reason": exc.code},
+                            "result": failed_result,
                         }
                     ],
                 }
@@ -432,6 +682,7 @@ class WorkflowEngine:
         document_service: DocumentService | None = None,
         delivery: DeliveryService | None = None,
         outbox: Any = None,
+        whitelist: WhitelistStore | None = None,
     ) -> None:
         self._outbox = outbox
         self._graph = build_execution_graph(
@@ -441,6 +692,7 @@ class WorkflowEngine:
             document_service=document_service,
             delivery=delivery,
             outbox=outbox,
+            whitelist=whitelist,
         ).compile(checkpointer=checkpointer)
 
     @property

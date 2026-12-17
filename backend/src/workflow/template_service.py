@@ -154,8 +154,13 @@ def _score_fields(match: MatchResult) -> dict[str, Any]:
         "ambiguous": match.ambiguous,
         # Set only when the model call failed and keyword matching decided.
         "fallbackReason": match.fallback_reason,
-        # Set with an evidence-based confidence: lead over the next best row.
+        # Set with an evidence-based confidence: lead over the next best row,
+        # and that row's detail for the Gate 1 near-tie warning (not audit).
         "scoreMargin": match.score_margin,
+        "marginCompetitorId": match.margin_competitor_id,
+        "marginCompetitorName": match.margin_competitor_name,
+        "marginCompetitorScore": match.margin_competitor_score,
+        "marginTiedOthers": match.margin_tied_others,
     }
 
 
@@ -915,7 +920,8 @@ class TemplateService:
                     f"Only PENDING templates can be rejected; this template is {current['reviewStatus']}.",
                     {"reviewStatus": current["reviewStatus"]},
                 )
-            self.assert_valid(current["name"], self._stored_steps(current))
+            # No assert_valid here: a draft that breaks a rule is exactly the
+            # kind a reviewer must be able to reject. Approve keeps the check.
             await self._templates.insert_review(
                 template_id, status="REJECTED", reviewed_by=user.user_id, comments=comments, session=tx
             )

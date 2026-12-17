@@ -8,6 +8,7 @@ new version that goes back through review.
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -21,6 +22,7 @@ from src.workflow.template_service import compute_template_hash
 pytestmark = pytest.mark.integration
 
 A = AuditAction
+PURPOSE = "Handle staff leave applications and send the decision letter."
 
 
 def _steps() -> list[WorkflowStep]:
@@ -46,6 +48,33 @@ async def _fetch(db, sql: str, params=()) -> list[dict]:
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(sql, params)
             return await cur.fetchall()
+
+
+def _runnable_steps() -> list[WorkflowStep]:
+    return [
+        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(
+            id="ai-1",
+            name="Summarise",
+            type="llm_agent",
+            config={"instruction": "Summarise the case."},
+        ),
+        WorkflowStep(
+            id="send-1",
+            name="Send the result",
+            type="gmail",
+            config={"emailRecipient": "a@example.com"},
+        ),
+    ]
+
+
+async def _purpose_template(stack, user, name: str) -> dict:
+    created = await stack.template_service.create(
+        name, _runnable_steps(), user, purpose=PURPOSE
+    )
+    return await stack.template_service.approve(
+        created["templateId"], user, "Approved for the test."
+    )
 
 
 async def _target_actions(db, template_id: str) -> list[str]:
@@ -179,6 +208,179 @@ async def test_the_rejection_event_carries_hashes_and_no_template_content(
     assert "Review the case" not in text
     assert "a@example.com" not in text
     assert "Secret Person" not in text
+
+
+@pytest.mark.anyio
+async def test_a_purpose_bearing_approved_working_copy_passes_and_completes(
+    stack, db, user, audit_actions
+) -> None:
+    template = await _purpose_template(stack, user, "Purpose run")
+    assert template["templateHash"] == compute_template_hash(template["steps"], PURPOSE)
+
+    started = await stack.instance_service.start(
+        template_id=template["templateId"],
+        case_input={"complainant": "A"},
+        user=user,
+    )
+    instance = started["instance"]
+    instance_id = instance["instanceId"]
+    expected_working_copy = compute_template_hash(instance["steps"])
+    assert instance["approvedTemplateHash"] == expected_working_copy
+    assert instance["executedTemplateHash"] == expected_working_copy
+    # The template hash covers purpose; the run working copy covers its steps.
+    assert instance["approvedTemplateHash"] != template["templateHash"]
+
+    selected = await _fetch(
+        db,
+        "SELECT details FROM audit_events "
+        " WHERE execution_id = %s AND action = %s",
+        (instance_id, A.TEMPLATE_MANUALLY_SELECTED.value),
+    )
+    assert selected[0]["details"]["source_template_hash"] == template["templateHash"]
+
+    paused = await stack.instance_service.respond(
+        instance_id, approved=True, comments="The plan is fine.", user=user
+    )
+    assert paused["instance"]["status"] == "PAUSED"
+    assert paused["pendingApproval"]["step"]["id"] == "gate_2"
+    assert paused["instance"]["steps"] == instance["steps"]
+    assert paused["instance"]["approvedTemplateHash"] == expected_working_copy
+
+    actions = await audit_actions(instance_id)
+    assert actions.count(A.EXECUTION_STARTED.value) == 1
+    assert A.EXECUTION_TEMPLATE_MODIFY_REJECTED.value not in actions
+    started_event = await _fetch(
+        db,
+        "SELECT details FROM audit_events "
+        " WHERE execution_id = %s AND action = %s",
+        (instance_id, A.EXECUTION_STARTED.value),
+    )
+    started_details = started_event[0]["details"]
+    assert started_details["approved_template_hash"] == expected_working_copy
+    assert started_details["executed_template_hash"] == expected_working_copy
+
+    done = await stack.instance_service.respond(
+        instance_id, approved=True, comments="Deliver it.", user=user
+    )
+    assert done["instance"]["status"] == "COMPLETED"
+    assert done["instance"]["finalStatus"] == "DELIVERED"
+
+
+@pytest.mark.anyio
+async def test_a_post_approval_node_configuration_change_is_refused(
+    stack, db, user, audit_actions
+) -> None:
+    template = await _purpose_template(stack, user, "Purpose config tamper")
+    started = await stack.instance_service.start(
+        template_id=template["templateId"],
+        case_input={"complainant": "A"},
+        user=user,
+    )
+    instance_id = started["instance"]["instanceId"]
+    approved_hash = started["instance"]["approvedTemplateHash"]
+
+    edited = [step_to_json(step) for step in _runnable_steps()]
+    next(step for step in edited if step["id"] == "send-1")["config"][
+        "emailRecipient"
+    ] = "ops@example.com"
+    async with db.connection() as conn:
+        await conn.execute(
+            "UPDATE workflow_instances SET steps = %s::jsonb WHERE instance_id = %s",
+            (json.dumps(edited), instance_id),
+        )
+
+    with pytest.raises(WorkflowError) as refused:
+        await stack.instance_service.respond(
+            instance_id, approved=True, comments="Approve anyway.", user=user
+        )
+    assert refused.value.status_code == 409
+    assert refused.value.details["reasonCode"] == "WORKING_COPY_MODIFIED"
+
+    actions = await audit_actions(instance_id)
+    assert actions.count(A.EXECUTION_TEMPLATE_MODIFY_REJECTED.value) == 1
+    assert A.EXECUTION_STARTED.value not in actions
+    assert A.GATE1_APPROVED.value not in actions
+    detail = await stack.instance_service.detail(instance_id)
+    assert detail["instance"]["status"] == "FAILED"
+    assert detail["instance"]["failureCode"] == "TEMPLATE_MODIFY_REJECTED"
+    assert detail["instance"]["closedAt"] is not None
+    assert detail["instance"]["approvedTemplateHash"] == approved_hash
+    sealed = await _fetch(
+        db,
+        "SELECT count(*) AS n FROM provenance_records WHERE execution_id = %s",
+        (instance_id,),
+    )
+    assert sealed[0]["n"] == 1
+
+
+@pytest.mark.anyio
+async def test_a_concurrent_working_copy_modification_cannot_bypass_the_hash_check(
+    stack, db, user, audit_actions
+) -> None:
+    template = await _purpose_template(stack, user, "Purpose concurrent tamper")
+    started = await stack.instance_service.start(
+        template_id=template["templateId"],
+        case_input={"complainant": "A"},
+        user=user,
+    )
+    instance_id = started["instance"]["instanceId"]
+
+    edited = [step_to_json(step) for step in _runnable_steps()]
+    edited[0]["name"] = "Review the case (changed concurrently)"
+    async with db.transaction() as tx:
+        await tx.execute(
+            "SELECT instance_id FROM workflow_instances WHERE instance_id = %s FOR UPDATE",
+            (instance_id,),
+        )
+        await tx.execute(
+            "UPDATE workflow_instances SET steps = %s::jsonb WHERE instance_id = %s",
+            (json.dumps(edited), instance_id),
+        )
+        decision = asyncio.create_task(
+            stack.instance_service.respond(
+                instance_id, approved=True, comments="Race it.", user=user
+            )
+        )
+        await asyncio.sleep(0.2)
+        assert decision.done() is False
+
+    with pytest.raises(WorkflowError) as refused:
+        await decision
+    assert refused.value.status_code == 409
+    assert refused.value.details["reasonCode"] == "WORKING_COPY_MODIFIED"
+
+    actions = await audit_actions(instance_id)
+    assert actions.count(A.EXECUTION_TEMPLATE_MODIFY_REJECTED.value) == 1
+    assert A.EXECUTION_STARTED.value not in actions
+    assert A.GATE1_APPROVED.value not in actions
+
+
+@pytest.mark.anyio
+async def test_a_purpose_bearing_snapshot_survives_reload_after_restart(
+    stack, restart_stack, user, audit_actions
+) -> None:
+    template = await _purpose_template(stack, user, "Purpose restart")
+    started = await stack.instance_service.start(
+        template_id=template["templateId"],
+        case_input={"complainant": "A"},
+        user=user,
+    )
+    instance = started["instance"]
+    instance_id = instance["instanceId"]
+
+    async with restart_stack() as restarted:
+        reloaded = await restarted.instance_service.detail(instance_id)
+        assert reloaded["instance"]["status"] == "PAUSED"
+        assert reloaded["instance"]["approvedTemplateHash"] == instance["approvedTemplateHash"]
+        assert reloaded["instance"]["steps"] == instance["steps"]
+        paused = await restarted.instance_service.respond(
+            instance_id, approved=True, comments="Approved after reload.", user=user
+        )
+    assert paused["instance"]["status"] == "PAUSED"
+    assert paused["pendingApproval"]["step"]["id"] == "gate_2"
+    actions = await audit_actions(instance_id)
+    assert actions.count(A.EXECUTION_STARTED.value) == 1
+    assert A.EXECUTION_TEMPLATE_MODIFY_REJECTED.value not in actions
 
 
 # ---------------------------------------------------------------------------

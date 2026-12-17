@@ -48,10 +48,70 @@ DRAFT_EXPLANATION = "The AI drafted these steps for this request."
 
 logger = logging.getLogger(__name__)
 
+# Attachment metadata is enough context for an attachment-only request. Keep the
+# list bounded so many files cannot crowd out the message in a model prompt.
+MAX_REQUEST_ATTACHMENTS = 10
+
+
+def _attachment_value(item: Any, *names: str) -> Any:
+    if isinstance(item, Mapping):
+        for name in names:
+            value = item.get(name)
+            if value not in (None, ""):
+                return value
+        return None
+    for name in names:
+        value = getattr(item, name, None)
+        if value not in (None, ""):
+            return value
+    return None
+
+
+def _one_line(value: Any) -> str:
+    return " ".join(str(value or "").split())
+
+
+def attachment_lines(message: StandardMessage) -> list[str]:
+    """One metadata line per attachment; content is never read here."""
+    raw = getattr(message, "attachments", None) or []
+    try:
+        items = list(raw)
+    except TypeError:
+        return []
+    lines: list[str] = []
+    for item in items[:MAX_REQUEST_ATTACHMENTS]:
+        name = _one_line(_attachment_value(item, "filename", "fileName")) or "attachment"
+        mime = (
+            _one_line(_attachment_value(item, "mime_type", "mimeType"))
+            or "application/octet-stream"
+        )
+        size = _attachment_value(item, "size_bytes", "bytes", "size")
+        try:
+            size_text = f"{int(size)} bytes"
+        except (TypeError, ValueError):
+            size_text = "size unknown"
+        lines.append(f"- {name} ({mime}, {size_text})")
+    if len(items) > MAX_REQUEST_ATTACHMENTS:
+        lines.append(
+            f"- ... and {len(items) - MAX_REQUEST_ATTACHMENTS} more attachment(s)"
+        )
+    return lines
+
+
 def request_text(message: StandardMessage) -> str:
-    return "\n".join(
+    """The request as the AI reads it: subject, body and attachment metadata.
+
+    File names and types are part of the standardized message, so they are safe
+    to use before Gate 1. File bytes are not read here.
+    """
+    main = "\n".join(
         part for part in ((message.subject or ""), (message.body_text or "")) if part.strip()
     ).strip()
+    lines = attachment_lines(message)
+    if not lines:
+        return main
+    attachment_block = "Attachments:\n" + "\n".join(lines)
+    return f"{main}\n\n{attachment_block}" if main else attachment_block
 
 
 def case_input(message: StandardMessage) -> dict[str, str]:
@@ -91,6 +151,11 @@ def ai_decision_of(decision: Mapping[str, Any]) -> dict[str, Any]:
         # Evidence-based confidence only: lead of the chosen template over the
         # next best candidate. Null on the keyword path and on model refusals.
         "scoreMargin": decision.get("scoreMargin"),
+        # Gate 1 near-tie warning detail (display only, never audit).
+        "marginCompetitorId": decision.get("marginCompetitorId"),
+        "marginCompetitorName": decision.get("marginCompetitorName"),
+        "marginCompetitorScore": decision.get("marginCompetitorScore"),
+        "marginTiedOthers": decision.get("marginTiedOthers"),
     }
 
 
@@ -173,6 +238,7 @@ async def template_facts(
     llm: "LlmClient",
     template_id: str,
     text: str,
+    has_attachments: bool = False,
 ) -> dict[str, str]:
     """Facts for the fields a matched template checks, read from this request.
 
@@ -188,7 +254,9 @@ async def template_facts(
     except WorkflowError:
         return {}
     wanted = required_fields(template.get("steps") or [])
-    if not wanted or len((text or "").strip()) < MIN_REQUEST_CHARS:
+    if not wanted or (
+        len((text or "").strip()) < MIN_REQUEST_CHARS and not has_attachments
+    ):
         return {}
     try:
         extraction = await extract_request(text, llm, wanted_fields=wanted)
@@ -208,6 +276,7 @@ async def auto_draft(
     text: str,
     user: CurrentUser,
     execution_id: str,
+    has_attachments: bool = False,
 ) -> AutoDraft | None:
     """Draft a PENDING template for one unmatched request, or None.
 
@@ -220,7 +289,7 @@ async def auto_draft(
     be asked from here, and the run waits at Gate 1 anyway, so the approver sees
     the missing details and the AI's question there and decides.
     """
-    if len((text or "").strip()) < MIN_REQUEST_CHARS:
+    if len((text or "").strip()) < MIN_REQUEST_CHARS and not has_attachments:
         # Nothing to read (e.g. Telegram's "/start"): never draft from it.
         logger.info("request.auto_draft.skipped reason=TOO_SHORT")
         return None
@@ -276,6 +345,7 @@ async def start_request(
     request_ref: str | None = None,
     std_message_output_hash: str | None = None,
     request_llm: "LlmClient | None" = None,
+    attachments: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Classify the request, then start the matching (or drafted) template.
 
@@ -304,10 +374,13 @@ async def start_request(
     else:
         run_id = str(uuid4())
     source = audit_source(message)
-    # Built once: the same source/subject/body answer every candidate's
-    # selection condition. It is read only when the feature flag is on.
+    # Built once: the request text includes attachment metadata so an
+    # attachment-only message is not treated as empty. Selection values still
+    # carry only the message's own source, subject and body.
+    text = request_text(message)
+    has_attachments = bool(attachment_lines(message))
     decision = await templates.select(
-        request_text(message),
+        text,
         user,
         execution_id=run_id,
         selection_values=message_values(message),
@@ -320,15 +393,18 @@ async def start_request(
             made = await auto_draft(
                 templates=templates,
                 llm=request_llm,
-                text=request_text(message),
+                text=text,
                 user=user,
                 execution_id=run_id,
+                has_attachments=has_attachments,
             )
             if made is not None:
                 draft_template_id = str(made.template["templateId"])
                 # Each grounded fact is also a run input field, as for a
                 # hand-made draft, so a drafted validation step can execute.
-                run_input = {**run_input, **made.facts}
+                # The message's own subject, body and source always win over a
+                # fact the model named the same way.
+                run_input = {**made.facts, **run_input}
                 ai_decision = drafted_decision_of(
                     decision,
                     made.template,
@@ -356,24 +432,28 @@ async def start_request(
                 templates=templates,
                 llm=request_llm,
                 template_id=template_id,
-                text=request_text(message),
+                text=text,
+                has_attachments=has_attachments,
             )
             # The message's own subject, body and source always win over a
             # fact the model named the same way.
             run_input = {**facts, **run_input}
 
-    detail = await instances.start(
-        template_id=template_id,
-        case_input=run_input,
-        user=user,
-        run_once=run_once,
-        source=source,
-        ai_template_id=decision.get("templateId") if decision.get("matched") else None,
-        instance_id=run_id,
-        request_ref=request_ref,
-        std_message_output_hash=std_message_output_hash,
-        ai_decision=ai_decision,
-    )
+    start_kwargs: dict[str, Any] = {
+        "template_id": template_id,
+        "case_input": run_input,
+        "user": user,
+        "run_once": run_once,
+        "source": source,
+        "ai_template_id": decision.get("templateId") if decision.get("matched") else None,
+        "instance_id": run_id,
+        "request_ref": request_ref,
+        "std_message_output_hash": std_message_output_hash,
+        "ai_decision": ai_decision,
+    }
+    if attachments:
+        start_kwargs["attachments"] = attachments
+    detail = await instances.start(**start_kwargs)
     return {
         "status": "STARTED",
         "executionId": run_id,

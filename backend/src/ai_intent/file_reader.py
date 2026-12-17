@@ -3,7 +3,7 @@
 PDF keeps its text layer (pypdf). A scanned PDF without a usable text layer
 renders each page to an image (PyMuPDF) and sends it through the same OCR path
 as an uploaded photo. The page count, rendered pixels and total OCR time are
-bounded, and a missing engine or language pack is a clear 503. An image goes
+bounded. A missing engine or requested language pack is a clear 503. An image goes
 through Tesseract with pytesseract. DOCX and XLSX are read with the libraries the
 project already installs for generation (`python-docx`, `openpyxl`), and their
 text is flattened into one string with explicit structure markers so the
@@ -21,9 +21,10 @@ and cp1252.
 
 The OOXML readers are bounded (sheets, rows, cells, characters) and refuse
 encrypted or corrupt packages with a stable error code instead of returning an
-empty reading. A file is accepted only when its bytes agree with its extension
-or MIME type; the legacy binary ``.doc``/``.xls`` formats are recognised and
-refused with conversion guidance, because no safe reader for them is installed.
+empty reading. A file is accepted only when its bytes agree with its extension.
+The declared MIME type is recorded as metadata and is not validated. The legacy
+binary ``.doc``/``.xls`` formats are recognised and refused with conversion
+guidance, because no safe reader for them is installed.
 
 The image path is hardened for phone photographs: EXIF orientation is applied, a
 pixel-count guard refuses oversized images before any OCR work, and a small
@@ -228,6 +229,23 @@ def _check_ooxml_archive(kind: str, data: bytes) -> None:
         ) from None
 
 
+def _pdf_page_limit() -> int:
+    return max(1, int(_setting("ocr_pdf_max_pages", 10) or 10))
+
+
+def _check_pdf_page_limit(pages: int, *, scanned: bool = False) -> None:
+    limit = _pdf_page_limit()
+    if pages <= limit:
+        return
+    subject = "scanned PDF" if scanned else "PDF"
+    reader = "OCR reader" if scanned else "PDF reader"
+    raise FileReadError(
+        "PDF_TOO_MANY_PAGES",
+        f"This {subject} has {pages} pages. The {reader} handles up to {limit} pages.",
+        413,
+    )
+
+
 def _read_pdf(data: bytes) -> tuple[list[str], int]:
     try:
         from pypdf import PdfReader
@@ -237,12 +255,15 @@ def _read_pdf(data: bytes) -> tuple[list[str], int]:
         reader = PdfReader(io.BytesIO(data))
         if reader.is_encrypted:
             raise FileReadError("PDF_ENCRYPTED", "The PDF is password protected.")
+        pages = len(reader.pages)
+        # Apply the page bound before extracting text from every page.
+        _check_pdf_page_limit(pages)
         texts = [(page.extract_text() or "") for page in reader.pages]
     except FileReadError:
         raise
     except Exception:
         raise FileReadError("PDF_UNREADABLE", "That PDF could not be read.") from None
-    return texts, len(texts)
+    return texts, pages
 
 
 @contextmanager
@@ -288,11 +309,12 @@ def _installed_languages(pytesseract: Any, command: str, folder: str) -> set[str
 def _resolve_languages(
     pytesseract: Any, requested: str, command: str, folder: str
 ) -> tuple[str, bool]:
-    """Use every installed part of `requested`; report when some are missing.
+    """Return `requested` only when every requested pack is installed.
 
-    Returns `(language to run, fell back)`. An empty language means none of the
-    requested packs is installed, which the caller reports as a 503 rather than
-    running English OCR on a Malay request.
+    `(language, fell_back)` keeps the caller's result shape. A missing part
+    returns an empty language, which the caller reports as a clear 503 instead of
+    reading with a partial language set. An engine that cannot list its packs is
+    still tried as configured so the engine reports the real failure.
     """
     wanted = [part.strip() for part in str(requested or "").split("+") if part.strip()]
     if not wanted:
@@ -300,12 +322,9 @@ def _resolve_languages(
     installed = _installed_languages(pytesseract, command, folder)
     if not installed:
         return "+".join(wanted), False
-    kept = [part for part in wanted if part in installed]
-    if kept == wanted:
-        return "+".join(wanted), False
-    if not kept:
-        return "", True
-    return "+".join(kept), True
+    if any(part not in installed for part in wanted):
+        return "", False
+    return "+".join(wanted), False
 
 
 def _run_engine(
@@ -445,10 +464,11 @@ def _ocr_image(data: bytes, *, timeout_seconds: float | None = None) -> dict[str
     max_pixels = int(_setting("ocr_max_pixels", 40_000_000) or 0)
     min_width = int(_setting("ocr_min_width", 0) or 0)
     command = str(_setting("tesseract_cmd", "") or "").strip()
-    if command:
-        engine = getattr(pytesseract, "pytesseract", None)
-        if engine is not None:
-            engine.tesseract_cmd = command
+    engine = getattr(pytesseract, "pytesseract", None)
+    if engine is not None:
+        # Always apply the current setting, including the empty default, so a
+        # failed custom command cannot leave the library pointed at a bad path.
+        engine.tesseract_cmd = command or "tesseract"
     folder = str(_setting("tessdata_dir", "") or "").strip()
     try:
         timeout = float(_setting("ocr_timeout_seconds", 60.0) or 0)
@@ -552,7 +572,8 @@ def _ocr_scanned_pdf(data: bytes, page_texts: list[str]) -> dict[str, Any]:
       receives only what is left of it.
 
     A missing renderer, a disabled OCR setting, a missing Tesseract binary or
-    a missing language pack raises the same clear 503 as an image upload.
+    any missing requested language pack raises the same clear 503 as an image
+    upload.
     """
     try:
         import pymupdf
@@ -589,13 +610,7 @@ def _ocr_scanned_pdf(data: bytes, page_texts: list[str]) -> dict[str, Any]:
         # The renderer is the authority on how many pages will be rendered, so
         # the page limit applies to its count, not only to the first reader's.
         pages = len(document)
-        limit = max(1, int(_setting("ocr_pdf_max_pages", 10) or 10))
-        if pages > limit:
-            raise FileReadError(
-                "PDF_TOO_MANY_PAGES",
-                f"This scanned PDF has {pages} pages. The OCR reader handles up to {limit} pages.",
-                413,
-            )
+        _check_pdf_page_limit(pages, scanned=True)
         for index in range(pages):
             # Keep a typed page as it is and spend OCR time only on scans.
             existing = str(page_texts[index] or "") if index < len(page_texts) else ""
@@ -901,8 +916,8 @@ def read_upload(
             text = "\n".join(page_texts)
         else:
             # At least one page has no text layer: OCR only those pages and
-            # keep the typed pages as they are. A missing engine or language
-            # pack is a clear 503, never a silent gap in the document.
+            # keep the typed pages as they are. A missing engine or requested
+            # language pack is a clear 503, never a silent gap in the document.
             ocr = _ocr_scanned_pdf(data, page_texts)
             text = str(ocr.get("text") or "")
             pages = int(ocr.get("pages") or pages)

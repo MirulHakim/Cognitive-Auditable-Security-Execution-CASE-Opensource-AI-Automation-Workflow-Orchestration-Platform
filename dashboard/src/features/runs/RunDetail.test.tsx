@@ -358,6 +358,7 @@ describe("RunDetail Gate 2 recipient choice", () => {
   function gate2With(
     deliveries: PendingApproval["deliveries"],
     account?: PendingApproval["account"],
+    telegramAccount?: PendingApproval["telegramAccount"],
   ): InstanceDetail {
     const gate2: PendingApproval = {
       kind: "approval",
@@ -367,6 +368,7 @@ describe("RunDetail Gate 2 recipient choice", () => {
       step: { id: "gate_2", name: "Gate 2 — approve delivery", type: "review", description: "" },
       deliveries,
       ...(account ? { account } : {}),
+      ...(telegramAccount ? { telegramAccount } : {}),
     };
     return withRuns([], {
       instance: { ...base.instance, currentStep: "gate_2" },
@@ -599,6 +601,113 @@ describe("RunDetail Gate 2 recipient choice", () => {
     expect(screen.queryByTestId("gmail-account")).not.toBeInTheDocument();
   });
 
+  it("shows a rejected Telegram bot token before the reviewer approves", async () => {
+    renderDetail(
+      gate2With(
+        [
+          {
+            stepId: "send-2",
+            channel: "TELEGRAM",
+            mode: "manual",
+            resolved: true,
+            recipient: "-100123",
+            suggestedRecipient: "-100123",
+            allowed: true,
+            reasonCode: null,
+          },
+        ],
+        undefined,
+        { channel: "TELEGRAM", state: "REJECTED" },
+      ),
+    );
+
+    await screen.findByText(/Recipient set in the workflow/);
+    const warning = screen.getByTestId("telegram-account");
+    expect(warning).toHaveTextContent(/Telegram rejected the stored bot token/);
+    expect(warning).toHaveTextContent(/Reconnect Telegram in Integrations/);
+    expect(warning).toHaveClass("text-danger");
+    expect(screen.queryByTestId("gmail-account")).not.toBeInTheDocument();
+  });
+
+  it("shows a missing Telegram bot before the reviewer approves", async () => {
+    renderDetail(
+      gate2With(
+        [
+          {
+            stepId: "send-2",
+            channel: "TELEGRAM",
+            mode: "manual",
+            resolved: true,
+            recipient: "-100123",
+            suggestedRecipient: "-100123",
+            allowed: true,
+            reasonCode: null,
+          },
+        ],
+        undefined,
+        { channel: "TELEGRAM", state: "MISSING" },
+      ),
+    );
+
+    await screen.findByText(/Recipient set in the workflow/);
+    const warning = screen.getByTestId("telegram-account");
+    expect(warning).toHaveTextContent(/no connected Telegram bot/);
+    expect(warning).toHaveTextContent(/Connect Telegram in Integrations/);
+    expect(warning).toHaveClass("text-danger");
+  });
+
+  it("shows a Telegram outage as a retry, not a reconnect", async () => {
+    renderDetail(
+      gate2With(
+        [
+          {
+            stepId: "send-2",
+            channel: "TELEGRAM",
+            mode: "manual",
+            resolved: true,
+            recipient: "-100123",
+            suggestedRecipient: "-100123",
+            allowed: true,
+            reasonCode: null,
+          },
+        ],
+        undefined,
+        { channel: "TELEGRAM", state: "UNREACHABLE" },
+      ),
+    );
+
+    await screen.findByText(/Recipient set in the workflow/);
+    const warning = screen.getByTestId("telegram-account");
+    expect(warning).toHaveTextContent(/CASE could not reach Telegram/);
+    expect(warning).toHaveTextContent(/Try again/);
+    expect(warning).not.toHaveTextContent(/Reconnect/);
+    expect(warning).toHaveClass("text-warning");
+  });
+
+  it("shows no Telegram account warning while the bot connection works", async () => {
+    renderDetail(
+      gate2With(
+        [
+          {
+            stepId: "send-2",
+            channel: "TELEGRAM",
+            mode: "manual",
+            resolved: true,
+            recipient: "-100123",
+            suggestedRecipient: "-100123",
+            allowed: true,
+            reasonCode: null,
+          },
+        ],
+        undefined,
+        { channel: "TELEGRAM", state: "OK" },
+      ),
+    );
+
+    await screen.findByText(/Recipient set in the workflow/);
+    expect(screen.queryByTestId("telegram-account")).not.toBeInTheDocument();
+  });
+
   it("keeps the AI choice when the reviewer leaves it on auto", async () => {
     const user = userEvent.setup();
     renderDetail(
@@ -623,7 +732,72 @@ describe("RunDetail Gate 2 recipient choice", () => {
     });
   });
 
-  it("offers only Telegram ids for a Telegram delivery", async () => {
+  it("lets the reviewer pick a whitelisted Telegram chat when resolution is unresolved", async () => {
+    const user = userEvent.setup();
+    api.listWhitelist.mockResolvedValue({
+      workspaceEntries: [
+        {
+          id: "tg-1",
+          scope: "WORKSPACE",
+          channel: "TELEGRAM",
+          matchType: "EXACT",
+          identifier: "-100111",
+          label: null,
+          createdBy: "u-admin",
+          createdAt: "2026-12-01T00:00:00Z",
+        },
+        {
+          id: "tg-2",
+          scope: "WORKSPACE",
+          channel: "TELEGRAM",
+          matchType: "EXACT",
+          identifier: "-100222",
+          label: null,
+          createdBy: "u-admin",
+          createdAt: "2026-12-01T00:00:00Z",
+        },
+      ],
+      personalEntries: [],
+      canManageWorkspace: true,
+    });
+    renderDetail(
+      gate2With([
+        {
+          stepId: "send-2",
+          channel: "TELEGRAM",
+          mode: "ai",
+          resolved: false,
+          error: "No authorised Telegram recipient could be resolved.",
+        },
+      ]),
+    );
+
+    await screen.findByText(/No authorised Telegram recipient/);
+    const select = await screen.findByRole("combobox");
+    await waitFor(() =>
+      expect(
+        within(select)
+          .getAllByRole("option")
+          .map((option) => option.textContent),
+      ).toContain("Recommended — -100111"),
+    );
+    expect(
+      within(select)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toContain("Select a whitelisted destination");
+    expect((select as HTMLSelectElement).value).toBe("");
+    await user.selectOptions(select, "-100222");
+    await user.click(screen.getByRole("button", { name: /Approve & continue/ }));
+
+    expect(api.respondInstance).toHaveBeenCalledWith("i-1", {
+      approved: true,
+      comments: undefined,
+      deliveries: { "send-2": "-100222" },
+    });
+  });
+
+  it("offers a Telegram chat ID and shows its destination type", async () => {
     renderDetail(
       gate2With([
         {
@@ -633,6 +807,7 @@ describe("RunDetail Gate 2 recipient choice", () => {
           resolved: true,
           recipient: "-100123",
           suggestedRecipient: "-100123",
+          destinationType: "NUMERIC",
         },
       ]),
     );
@@ -643,9 +818,88 @@ describe("RunDetail Gate 2 recipient choice", () => {
       .map((option) => option.textContent);
     expect(options).toEqual(["Recommended — -100123"]);
     expect(
-      screen.getByText(/Send to a whitelisted Telegram chat id/),
+      screen.getByText(/Send to a whitelisted Telegram chat ID or @username/),
     ).toBeInTheDocument();
+    expect(screen.getByTestId("destination-type-send-2")).toHaveTextContent(
+      "Numeric chat ID",
+    );
   });
+
+  it("offers a whitelisted Telegram username with its resolved chat", async () => {
+    api.listWhitelist.mockResolvedValue({
+      workspaceEntries: [
+        {
+          id: "tg-1",
+          scope: "WORKSPACE",
+          channel: "TELEGRAM",
+          matchType: "EXACT",
+          identifier: "public_channel",
+          label: "Public channel",
+          createdBy: "u-admin",
+          createdAt: "2026-12-01T00:00:00Z",
+        },
+        {
+          id: "tg-2",
+          scope: "WORKSPACE",
+          channel: "TELEGRAM",
+          matchType: "EXACT",
+          identifier: "-100111",
+          label: null,
+          createdBy: "u-admin",
+          createdAt: "2026-12-01T00:00:00Z",
+        },
+      ],
+      personalEntries: [],
+      canManageWorkspace: true,
+    });
+    const user = userEvent.setup();
+    renderDetail(
+      gate2With([
+        {
+          stepId: "send-2",
+          channel: "TELEGRAM",
+          mode: "manual",
+          resolved: true,
+          recipient: "@public_channel",
+          suggestedRecipient: "@public_channel",
+          destinationType: "USERNAME",
+          resolvedDestination: {
+            id: "-100987654321",
+            type: "channel",
+            username: "@public_channel",
+          },
+        },
+      ]),
+    );
+
+    const select = await screen.findByRole("combobox");
+    await waitFor(() =>
+      expect(
+        within(select)
+          .getAllByRole("option")
+          .map((option) => option.textContent),
+      ).toContain("-100111"),
+    );
+    const options = within(select)
+      .getAllByRole("option")
+      .map((option) => option.textContent);
+    expect(options).toEqual(["Recommended — @public_channel", "-100111"]);
+    expect(screen.getByTestId("destination-type-send-2")).toHaveTextContent(
+      "Telegram username",
+    );
+    expect(screen.getByTestId("resolved-chat-send-2")).toHaveTextContent(
+      "channel · -100987654321",
+    );
+    expect(screen.getByText("Public channel")).toBeInTheDocument();
+    await user.selectOptions(select, "-100111");
+    await user.click(screen.getByRole("button", { name: /Approve & continue/ }));
+    expect(api.respondInstance).toHaveBeenCalledWith("i-1", {
+      approved: true,
+      comments: undefined,
+      deliveries: { "send-2": "-100111" },
+    });
+  });
+
   it("drops the tg: prefix from a Telegram suggestion", async () => {
     renderDetail(
       gate2With([
@@ -904,7 +1158,226 @@ describe("RunDetail Gate 1 AI decision", () => {
     expect(card).toHaveTextContent("Template fit: 0.90");
     expect(card).toHaveTextContent("Lead over the next best workflow: 0.00");
     expect(card).toHaveTextContent("3 request terms also occur");
+    // A zero lead suggests a review. An older record without competitor detail
+    // gets a neutral sentence because it cannot tell a tie from lower overlap.
+    expect(card).toHaveTextContent("Review suggested");
+    expect(card).not.toHaveTextContent("Match accepted");
+    const warning = screen.getByTestId("ai-margin-warning");
+    expect(warning).toHaveTextContent("Check another workflow.");
+    expect(warning).toHaveTextContent(
+      "Another active workflow may have the same or a higher word-overlap score. Compare active workflows before you approve.",
+    );
+    expect(warning).not.toHaveTextContent("Tie with another workflow.");
+  });
+
+  it("warns at Gate 1 when another workflow ties on word overlap", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.63",
+            confidenceBasis: "MATCHING_EVIDENCE",
+            modelConfidence: "0.95",
+            lexicalSimilarity: "0.90",
+            matchedTerms: 3,
+            scoreMargin: "0.00",
+            marginCompetitorId: "t-2",
+            marginCompetitorName: "Invoice payment approval request",
+            marginCompetitorScore: "0.90",
+            marginTiedOthers: 2,
+            explanation: "The steps review the invoice.",
+            intentLabel: "invoice request",
+            method: "LLM",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Review suggested");
+    expect(card).not.toHaveTextContent("Match accepted");
+    const warning = screen.getByTestId("ai-margin-warning");
+    expect(warning).toHaveTextContent("Tie with another workflow.");
+    expect(warning).toHaveTextContent(
+      '"Invoice payment approval request" has the same word-overlap score as "Refund case". The AI chose "Refund case" from the workflow content. Compare both before you approve.',
+    );
+    expect(warning).toHaveTextContent(
+      "Word overlap: 0.90 for this workflow, 0.90 for the other workflow.",
+    );
+    expect(warning).toHaveTextContent("Other workflow ID: t-2");
+    expect(warning).toHaveTextContent(
+      "2 more workflows have the same score as this workflow.",
+    );
+    expect(card).toHaveTextContent("Lead over the next best workflow: 0.00.");
+    expect(warning).not.toHaveTextContent("Another workflow has more word overlap.");
+  });
+
+  it("warns when the chosen workflow has less word overlap than another workflow", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.33",
+            confidenceBasis: "MATCHING_EVIDENCE",
+            modelConfidence: "0.95",
+            lexicalSimilarity: "0.22",
+            matchedTerms: 5,
+            scoreMargin: "-0.05",
+            marginCompetitorId: "t-2",
+            marginCompetitorName: "Live Verification Gmail 20261215-153700",
+            marginCompetitorScore: "0.27",
+            marginTiedOthers: 0,
+            explanation: "The steps summarise the email and send it to Telegram.",
+            intentLabel: "Email Summary to Telegram",
+            method: "LLM",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Review suggested");
+    expect(card).not.toHaveTextContent("Match accepted");
+    expect(card).toHaveTextContent("Lead over the next best workflow: -0.05.");
+    expect(card).not.toHaveTextContent("Lead over the next best workflow: 0.00.");
+    const warning = screen.getByTestId("ai-margin-warning");
+    expect(warning).toHaveTextContent("Another workflow has more word overlap.");
+    expect(warning).toHaveTextContent(
+      '"Live Verification Gmail 20261215-153700" has a higher word-overlap score than "Refund case" (0.27 vs 0.22). The AI chose "Refund case" from the workflow content. Compare both before you approve.',
+    );
+    expect(warning).toHaveTextContent(
+      "Word overlap: 0.22 for this workflow, 0.27 for the other workflow.",
+    );
+    expect(warning).toHaveTextContent("Other workflow ID: t-2");
+    expect(warning).not.toHaveTextContent("same word-overlap score");
+    expect(warning).not.toHaveTextContent("Tie with another workflow.");
+  });
+
+  it("treats a legacy zero margin with a higher competitor score as lower overlap", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.33",
+            confidenceBasis: "MATCHING_EVIDENCE",
+            modelConfidence: "0.95",
+            lexicalSimilarity: "0.22",
+            matchedTerms: 5,
+            scoreMargin: "0.00",
+            marginCompetitorId: "t-2",
+            marginCompetitorName: "Live Verification Gmail 20261215-153700",
+            marginCompetitorScore: "0.27",
+            marginTiedOthers: 0,
+            explanation: "The steps summarise the email and send it to Telegram.",
+            intentLabel: "Email Summary to Telegram",
+            method: "LLM",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Lead over the next best workflow: -0.05.");
+    expect(card).not.toHaveTextContent("Lead over the next best workflow: 0.00.");
+    const warning = screen.getByTestId("ai-margin-warning");
+    expect(warning).toHaveTextContent("Another workflow has more word overlap.");
+    expect(warning).toHaveTextContent(
+      '"Live Verification Gmail 20261215-153700" has a higher word-overlap score than "Refund case" (0.27 vs 0.22).',
+    );
+    expect(warning).not.toHaveTextContent("same word-overlap score");
+    expect(warning).not.toHaveTextContent("Tie with another workflow.");
+  });
+
+  it("warns at Gate 1 when the lead over the next workflow is small", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.64",
+            confidenceBasis: "MATCHING_EVIDENCE",
+            modelConfidence: "0.95",
+            lexicalSimilarity: "0.90",
+            matchedTerms: 3,
+            scoreMargin: "0.01",
+            marginCompetitorId: "t-2",
+            marginCompetitorName: "Refund case copy",
+            marginCompetitorScore: "0.89",
+            marginTiedOthers: 1,
+            explanation: "The steps review the refund.",
+            intentLabel: "refund request",
+            method: "LLM",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Review suggested");
+    const warning = screen.getByTestId("ai-margin-warning");
+    expect(warning).toHaveTextContent("Close match.");
+    expect(warning).toHaveTextContent(
+      '"Refund case copy" is close to "Refund case" on word overlap (lead 0.01). The AI chose "Refund case". Compare both before you approve.',
+    );
+    expect(warning).toHaveTextContent(
+      "1 more workflow has the same score as this workflow.",
+    );
+  });
+
+  it("shows no margin warning when the lead is above the threshold", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.70",
+            confidenceBasis: "MATCHING_EVIDENCE",
+            modelConfidence: "0.95",
+            lexicalSimilarity: "0.90",
+            matchedTerms: 3,
+            scoreMargin: "0.05",
+            marginCompetitorId: "t-2",
+            marginCompetitorName: "Refund case copy",
+            marginCompetitorScore: "0.85",
+            explanation: "The steps review the refund.",
+            intentLabel: "refund request",
+            method: "LLM",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
     expect(card).toHaveTextContent("Match accepted");
+    expect(card).not.toHaveTextContent("Review suggested");
+    expect(screen.queryByTestId("ai-margin-warning")).not.toBeInTheDocument();
+  });
+
+  it("shows no margin warning when an older record has no score margin", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: {
+          ...gate1,
+          aiDecision: {
+            confidence: "0.63",
+            confidenceBasis: "MATCHING_EVIDENCE",
+            modelConfidence: "0.95",
+            lexicalSimilarity: "0.90",
+            matchedTerms: 3,
+            explanation: "The steps review the refund.",
+            intentLabel: "refund request",
+            method: "LLM",
+          },
+        },
+      }),
+    );
+
+    const card = await screen.findByTestId("ai-decision");
+    expect(card).toHaveTextContent("Match accepted");
+    expect(screen.queryByTestId("ai-margin-warning")).not.toBeInTheDocument();
   });
 
   it("shows the keyword score only when the model gave no estimate", async () => {
@@ -929,6 +1402,8 @@ describe("RunDetail Gate 1 AI decision", () => {
     const card = await screen.findByTestId("ai-decision");
     expect(card).toHaveTextContent("Keyword similarity: 0.31");
     expect(card).not.toHaveTextContent("self-rated");
+    expect(card).toHaveTextContent("Match accepted");
+    expect(screen.queryByTestId("ai-margin-warning")).not.toBeInTheDocument();
   });
 
   it("explains a template the AI drafted because nothing matched", async () => {
@@ -962,6 +1437,7 @@ describe("RunDetail Gate 1 AI decision", () => {
     expect(card).toHaveTextContent("This draft runs once, for this request only.");
     expect(card).not.toHaveTextContent("Chosen by the AI");
     expect(screen.queryByTestId("ai-missing-details")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("ai-margin-warning")).not.toBeInTheDocument();
   });
 
   it("names the reason matching refused when the AI drafted instead", async () => {

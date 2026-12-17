@@ -259,6 +259,40 @@ describe("AuditTrailList · Group by request", () => {
   });
 });
 
+describe("AuditTrailList · neighbours in the chain", () => {
+  const before = event({ id: "ev-8", sequence: 8, action: "GATE2_APPROVED" });
+  const after = event({ id: "ev-10", sequence: 10, action: "AUTH_FAILED", outcome: "FAILURE", executionId: null });
+
+  beforeEach(() => {
+    api.listAuditEvents.mockResolvedValue({ events: [after, single, before], total: 3, limit: 500, offset: 0 });
+  });
+
+  it("passes the previous and next record for a single event in the grouped view", async () => {
+    const onSelect = vi.fn();
+    const user = userEvent.setup();
+    render(<AuditTrailList onSelectRecord={onSelect} />);
+
+    await user.click(await screen.findByText("AUDIT_INTEGRITY_VERIFIED"));
+    expect(onSelect).toHaveBeenLastCalledWith(single, before, after, false);
+
+    await user.click(screen.getByText("AUTH_FAILED"));
+    expect(onSelect).toHaveBeenLastCalledWith(after, single, null, true);
+  });
+
+  it("ignores the search when it looks up the neighbours", async () => {
+    const onSelect = vi.fn();
+    const user = userEvent.setup();
+    render(<AuditTrailList onSelectRecord={onSelect} />);
+    await screen.findByText("AUDIT_INTEGRITY_VERIFIED");
+
+    await user.click(screen.getByRole("button", { name: "Show every record" }));
+    await user.type(screen.getByPlaceholderText("Search action, actor or target"), "INTEGRITY");
+    await user.click(screen.getAllByRole("row")[1]);
+
+    expect(onSelect).toHaveBeenLastCalledWith(single, before, after, false);
+  });
+});
+
 describe("AuditTrailList · export", () => {
   it("shows no export to a role without audit:export", async () => {
     render(<AuditTrailList onSelectRecord={vi.fn()} />);

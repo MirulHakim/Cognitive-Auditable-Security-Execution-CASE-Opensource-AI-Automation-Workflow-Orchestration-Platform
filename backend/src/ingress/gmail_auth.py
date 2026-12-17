@@ -9,8 +9,8 @@ Trust rule implemented here:
 1. Only the **topmost** ``Authentication-Results`` header is considered. The
    receiving boundary (Gmail's MX) prepends its verdict, so a sender-supplied
    header always appears below it. A later header is never promoted.
-2. That header's ``authserv-id`` must be in the configured trusted set
-   (``INGRESS_GMAIL_TRUSTED_AUTHSERV``, default ``mx.google.com``).
+2. That header's ``authserv-id`` must be in the trusted set (default
+   ``mx.google.com``, passed by the caller).
 3. ``dkim=pass`` is required *and* its ``header.d`` must align with the From
    address domain; ``spf=pass`` is required *and* its ``smtp.mailfrom`` (or
    ``smtp.from``) domain must align. Alignment is relaxed DMARC alignment: the
@@ -107,7 +107,8 @@ def evaluate_gmail_auth(
         # Misconfiguration must not silently turn verification off.
         return GmailAuthEvidence(False, "AUTH_POLICY_INVALID")
 
-    values = auth_header_values(raw)
+    # An empty header carries no evidence: treat it as missing, not malformed.
+    values = [value for value in auth_header_values(raw) if value.strip()]
     if not values:
         return GmailAuthEvidence(False, "AUTH_RESULTS_MISSING")
     topmost = values[0]
@@ -121,15 +122,6 @@ def evaluate_gmail_auth(
     from_domain = _domain(from_addr)
     dkim_result = methods.get("dkim", (None, {}))[0]
     spf_result = methods.get("spf", (None, {}))[0]
-
-    evidence = GmailAuthEvidence(
-        False,
-        "AUTH_RESULTS_INCOMPLETE",
-        authserv=authserv,
-        dkim=dkim_result,
-        spf=spf_result,
-        trusted=True,
-    )
 
     if "dkim" in required:
         result, props = methods.get("dkim", (None, {}))

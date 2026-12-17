@@ -28,6 +28,8 @@ interface HashChainInspectorProps {
     prevHash: string;
     hash: string;
   } | null;
+  /** True only for the newest record in the chain. */
+  isLatest?: boolean;
   /** Real chain verification (re-computes every link server-side). */
   onVerify?: () => Promise<{ verified: boolean; message: string }>;
 }
@@ -36,6 +38,7 @@ export const HashChainInspector: React.FC<HashChainInspectorProps> = ({
   currentRecord,
   previousRecord,
   nextRecord = null,
+  isLatest = false,
   onVerify,
 }) => {
   // Expansion toggles for progressive disclosure
@@ -305,7 +308,9 @@ export const HashChainInspector: React.FC<HashChainInspectorProps> = ({
           <p className="text-[11px] text-faint mt-1">
             {nextRecord
               ? `Next · #${nextRecord.sequence} (${nextRecord.action})`
-              : "Latest record — nothing after it yet"}
+              : isLatest
+                ? "Latest record — nothing after it yet"
+                : "The next record is not loaded in this list"}
           </p>
         </div>
       </div>

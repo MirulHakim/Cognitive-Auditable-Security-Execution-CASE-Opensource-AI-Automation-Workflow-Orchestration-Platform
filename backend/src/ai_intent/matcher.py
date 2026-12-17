@@ -364,13 +364,21 @@ class MatchResult:
     similarity: str | None = None
     matched_terms: int | None = None
     ambiguous: bool = False
-    # Set only when the model call raised LlmUnavailable (timeout, outage,
-    # missing SDK, unusable answer) and the keyword score decided instead. The
-    # run view uses the reason code to explain the outage. Null otherwise.
+    # Set when the model answer is unavailable or unusable (outage, timeout,
+    # invalid JSON, unknown id, ungrounded choice) and the keyword path decided
+    # instead. The run view uses the code to explain the fallback. Null otherwise.
     fallback_reason: str | None = None
     # Lead of the chosen template over the next best candidate in the weighted
-    # word-overlap ranking. Set with an evidence-based confidence only.
+    # word-overlap ranking; negative when the next best candidate has more word
+    # overlap. Set with an evidence-based confidence only.
     score_margin: str | None = None
+    # Nearest other candidate for the Gate 1 near-tie warning. Set with
+    # `score_margin`; null on the other paths. `margin_tied_others` counts the
+    # additional candidates at the same two-decimal score.
+    margin_competitor_id: str | None = None
+    margin_competitor_name: str | None = None
+    margin_competitor_score: str | None = None
+    margin_tied_others: int | None = None
 
     @property
     def matched(self) -> bool:
@@ -656,30 +664,59 @@ def _prefer_content_winner(
     return full
 
 
-def matching_evidence_confidence(
+@dataclass(frozen=True, slots=True)
+class _EvidenceBreakdown:
+    confidence: str
+    fit: str
+    margin: str
+    competitor_id: str | None = None
+    competitor_name: str | None = None
+    competitor_score: str | None = None
+    tied_others: int = 0
+
+
+def _evidence_breakdown(
     request_text: str,
     candidates: list[dict[str, Any]],
     chosen: dict[str, Any],
     matched_terms: int,
-) -> tuple[str, str, str]:
-    """Confidence for a chosen template from matching evidence, not the model.
+) -> _EvidenceBreakdown:
+    """Evidence score plus the nearest competitor detail for Gate 1.
 
-    Returns ``(confidence, fit, margin)`` as two-decimal strings. The score
-    varies with three pieces of evidence the keyword scorer already computes:
-    the chosen template's word overlap with the request (``fit``), how many
-    request terms its own content shares (``matched_terms``, purpose excluded),
-    and its lead over the next best candidate (``margin``).
+    The score varies with three pieces of evidence the keyword scorer already
+    computes: the chosen template's word overlap with the request (``fit``),
+    how many request terms its own content shares (``matched_terms``, purpose
+    excluded), and its lead over the next best candidate (``margin``). The
+    competitor detail is display data for the Gate 1 near-tie warning only.
     """
-    scores = {
-        _template_id(template): score
-        for score, template, _weighted in _ranked(request_text, candidates)
-    }
+    ranked = _ranked(request_text, candidates)
     chosen_id = _template_id(chosen)
-    fit = max(0.0, min(1.0, scores.get(chosen_id, 0.0)))
-    others = [score for other, score in scores.items() if other != chosen_id]
+    chosen_score = 0.0
+    others: list[tuple[float, dict[str, Any]]] = []
+    for score, template, _weighted in ranked:
+        if _template_id(template) == chosen_id:
+            chosen_score = max(chosen_score, score)
+        else:
+            others.append((score, template))
+    fit = max(0.0, min(1.0, chosen_score))
+    competitor_id = competitor_name = competitor_score = None
+    tied_others = 0
     if others:
-        margin = max(0.0, fit - max(others))
-        lead = min(1.0, margin / EVIDENCE_MARGIN_FULL)
+        nearest_score, nearest = others[0]
+        # The reported margin is signed: a negative value means another candidate
+        # has more word overlap. The evidence score still uses a non-negative lead,
+        # so a lower-ranked model choice does not reduce the score below zero.
+        margin = fit - nearest_score
+        lead = min(1.0, max(0.0, margin) / EVIDENCE_MARGIN_FULL)
+        competitor_id = _template_id(nearest) or None
+        competitor_name = str(nearest.get("name") or "").strip() or None
+        competitor_score = f"{max(0.0, min(1.0, nearest_score)):.2f}"
+        chosen_text = f"{fit:.2f}"
+        tied_others = sum(
+            1
+            for score, _template in others[1:]
+            if f"{max(0.0, min(1.0, score)):.2f}" == chosen_text
+        )
     else:
         # No competing candidate: there is no tie to lose.
         margin = fit
@@ -692,7 +729,33 @@ def matching_evidence_confidence(
         + EVIDENCE_MARGIN_WEIGHT * lead
     )
     score = max(0.0, min(1.0, score))
-    return f"{score:.2f}", f"{fit:.2f}", f"{margin:.2f}"
+    margin_text = f"{margin:.2f}"
+    if margin_text == "-0.00":
+        margin_text = "0.00"
+    return _EvidenceBreakdown(
+        confidence=f"{score:.2f}",
+        fit=f"{fit:.2f}",
+        margin=margin_text,
+        competitor_id=competitor_id,
+        competitor_name=competitor_name,
+        competitor_score=competitor_score,
+        tied_others=tied_others,
+    )
+
+
+def matching_evidence_confidence(
+    request_text: str,
+    candidates: list[dict[str, Any]],
+    chosen: dict[str, Any],
+    matched_terms: int,
+) -> tuple[str, str, str]:
+    """Confidence for a chosen template from matching evidence, not the model.
+
+    Returns ``(confidence, fit, margin)`` as two-decimal strings. The margin is
+    negative when the next best candidate has more word overlap.
+    """
+    breakdown = _evidence_breakdown(request_text, candidates, chosen, matched_terms)
+    return breakdown.confidence, breakdown.fit, breakdown.margin
 
 
 def match_tokens(request_text: str, templates: Iterable[dict[str, Any]]) -> MatchResult:
@@ -928,7 +991,7 @@ async def match_template(
             "template.match.fallback reason=OLLAMA_PROMPT_TOO_LARGE request_chars=%d",
             len(request_text or ""),
         )
-        return baseline
+        return replace(baseline, fallback_reason="OLLAMA_PROMPT_TOO_LARGE")
 
     try:
         raw = await llm.generate_json(
@@ -941,13 +1004,18 @@ async def match_template(
         return replace(baseline, fallback_reason=exc.reason_code)
 
     if not isinstance(raw, dict):
-        return baseline
+        return replace(baseline, fallback_reason="OLLAMA_INVALID_JSON")
 
     intent_label = _intent_label(raw.get("intentLabel") or raw.get("intent_label"))
     explanation = _explanation(raw.get("reason"))
     chosen_id = raw.get("templateId", raw.get("template_id"))
 
-    model_confidence = _confidence_string(raw.get("confidence"), baseline.confidence)
+    model_confidence = _confidence_string(raw.get("confidence"), "")
+    if not model_confidence:
+        # A missing or malformed estimate is not a model decision. The lexical
+        # baseline answers, and no model confidence is recorded.
+        logger.warning("template.match.fallback reason=OLLAMA_INVALID_JSON confidence=invalid")
+        return replace(baseline, fallback_reason="OLLAMA_INVALID_JSON")
     # The evidence stays apart from the deciding score. The model's estimate and
     # the keyword overlap are both shown, never merged into one number.
     evidence = {
@@ -974,7 +1042,7 @@ async def match_template(
     if chosen is None:
         # An id outside the candidate list is a hallucination, not a decision.
         logger.warning("template.match.unknown_id fallback=TOKENS")
-        return baseline
+        return replace(baseline, fallback_reason="OLLAMA_UNKNOWN_TEMPLATE_ID")
 
     # The model's own confidence, not the lexical score: its floor is separate.
     if float(model_confidence) < MODEL_CONFIDENCE_THRESHOLD:
@@ -1008,7 +1076,7 @@ async def match_template(
     if shared < 2 and strongest < _FIELD_WEIGHTS["instruction"]:
         logger.warning("template.match.ungrounded fallback=TOKENS")
         if baseline.matched:
-            return baseline
+            return replace(baseline, fallback_reason="MODEL_UNGROUNDED")
         return MatchResult(
             status=NO_MATCH,
             template_id=None,
@@ -1056,9 +1124,7 @@ async def match_template(
     # The model chose this template, but the reported confidence is built from
     # the matching evidence, so it varies with fit, matched terms and margin.
     # The model's own estimate stays beside it in `model_confidence`.
-    evidence_confidence, fit, margin = matching_evidence_confidence(
-        request_text, candidates, chosen, shared
-    )
+    breakdown = _evidence_breakdown(request_text, candidates, chosen, shared)
     return MatchResult(
         status=MATCH,
         template_id=_template_id(chosen),
@@ -1066,15 +1132,19 @@ async def match_template(
         source_template_hash=str(
             chosen.get("templateHash") or chosen.get("template_hash") or ""
         ),
-        confidence=evidence_confidence,
+        confidence=breakdown.confidence,
         candidates_checked=len(candidates),
         intent_label=intent_label,
         method=LLM_METHOD,
         explanation=explanation or MODEL_MATCH_EXPLANATION,
         model_confidence=model_confidence,
-        similarity=fit,
+        similarity=breakdown.fit,
         matched_terms=shared,
-        score_margin=margin,
+        score_margin=breakdown.margin,
+        margin_competitor_id=breakdown.competitor_id,
+        margin_competitor_name=breakdown.competitor_name,
+        margin_competitor_score=breakdown.competitor_score,
+        margin_tied_others=breakdown.tied_others,
     )
 
 
