@@ -11,6 +11,7 @@ import io
 import json
 import sys
 import types
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,7 @@ from src.workflow.document_engine import (
     compile_document,
     echoes_the_shape,
     extract_template_schema,
+    format_from_filename,
     preview_document,
     store_file,
     synthesize_custom_payload,
@@ -746,3 +748,118 @@ def test_a_custom_json_compiles_structured_content(tmp_path: Path) -> None:
     preview = preview_document("JSON", data)
     assert preview["format"] == "JSON"
     assert "blocked drain" in preview["text"]
+
+
+_WORD_XML = (
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+    '<w:body><w:p><w:r><w:t>{{name}}</w:t></w:r></w:p></w:body></w:document>'
+)
+
+
+def _docx_zip(entries: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in entries.items():
+            archive.writestr(name, content)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("fmt", "filename", "data"),
+    [
+        ("DOCX", "fake.docx", b"plain text, not an Office package"),
+        ("XLSX", "fake.xlsx", b"%PDF-1.4 not a workbook"),
+        ("PDF", "fake.pdf", b"PK\x03\x04 not a pdf"),
+        ("JSON", "fake.json", b"plain text, not json"),
+        ("JSON", "binary.json", b"\x00\x01\x02"),
+        ("HTML", "fake.html", b"plain text, not html"),
+    ],
+)
+def test_upload_rejects_files_with_a_wrong_signature(
+    fmt: str, filename: str, data: bytes
+) -> None:
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema(fmt, data, filename)
+    assert error.value.code == "DOCUMENT_SIGNATURE_INVALID"
+    assert error.value.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "filename",
+    ["invoice.docm", "invoice.dotm", "invoice.xlsm", "invoice.xltm", "invoice.pptm"],
+)
+def test_macro_enabled_template_extensions_are_rejected(filename: str) -> None:
+    with pytest.raises(DocumentError) as error:
+        format_from_filename(filename)
+    assert error.value.code == "DOCUMENT_MACRO_REJECTED"
+
+
+def test_docx_with_a_vba_project_is_rejected() -> None:
+    data = _docx_zip(
+        {
+            "word/document.xml": _WORD_XML.encode(),
+            "word/vbaProject.bin": b"macro payload",
+        }
+    )
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema("DOCX", data, "invoice.docx")
+    assert error.value.code == "DOCUMENT_MACRO_REJECTED"
+
+
+def test_xlsx_with_macro_enabled_content_type_is_rejected() -> None:
+    data = _docx_zip(
+        {
+            "[Content_Types].xml": (
+                b'<Types><Override PartName="/xl/workbook.xml" '
+                b'ContentType="application/vnd.ms-excel.sheet.macroEnabled.main+xml"/></Types>'
+            ),
+            "xl/workbook.xml": b"<workbook/>",
+        }
+    )
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema("XLSX", data, "invoice.xlsx")
+    assert error.value.code == "DOCUMENT_MACRO_REJECTED"
+
+
+def test_archive_with_too_many_parts_is_rejected() -> None:
+    entries = {"word/document.xml": _WORD_XML.encode()}
+    for index in range(2000):
+        entries[f"word/extra{index}.xml"] = b"<x/>"
+    data = _docx_zip(entries)
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema("DOCX", data, "invoice.docx")
+    assert error.value.code == "DOCUMENT_ARCHIVE_TOO_MANY_FILES"
+
+
+def test_archive_that_unpacks_beyond_the_size_limit_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("src.workflow.document_engine.MAX_UNPACKED_BYTES", 1024)
+    data = _docx_zip({"word/document.xml": (_WORD_XML + " " + "A" * 1500).encode()})
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema("DOCX", data, "invoice.docx")
+    assert error.value.code == "DOCUMENT_ARCHIVE_TOO_LARGE"
+    assert error.value.status_code == 413
+
+
+def test_archive_with_an_unsafe_compression_ratio_is_rejected() -> None:
+    data = _docx_zip({"word/document.xml": b"{{name}}" + b"A" * 200_000})
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema("DOCX", data, "invoice.docx")
+    assert error.value.code == "DOCUMENT_ARCHIVE_COMPRESSION_RATIO"
+
+
+@pytest.mark.anyio
+async def test_rejected_template_upload_stores_nothing(managed: Path) -> None:
+    repo = _Repo()
+    service = DocumentService(repo, _Llm())
+    for filename, data in (
+        ("invoice.docm", b"PK\x03\x04macro"),
+        ("invoice.docx", b"not an office package"),
+    ):
+        with pytest.raises(DocumentError):
+            await service.upload_template(
+                _user(), filename=filename, data=data, scope="PERSONAL"
+            )
+    assert repo.templates == {}
+    assert [path for path in managed.rglob("*") if path.is_file()] == []

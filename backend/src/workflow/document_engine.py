@@ -79,6 +79,26 @@ FORMAT_BY_EXTENSION = {
     "html": "HTML",
 }
 MAX_TEMPLATE_BYTES = 15 * 1024 * 1024
+MAX_ARCHIVE_FILES = 2000
+MAX_UNPACKED_BYTES = 100 * 1024 * 1024
+MAX_COMPRESSION_RATIO = 100
+ZIP_SIGNATURE = b"PK\x03\x04"
+PDF_SIGNATURE = b"%PDF-"
+MACRO_EXTENSIONS = frozenset(
+    {
+        "docm",
+        "dotm",
+        "xlsm",
+        "xltm",
+        "xlsb",
+        "xlam",
+        "pptm",
+        "potm",
+        "ppsm",
+        "sldm",
+        "ppam",
+    }
+)
 MAX_DOCUMENT_NAME = 80
 PREVIEW_MAX_CHARS = 6000
 
@@ -346,10 +366,112 @@ def _loop_fields(block: str, item_name: str) -> list[dict[str, Any]]:
     return fields
 
 
+def _check_signature(fmt: str, data: bytes) -> None:
+    """Reject files whose bytes do not match the claimed format."""
+    if fmt in {"DOCX", "XLSX"}:
+        if not data.startswith(ZIP_SIGNATURE):
+            label = "Word" if fmt == "DOCX" else "Excel"
+            raise DocumentError(
+                "DOCUMENT_SIGNATURE_INVALID",
+                f"That file is not a valid {label} package.",
+            )
+        return
+    if fmt == "PDF":
+        if not data.startswith(PDF_SIGNATURE):
+            raise DocumentError("DOCUMENT_SIGNATURE_INVALID", "That file is not a PDF.")
+        return
+    if fmt not in {"JSON", "HTML"}:
+        return
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise DocumentError(
+            "DOCUMENT_SIGNATURE_INVALID",
+            f"That file is not UTF-8 {fmt} text.",
+        ) from None
+    if "\x00" in text:
+        raise DocumentError(
+            "DOCUMENT_SIGNATURE_INVALID", f"That file is not valid {fmt} text."
+        )
+    stripped = text.lstrip().lower()
+    if fmt == "JSON" and not stripped.startswith(("{", "[")):
+        raise DocumentError(
+            "DOCUMENT_SIGNATURE_INVALID", "That file is not a JSON object or array."
+        )
+    if fmt == "HTML" and not stripped.startswith("<"):
+        raise DocumentError(
+            "DOCUMENT_SIGNATURE_INVALID", "That file is not an HTML template."
+        )
+
+
+def _read_archive_entry(archive: zipfile.ZipFile, name: str, limit: int) -> bytes:
+    with archive.open(name) as handle:
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        raise DocumentError(
+            "DOCUMENT_ARCHIVE_TOO_LARGE",
+            "That template expands to more than the size limit.",
+            413,
+        )
+    return data
+
+
+def _validate_ooxml_archive(
+    archive: zipfile.ZipFile, *, error_code: str, label: str
+) -> None:
+    """Reject macro content and archives that could exhaust memory."""
+    entries = archive.infolist()
+    if len(entries) > MAX_ARCHIVE_FILES:
+        raise DocumentError(
+            "DOCUMENT_ARCHIVE_TOO_MANY_FILES",
+            f"That {label} file contains more than {MAX_ARCHIVE_FILES} parts.",
+        )
+    total_unpacked = 0
+    total_compressed = 0
+    for info in entries:
+        lowered = info.filename.lower()
+        if "vbaproject" in lowered or lowered.endswith(".vba"):
+            raise DocumentError(
+                "DOCUMENT_MACRO_REJECTED",
+                "Macro-enabled templates are not accepted.",
+            )
+        if info.file_size > 0 and info.compress_size <= 0:
+            raise DocumentError(
+                "DOCUMENT_ARCHIVE_COMPRESSION_RATIO",
+                "That file has an unsafe compression ratio.",
+            )
+        total_unpacked += max(0, info.file_size)
+        total_compressed += max(0, info.compress_size)
+        if total_unpacked > MAX_UNPACKED_BYTES:
+            raise DocumentError(
+                "DOCUMENT_ARCHIVE_TOO_LARGE",
+                f"That {label} file expands to more than "
+                f"{MAX_UNPACKED_BYTES // (1024 * 1024)} MB.",
+                413,
+            )
+    if total_unpacked > 0 and total_unpacked > max(total_compressed, 1) * MAX_COMPRESSION_RATIO:
+        raise DocumentError(
+            "DOCUMENT_ARCHIVE_COMPRESSION_RATIO",
+            "That file has an unsafe compression ratio.",
+        )
+    if "[Content_Types].xml" in archive.namelist():
+        content_types = _read_archive_entry(
+            archive, "[Content_Types].xml", MAX_UNPACKED_BYTES
+        )
+        lowered_types = content_types.lower()
+        if b"macroenabled" in lowered_types or b"vbaproject" in lowered_types:
+            raise DocumentError(
+                "DOCUMENT_MACRO_REJECTED",
+                "Macro-enabled templates are not accepted.",
+            )
+
+
 def extract_docx_schema(data: bytes) -> dict[str, Any]:
+    _check_signature("DOCX", data)
     text_parts: list[str] = []
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            _validate_ooxml_archive(archive, error_code="DOCX_INVALID", label="Word")
             for name in archive.namelist():
                 if not (
                     name == "word/document.xml"
@@ -358,7 +480,9 @@ def extract_docx_schema(data: bytes) -> dict[str, Any]:
                     or name == "word/footnotes.xml"
                 ):
                     continue
-                root = ElementTree.fromstring(archive.read(name))
+                root = ElementTree.fromstring(
+                    _read_archive_entry(archive, name, MAX_UNPACKED_BYTES)
+                )
                 # Join the text nodes of every paragraph. Word commonly splits a
                 # token such as {{name}} across runs; joining before tokenizing
                 # keeps it intact.
@@ -372,6 +496,8 @@ def extract_docx_schema(data: bytes) -> dict[str, Any]:
                     ]
                     if pieces:
                         text_parts.append("".join(pieces))
+    except DocumentError:
+        raise
     except (zipfile.BadZipFile, ElementTree.ParseError, KeyError):
         raise DocumentError("DOCX_INVALID", "That Word file could not be read.") from None
 
@@ -412,6 +538,14 @@ def extract_docx_schema(data: bytes) -> dict[str, Any]:
 
 
 def extract_xlsx_schema(data: bytes) -> dict[str, Any]:
+    _check_signature("XLSX", data)
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            _validate_ooxml_archive(archive, error_code="XLSX_INVALID", label="Excel")
+    except DocumentError:
+        raise
+    except zipfile.BadZipFile:
+        raise DocumentError("XLSX_INVALID", "That Excel file could not be read.") from None
     try:
         from openpyxl import load_workbook
 
@@ -959,6 +1093,7 @@ def _ocr_pdf_pages(data: bytes, page_texts: list[str]) -> list[str]:
 
 
 def extract_pdf_schema(data: bytes) -> dict[str, Any]:
+    _check_signature("PDF", data)
     module = _pymupdf_module()
     layout_pages: list[dict[str, Any]] = []
     limitations: list[str] = []
@@ -1102,6 +1237,7 @@ def _reject_json_loops(tokens: list[str]) -> None:
 
 
 def extract_json_schema(data: bytes) -> dict[str, Any]:
+    _check_signature("JSON", data)
     try:
         payload = json.loads(data.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -1138,6 +1274,7 @@ def _json_strings(value: Any) -> list[str]:
 
 
 def extract_html_schema(data: bytes) -> dict[str, Any]:
+    _check_signature("HTML", data)
     text = validate_html_template(data)
     tokens = [match.group(1).strip() for match in _PLACEHOLDER.finditer(text)]
     loops: list[dict[str, Any]] = []
@@ -1169,6 +1306,11 @@ def extract_html_schema(data: bytes) -> dict[str, Any]:
 
 def format_from_filename(filename: str) -> str:
     extension = Path(filename or "").suffix.lower().lstrip(".")
+    if extension in MACRO_EXTENSIONS:
+        raise DocumentError(
+            "DOCUMENT_MACRO_REJECTED",
+            "Macro-enabled templates are not accepted.",
+        )
     fmt = FORMAT_BY_EXTENSION.get(extension)
     if fmt is None:
         raise DocumentError(
@@ -1955,7 +2097,11 @@ __all__ = [
     "EXTENSION_BY_FORMAT",
     "FORMAT_BY_EXTENSION",
     "LEGACY_DEFAULT_PATTERN",
+    "MACRO_EXTENSIONS",
+    "MAX_ARCHIVE_FILES",
+    "MAX_COMPRESSION_RATIO",
     "MAX_TEMPLATE_BYTES",
+    "MAX_UNPACKED_BYTES",
     "MIME_BY_FORMAT",
     "NAMING_AUTO",
     "NAMING_PATTERN",
