@@ -849,6 +849,101 @@ def test_archive_with_an_unsafe_compression_ratio_is_rejected() -> None:
     assert error.value.code == "DOCUMENT_ARCHIVE_COMPRESSION_RATIO"
 
 
+class _FakeInfo:
+    def __init__(self, real: zipfile.ZipInfo) -> None:
+        self.filename = real.filename
+        self.file_size = 1
+        self.compress_size = real.compress_size
+        self._directory = real.is_dir()
+
+    def is_dir(self) -> bool:
+        return self._directory
+
+
+class _HeaderLyingArchive:
+    """Wraps a real ZIP and reports tiny sizes in its headers."""
+
+    def __init__(self, inner: zipfile.ZipFile) -> None:
+        self._inner = inner
+        self._real = {info.filename: info for info in inner.infolist()}
+
+    def __enter__(self) -> "_HeaderLyingArchive":
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        self._inner.close()
+        return False
+
+    def infolist(self) -> list[_FakeInfo]:
+        return [_FakeInfo(info) for info in self._inner.infolist()]
+
+    def open(self, item: str | zipfile.ZipInfo) -> Any:
+        name = item if isinstance(item, str) else item.filename
+        return self._inner.open(self._real[name])
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+def _lie_about_zip_sizes(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = zipfile.ZipFile
+
+    def factory(*args: Any, **kwargs: Any) -> _HeaderLyingArchive:
+        return _HeaderLyingArchive(original(*args, **kwargs))
+
+    monkeypatch.setattr("src.workflow.document_engine.zipfile.ZipFile", factory)
+
+
+def test_actual_compressed_bytes_reject_a_forged_docx_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _lie_about_zip_sizes(monkeypatch)
+    data = _docx_zip({"word/document.xml": b"{{name}}" + b"A" * 200_000})
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema("DOCX", data, "invoice.docx")
+    assert error.value.code == "DOCUMENT_ARCHIVE_COMPRESSION_RATIO"
+
+
+def test_directory_like_part_with_payload_is_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _lie_about_zip_sizes(monkeypatch)
+    data = _docx_zip(
+        {
+            "word/document.xml": _WORD_XML.encode(),
+            "word/": b"A" * 200_000,
+        }
+    )
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema("DOCX", data, "invoice.docx")
+    assert error.value.code == "DOCUMENT_ARCHIVE_COMPRESSION_RATIO"
+
+
+def test_actual_unpacked_bytes_reject_a_forged_xlsx_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("src.workflow.document_engine.MAX_UNPACKED_BYTES", 1024)
+    _lie_about_zip_sizes(monkeypatch)
+    workbook = Workbook()
+    workbook.active["A1"] = "x" * 50
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema("XLSX", buffer.getvalue(), "invoice.xlsx")
+    assert error.value.code == "DOCUMENT_ARCHIVE_TOO_LARGE"
+    assert error.value.status_code == 413
+
+
+def test_actual_compressed_bytes_reject_a_forged_xlsx_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _lie_about_zip_sizes(monkeypatch)
+    data = _docx_zip({"xl/worksheets/sheet1.xml": b"<x>" + b"A" * 200_000})
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema("XLSX", data, "invoice.xlsx")
+    assert error.value.code == "DOCUMENT_ARCHIVE_COMPRESSION_RATIO"
+
+
 @pytest.mark.parametrize(
     ("fmt", "filename"),
     [("DOCX", "corrupt.docx"), ("XLSX", "corrupt.xlsx")],

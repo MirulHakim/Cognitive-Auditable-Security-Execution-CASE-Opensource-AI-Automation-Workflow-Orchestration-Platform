@@ -27,6 +27,7 @@ from src.workflow.document_repo import generated_to_json
 from src.workflow.document_routes import (
     delete_generated_document,
     preview_generated_document,
+    preview_template_document,
 )
 from src.workflow.document_service import DocumentService
 from tests.workflow.test_document_engine import managed  # noqa: F401  (fixture)
@@ -45,13 +46,17 @@ def _user(operator_id: str = "op-1") -> CurrentUser:
 
 
 class _Repo:
-    """Only the two lookups these actions use."""
+    """Only the lookups these actions use."""
 
     def __init__(self) -> None:
         self.rows: dict[str, dict[str, Any]] = {}
+        self.templates: dict[str, dict[str, Any]] = {}
 
     async def generated_row(self, document_id: str) -> dict[str, Any] | None:
         return self.rows.get(document_id)
+
+    async def template_row(self, template_id: str) -> dict[str, Any] | None:
+        return self.templates.get(template_id)
 
     async def delete_generated(self, document_id: str) -> dict[str, Any] | None:
         row = self.rows.pop(document_id, None)
@@ -280,3 +285,48 @@ async def test_preview_route_writes_a_catalogue_audit_row_without_text(
     assert audit.events[0]["target"] == "generated_document:doc-1"
     assert "A. Rahman" not in json.dumps(details)
     assert "Complaint_A_Rahman.docx" not in json.dumps(details)
+
+
+@pytest.mark.anyio
+async def test_template_preview_route_writes_a_catalogue_audit_row(
+    managed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _fallback_must_not_run(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("DOCUMENT_PREVIEWED fell back to mapping-pending logging")
+
+    monkeypatch.setattr(
+        "src.workflow.document_routes.log_pending_mapping", _fallback_must_not_run
+    )
+    repo = _Repo()
+    document = docx.Document()
+    document.add_paragraph("Letter for A. Rahman")
+    buffer = io.BytesIO()
+    document.save(buffer)
+    data = buffer.getvalue()
+    storage = store_file(kind="templates", workspace_id=WS, fmt="DOCX", data=data)
+    repo.templates["tpl-1"] = {
+        "template_id": "tpl-1",
+        "workspace_id": WS,
+        "scope": "PERSONAL",
+        "operator_id": "op-1",
+        "name": "Letter_A_Rahman.docx",
+        "format": "DOCX",
+        "storage_path": storage,
+        "size_bytes": len(data),
+    }
+    service = DocumentService(repo, _NoLlm())  # type: ignore[arg-type]
+    audit = _Audit()
+
+    await preview_template_document("tpl-1", _user(), audit, _context(service))
+
+    details = _assert_catalogue_event(audit, AuditAction.DOCUMENT_PREVIEWED)
+    assert details == {
+        "document_id": "tpl-1",
+        "template_id": "tpl-1",
+        "scope": "PERSONAL",
+        "format": "DOCX",
+        "size_bytes": len(data),
+    }
+    assert audit.events[0]["target"] == "document_template:tpl-1"
+    assert "A. Rahman" not in json.dumps(details)
+    assert "Letter_A_Rahman.docx" not in json.dumps(details)

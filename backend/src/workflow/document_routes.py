@@ -232,6 +232,9 @@ async def preview_template_document(
         "DOCUMENT_PREVIEWED",
         target=f"document_template:{template_id}",
         details={
+            # A template preview has no generated document id; the target
+            # distinguishes document templates from generated documents.
+            "document_id": template_id,
             "template_id": template_id,
             "scope": preview.get("scope"),
             "format": preview.get("format"),

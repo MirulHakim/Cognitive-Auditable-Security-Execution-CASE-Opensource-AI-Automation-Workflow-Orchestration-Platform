@@ -417,14 +417,19 @@ def _read_archive_entry(archive: zipfile.ZipFile, name: str, limit: int) -> byte
 
 
 def _validate_ooxml_archive(archive: zipfile.ZipFile, *, label: str) -> None:
-    """Reject macro content and archives that could exhaust memory."""
+    """Reject macro content and archives that could exhaust memory.
+
+    The declared ZIP sizes are checked first as a cheap early guard. Then every
+    part is streamed to count actual decompressed bytes, so a forged header
+    cannot hide an oversized or high-ratio archive from the limits.
+    """
     entries = archive.infolist()
     if len(entries) > MAX_ARCHIVE_FILES:
         raise DocumentError(
             "DOCUMENT_ARCHIVE_TOO_MANY_FILES",
             f"That {label} file contains more than {MAX_ARCHIVE_FILES} parts.",
         )
-    total_unpacked = 0
+    total_declared = 0
     total_compressed = 0
     for info in entries:
         lowered = info.filename.lower()
@@ -438,30 +443,52 @@ def _validate_ooxml_archive(archive: zipfile.ZipFile, *, label: str) -> None:
                 "DOCUMENT_ARCHIVE_COMPRESSION_RATIO",
                 "That file has an unsafe compression ratio.",
             )
-        total_unpacked += max(0, info.file_size)
+        total_declared += max(0, info.file_size)
         total_compressed += max(0, info.compress_size)
-        if total_unpacked > MAX_UNPACKED_BYTES:
+        if total_declared > MAX_UNPACKED_BYTES:
             raise DocumentError(
                 "DOCUMENT_ARCHIVE_TOO_LARGE",
                 f"That {label} file expands to more than "
                 f"{MAX_UNPACKED_BYTES // (1024 * 1024)} MB.",
                 413,
             )
-    if total_unpacked > 0 and total_unpacked > max(total_compressed, 1) * MAX_COMPRESSION_RATIO:
+    ratio_limit = max(total_compressed, 1) * MAX_COMPRESSION_RATIO
+    if total_declared > 0 and total_declared > ratio_limit:
         raise DocumentError(
             "DOCUMENT_ARCHIVE_COMPRESSION_RATIO",
             "That file has an unsafe compression ratio.",
         )
-    if "[Content_Types].xml" in archive.namelist():
-        content_types = _read_archive_entry(
-            archive, "[Content_Types].xml", MAX_UNPACKED_BYTES
-        )
-        lowered_types = content_types.lower()
-        if b"macroenabled" in lowered_types or b"vbaproject" in lowered_types:
-            raise DocumentError(
-                "DOCUMENT_MACRO_REJECTED",
-                "Macro-enabled templates are not accepted.",
-            )
+
+    total_actual = 0
+    for info in entries:
+        is_content_types = info.filename == "[Content_Types].xml"
+        content_types_tail = b""
+        with archive.open(info) as handle:
+            while True:
+                chunk = handle.read(64 * 1024)
+                if not chunk:
+                    break
+                total_actual += len(chunk)
+                if total_actual > MAX_UNPACKED_BYTES:
+                    raise DocumentError(
+                        "DOCUMENT_ARCHIVE_TOO_LARGE",
+                        f"That {label} file expands to more than "
+                        f"{MAX_UNPACKED_BYTES // (1024 * 1024)} MB.",
+                        413,
+                    )
+                if total_actual > ratio_limit:
+                    raise DocumentError(
+                        "DOCUMENT_ARCHIVE_COMPRESSION_RATIO",
+                        "That file has an unsafe compression ratio.",
+                    )
+                if is_content_types:
+                    probe = (content_types_tail + chunk).lower()
+                    if b"macroenabled" in probe or b"vbaproject" in probe:
+                        raise DocumentError(
+                            "DOCUMENT_MACRO_REJECTED",
+                            "Macro-enabled templates are not accepted.",
+                        )
+                    content_types_tail = probe[-16:]
 
 
 def extract_docx_schema(data: bytes) -> dict[str, Any]:
