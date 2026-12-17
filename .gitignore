@@ -11,6 +11,10 @@ backend/*.sqlite3
 
 #Environment Variables & Secret Keys
 .env
+backend/.env*
+!backend/.env.example
+dashboard/.env*
+!dashboard/.env.example
 
 #Generated Artifacts
 backend/src/storage/files/
@@ -55,3 +59,12 @@ logs/
 
 # Tesseract language packs fetched by backend/scripts/fetch_ocr_languages.py
 backend/tessdata/
+
+# Frontend build output, caches and local tool state
+dashboard/dist/
+dashboard/.freebuff/
+.vite/
+*.tsbuildinfo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/

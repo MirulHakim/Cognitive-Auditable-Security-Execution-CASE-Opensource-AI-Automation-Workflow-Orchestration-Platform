@@ -66,6 +66,11 @@ export function startGoogleSignIn(): void {
   window.location.assign(`${BASE}/api/auth/google/start`);
 }
 
+/** Non-secret provider flags. Lets the login screen hide Google when unset. */
+export function getAuthConfig(): Promise<{ googleConfigured: boolean }> {
+  return request<{ googleConfigured: boolean }>("/api/auth/config");
+}
+
 let refreshInFlight: Promise<boolean> | null = null;
 
 /**

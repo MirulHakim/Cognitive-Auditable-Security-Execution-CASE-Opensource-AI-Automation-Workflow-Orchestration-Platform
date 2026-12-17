@@ -34,6 +34,7 @@ interface AuditTrailListProps {
     event: AuditEvent,
     previous: AuditEvent | null,
     next: AuditEvent | null,
+    isLatest: boolean,
   ) => void;
 }
 
@@ -132,6 +133,20 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
       (member) =>
         member.id === id || member.email.toLowerCase() === id.toLowerCase(),
     )?.displayName ?? id;
+
+  // Neighbours come from the chain order (sequence), never from the rows on
+  // screen: a filter or the grouped view would show the wrong ones.
+  const selectRecord = (event: AuditEvent) => {
+    const bySequence = (sequence: number) =>
+      events.find((candidate) => candidate.sequence === sequence) ?? null;
+    const newest = events.reduce((max, candidate) => Math.max(max, candidate.sequence), 0);
+    onSelectRecord(
+      event,
+      bySequence(event.sequence - 1),
+      bySequence(event.sequence + 1),
+      event.sequence === newest,
+    );
+  };
 
   const filtered = events.filter((event) => {
     const query = searchQuery.trim().toLowerCase();
@@ -304,7 +319,7 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
           outcome={outcome}
           canVerify={canVerify}
           resolveActor={resolveActor}
-          onSelectRecord={onSelectRecord}
+          onSelectRecord={selectRecord}
         />
       ) : (
       <>
@@ -337,13 +352,11 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
                 </td>
               </tr>
             ) : (
-              filtered.map((event, index) => {
-                const previous = filtered[index + 1] ?? null;
-                const next = filtered[index - 1] ?? null;
+              filtered.map((event) => {
                 return (
                   <tr
                     key={event.id}
-                    onClick={() => onSelectRecord(event, previous, next)}
+                    onClick={() => selectRecord(event)}
                     className="hover:bg-surface-hover/40 transition-colors cursor-pointer group"
                   >
                     <td className="py-3 px-4">
