@@ -215,6 +215,32 @@ async def test_generate(
     return _payload({"document": document}, status=201)
 
 
+@router.get("/templates/{template_id}/preview")
+async def preview_template_document(
+    template_id: str,
+    user: CurrentUser = Depends(require_permission(READ_DOCUMENTS)),
+    audit: AuditLogger = Depends(get_audit),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    try:
+        preview = await context.document_service.preview_template(template_id, user)
+    except DocumentError as exc:
+        raise WorkflowError(exc.status_code, exc.code, exc.message) from None
+    await _audit(
+        audit,
+        user,
+        "DOCUMENT_PREVIEWED",
+        target=f"document_template:{template_id}",
+        details={
+            "template_id": template_id,
+            "scope": preview.get("scope"),
+            "format": preview.get("format"),
+            "size_bytes": preview.get("sizeBytes", 0),
+        },
+    )
+    return _payload({"preview": preview})
+
+
 @router.get("/generated/{document_id}/preview")
 async def preview_generated_document(
     document_id: str,

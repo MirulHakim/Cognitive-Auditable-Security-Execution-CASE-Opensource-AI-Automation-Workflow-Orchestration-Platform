@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import io
 import json
+import sys
+import types
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -23,12 +25,14 @@ from langgraph.checkpoint.memory import MemorySaver
 from src.ai_intent.llm import LlmUnavailable
 from src.audit.catalogue import find_forbidden_keys
 from src.security.models import CurrentUser, Role
+from src.standardization.utils import sha256_hex
 from src.workflow.document_engine import (
     DocumentError,
     compile_custom_document,
     compile_document,
     echoes_the_shape,
     extract_template_schema,
+    preview_document,
     store_file,
     synthesize_custom_payload,
 )
@@ -671,3 +675,74 @@ def test_a_custom_xlsx_compiles_its_headers_and_rows(tmp_path: Path) -> None:
     assert sheet.cell(row=2, column=2).value == "Issue"
     assert sheet.cell(row=3, column=1).value == "A. Rahman"
     assert sheet.cell(row=3, column=2).value == "blocked drain"
+
+
+def test_a_custom_pdf_compiles_its_content_to_a_readable_pdf(tmp_path: Path) -> None:
+    payload = {
+        "title": "Complaint report",
+        "subtitle": "A. Rahman",
+        "content": "A. Rahman reported a blocked drain.",
+    }
+    target = tmp_path / "custom.pdf"
+
+    compiled = compile_custom_document(fmt="PDF", payload=payload, target=target)
+
+    data = target.read_bytes()
+    assert data.startswith(b"%PDF")
+    assert compiled.path == target
+    assert compiled.file_name == "custom.pdf"
+    assert compiled.format == "PDF"
+    assert compiled.mime_type == "application/pdf"
+    assert compiled.size == len(data)
+    assert compiled.document_hash == sha256_hex(data)
+    preview = preview_document("PDF", data)
+    assert preview["format"] == "PDF"
+    assert "blocked drain" in preview["text"]
+
+
+def test_custom_pdf_fallback_keeps_title_when_weasyprint_is_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _UnavailableHtml:
+        def __init__(self, *args, **kwargs) -> None:
+            raise RuntimeError("WeasyPrint is unavailable")
+
+    monkeypatch.setitem(
+        sys.modules, "weasyprint", types.SimpleNamespace(HTML=_UnavailableHtml)
+    )
+    payload = {
+        "title": "Complaint report",
+        "content": "A. Rahman reported a blocked drain.",
+    }
+    target = tmp_path / "fallback.pdf"
+
+    compiled = compile_custom_document(fmt="PDF", payload=payload, target=target)
+
+    data = target.read_bytes()
+    assert data.startswith(b"%PDF")
+    assert compiled.document_hash == sha256_hex(data)
+    text = preview_document("PDF", data)["text"]
+    assert "Complaint report" in text
+    assert "A. Rahman reported a blocked drain." in text
+
+
+def test_a_custom_json_compiles_structured_content(tmp_path: Path) -> None:
+    payload = {
+        "title": "Complaint summary",
+        "content": {"complainant": "A. Rahman", "issues": ["blocked drain"]},
+    }
+    target = tmp_path / "custom.json"
+
+    compiled = compile_custom_document(fmt="JSON", payload=payload, target=target)
+
+    data = target.read_bytes()
+    assert json.loads(data.decode("utf-8")) == payload
+    assert compiled.path == target
+    assert compiled.file_name == "custom.json"
+    assert compiled.format == "JSON"
+    assert compiled.mime_type == "application/json"
+    assert compiled.size == len(data)
+    assert compiled.document_hash == sha256_hex(data)
+    preview = preview_document("JSON", data)
+    assert preview["format"] == "JSON"
+    assert "blocked drain" in preview["text"]

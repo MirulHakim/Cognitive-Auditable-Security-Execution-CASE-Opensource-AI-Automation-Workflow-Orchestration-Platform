@@ -33,6 +33,7 @@ from .document_engine import (
     compile_document,
     custom_schema,
     extract_template_schema,
+    format_from_filename,
     managed_root,
     naming_mode,
     preview_document,
@@ -50,10 +51,7 @@ from .document_repo import DocumentRepo, generated_to_json, template_to_json
 logger = logging.getLogger(__name__)
 
 MIME_BY_EXTENSION = {
-    "docx": MIME_BY_FORMAT["DOCX"],
-    "xlsx": MIME_BY_FORMAT["XLSX"],
-    "pdf": MIME_BY_FORMAT["PDF"],
-    "json": MIME_BY_FORMAT["JSON"],
+    EXTENSION_BY_FORMAT[fmt]: mime for fmt, mime in MIME_BY_FORMAT.items()
 }
 
 
@@ -75,6 +73,16 @@ def _json(value: Any, default: Any) -> Any:
         except ValueError:
             return default
     return value if value is not None else default
+
+
+async def _read_stored_bytes(storage_path: str, *, label: str) -> bytes:
+    path = resolve_stored_path(storage_path)
+    try:
+        return await anyio.to_thread.run_sync(path.read_bytes)
+    except OSError:
+        raise DocumentError(
+            "DOCUMENT_STORAGE_FAILED", f"The {label} file could not be read.", 500
+        ) from None
 
 
 class DocumentService:
@@ -163,18 +171,23 @@ class DocumentService:
             )
         if len(data) > self.settings.max_upload_bytes:
             raise DocumentError("DOCUMENT_TOO_LARGE", "Templates must be 15 MB or smaller.", 413)
-        fmt = _format_for_filename(filename)
+        fmt = format_from_filename(filename)
         schema = await anyio.to_thread.run_sync(
             partial(extract_template_schema, fmt, data, filename)
         )
         blueprint = schema.pop("layout_blueprint_html", None)
         stored_name = safe_filename_stem(Path(filename).stem or "template")
-        destination = store_file(
-            kind="templates",
-            workspace_id=str(user.workspace_id),
-            fmt=fmt,
-            data=data,
-        )
+        try:
+            destination = store_file(
+                kind="templates",
+                workspace_id=str(user.workspace_id),
+                fmt=fmt,
+                data=data,
+            )
+        except OSError:
+            raise DocumentError(
+                "DOCUMENT_STORAGE_FAILED", "The template could not be stored.", 500
+            ) from None
         try:
             record = await self._repo.create_template(
                 workspace_id=str(user.workspace_id),
@@ -190,6 +203,11 @@ class DocumentService:
                 layout_blueprint_html=blueprint,
                 created_by=str(user.user_id),
             )
+        except OSError:
+            remove_stored_file(destination)
+            raise DocumentError(
+                "DOCUMENT_STORAGE_FAILED", "The template record could not be saved.", 500
+            ) from None
         except Exception:
             remove_stored_file(destination)
             raise
@@ -222,6 +240,24 @@ class DocumentService:
     async def get_template_row(self, template_id: str, user: CurrentUser) -> dict[str, Any]:
         return await self._accessible_template(template_id, user)
 
+    async def preview_template(self, template_id: str, user: CurrentUser) -> dict[str, Any]:
+        """Readable text of one uploaded template, with its placeholders visible."""
+        row = await self._accessible_template(template_id, user)
+        data = await _read_stored_bytes(
+            str(row.get("storage_path") or ""), label="template"
+        )
+        result = await anyio.to_thread.run_sync(
+            partial(preview_document, str(row.get("format") or ""), data)
+        )
+        return {
+            "templateId": template_id,
+            "name": row.get("name"),
+            "format": row.get("format"),
+            "scope": row.get("scope"),
+            "sizeBytes": int(row.get("size_bytes") or 0),
+            **result,
+        }
+
     def generated_download(self, row: dict[str, Any], user: CurrentUser) -> tuple[Path, str, str]:
         if not self._generated_allowed(row, user):
             raise DocumentError("DOCUMENT_NOT_FOUND", "That document was not found.", 404)
@@ -242,8 +278,9 @@ class DocumentService:
     async def preview_generated(self, document_id: str, user: CurrentUser) -> dict[str, Any]:
         """Readable text of one generated document, for the library preview."""
         row = await self.get_generated_row(document_id, user)
-        path = resolve_stored_path(str(row.get("storage_path") or ""))
-        data = await anyio.to_thread.run_sync(path.read_bytes)
+        data = await _read_stored_bytes(
+            str(row.get("storage_path") or ""), label="document"
+        )
         result = await anyio.to_thread.run_sync(
             partial(preview_document, str(row.get("format") or ""), data)
         )
@@ -309,7 +346,9 @@ class DocumentService:
         schema["format"] = fmt
         if template_row.get("layout_blueprint_html"):
             schema["layout_blueprint_html"] = template_row["layout_blueprint_html"]
-        data = resolve_stored_path(str(template_row.get("storage_path") or "")).read_bytes()
+        data = await _read_stored_bytes(
+            str(template_row.get("storage_path") or ""), label="template"
+        )
 
         folder = managed_root()
         temporary = folder / f".compile-{uuid4().hex}.{EXTENSION_BY_FORMAT.get(fmt, 'bin')}"
@@ -324,7 +363,12 @@ class DocumentService:
                     target=temporary,
                 )
             )
-            content = temporary.read_bytes()
+            try:
+                content = temporary.read_bytes()
+            except OSError:
+                raise DocumentError(
+                    "DOCUMENT_STORAGE_FAILED", "The generated file could not be read.", 500
+                ) from None
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -497,8 +541,11 @@ class DocumentService:
                 403,
             )
         fmt = (output_format or "DOCX").upper()
-        if fmt not in MIME_BY_FORMAT or fmt == "HTML":
-            raise DocumentError("UNSUPPORTED_DOCUMENT_FORMAT", "Choose DOCX, XLSX, PDF or JSON.")
+        if fmt not in MIME_BY_FORMAT:
+            raise DocumentError(
+                "UNSUPPORTED_DOCUMENT_FORMAT",
+                "Choose DOCX, XLSX, PDF, JSON, HTML, CSV or PPTX.",
+            )
         context = self._context(state)
         payload, used_ai, model = await synthesize_custom_payload(
             self._llm, fmt, context, instructions
@@ -529,7 +576,12 @@ class DocumentService:
                     target=temporary,
                 )
             )
-            content = temporary.read_bytes()
+            try:
+                content = temporary.read_bytes()
+            except OSError:
+                raise DocumentError(
+                    "DOCUMENT_STORAGE_FAILED", "The generated file could not be read.", 500
+                ) from None
         finally:
             temporary.unlink(missing_ok=True)
         storage_path = store_file(
@@ -574,17 +626,6 @@ class DocumentService:
             # The run records AI_CONTENT_GENERATED from this hash and length.
             document["payloadHash"], document["payloadChars"] = _payload_digest(payload)
         return document
-
-
-def _format_for_filename(filename: str) -> str:
-    extension = Path(filename or "").suffix.lower().lstrip(".")
-    fmt = {"docx": "DOCX", "xlsx": "XLSX", "pdf": "PDF", "json": "JSON"}.get(extension)
-    if fmt is None:
-        raise DocumentError(
-            "DOCUMENT_TYPE_NOT_ALLOWED",
-            "Upload a DOCX, XLSX, PDF or JSON template.",
-        )
-    return fmt
 
 
 __all__ = ["DocumentService", "MIME_BY_EXTENSION"]

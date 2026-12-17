@@ -91,9 +91,9 @@ def _result(detail: dict, step_id: str = "intake-1") -> dict:
 
 
 def _pdf(text: str) -> bytes:
-    import fitz
+    import pymupdf
 
-    document = fitz.open()
+    document = pymupdf.open()
     page = document.new_page()
     page.insert_text((72, 72), text)
     data = document.tobytes()

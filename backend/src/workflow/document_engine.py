@@ -14,6 +14,7 @@ object matching the extracted schema. Binary bytes are never produced by an AI.
 
 from __future__ import annotations
 
+import base64
 import html
 import io
 import json
@@ -32,26 +33,50 @@ from ..ai_intent.llm import LlmClient, LlmUnavailable
 from ..ai_intent.untrusted import UNTRUSTED_DATA_SYSTEM, wrap_document
 from ..standardization.utils import sha256_hex
 from .config import get_workflow_settings
+from .document_formats import (
+    CUSTOM_FORMATS,
+    TEMPLATE_FORMATS,
+    DocumentError,
+    compile_custom_csv,
+    compile_custom_html,
+    compile_custom_pptx,
+    compile_custom_xlsx,
+    compile_rich_docx,
+    compile_rich_pdf,
+    html_preview_text,
+    pptx_preview_text,
+    render_html_template,
+    render_pdf_layout_reportlab,
+    validate_custom_payload,
+    validate_html_template,
+    write_xlsx_cell,
+)
 
-DOCUMENT_FORMATS = ("DOCX", "XLSX", "PDF", "JSON")
+DOCUMENT_FORMATS = CUSTOM_FORMATS
 MIME_BY_FORMAT = {
     "DOCX": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "XLSX": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "PDF": "application/pdf",
     "JSON": "application/json",
     "HTML": "text/html; charset=utf-8",
+    "CSV": "text/csv; charset=utf-8",
+    "PPTX": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 }
 EXTENSION_BY_FORMAT = {
     "DOCX": "docx",
     "XLSX": "xlsx",
     "PDF": "pdf",
     "JSON": "json",
+    "HTML": "html",
+    "CSV": "csv",
+    "PPTX": "pptx",
 }
 FORMAT_BY_EXTENSION = {
     "docx": "DOCX",
     "xlsx": "XLSX",
     "pdf": "PDF",
     "json": "JSON",
+    "html": "HTML",
 }
 MAX_TEMPLATE_BYTES = 15 * 1024 * 1024
 MAX_DOCUMENT_NAME = 80
@@ -89,16 +114,6 @@ _RESERVED_CHARS = re.compile(r'[<>:"|?*]')
 _SPACES = re.compile(r"\s+")
 
 
-class DocumentError(Exception):
-    """A document could not be parsed, compiled or stored."""
-
-    def __init__(self, code: str, message: str, status_code: int = 422) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.status_code = status_code
-
-
 @dataclass(frozen=True, slots=True)
 class CompiledDocument:
     path: Path
@@ -123,11 +138,18 @@ def managed_root() -> Path:
 def _kind_root(kind: str, workspace_id: str) -> Path:
     if kind not in {"templates", "generated"}:
         raise DocumentError("DOCUMENT_KIND_INVALID", "Unknown document kind.")
-    root = managed_root()
-    folder = (root / kind / str(workspace_id)).resolve()
-    if root not in folder.parents:
-        raise DocumentError("DOCUMENT_PATH_INVALID", "Invalid workspace storage path.")
-    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        root = managed_root()
+        folder = (root / kind / str(workspace_id)).resolve()
+        if root not in folder.parents:
+            raise DocumentError("DOCUMENT_PATH_INVALID", "Invalid workspace storage path.")
+        folder.mkdir(parents=True, exist_ok=True)
+    except DocumentError:
+        raise
+    except OSError:
+        raise DocumentError(
+            "DOCUMENT_STORAGE_FAILED", "The document storage is not available.", 500
+        ) from None
     return folder
 
 
@@ -141,8 +163,13 @@ def store_file(*, kind: str, workspace_id: str, fmt: str, data: bytes) -> str:
     target = (folder / name).resolve()
     if target.parent != folder:
         raise DocumentError("DOCUMENT_PATH_INVALID", "Refusing to write outside managed storage.")
-    target.write_bytes(data)
-    return target.relative_to(managed_root()).as_posix()
+    try:
+        target.write_bytes(data)
+        return target.relative_to(managed_root()).as_posix()
+    except OSError:
+        raise DocumentError(
+            "DOCUMENT_STORAGE_FAILED", "The document could not be stored.", 500
+        ) from None
 
 
 def resolve_stored_path(storage_path: str) -> Path:
@@ -284,9 +311,16 @@ def _schema_from_tokens(tokens: list[str], loops: list[dict[str, Any]] | None = 
         if key.startswith(".") or key.endswith("."):
             continue
         seen.add(key)
-        item: dict[str, Any] = {"key": key, "label": _label(key), "type": "string", "hint": ""}
+        item: dict[str, Any] = {
+            "key": key,
+            "label": _label(key),
+            "type": "string",
+            "hint": "",
+            "required": True,
+        }
         if "[]" in key:
             item["type"] = "array"
+            item["required"] = False
         placeholders.append(item)
     return {
         "placeholders": placeholders,
@@ -306,7 +340,9 @@ def _loop_fields(block: str, item_name: str) -> list[dict[str, Any]]:
         if not field or field in seen:
             continue
         seen.add(field)
-        fields.append({"key": field, "label": _label(field), "type": "string", "hint": ""})
+        fields.append(
+            {"key": field, "label": _label(field), "type": "string", "hint": "", "required": True}
+        )
     return fields
 
 
@@ -416,14 +452,30 @@ def extract_xlsx_schema(data: bytes) -> dict[str, Any]:
     return schema
 
 
-def _pdf_text_fitz(data: bytes) -> tuple[list[dict[str, Any]], bool]:
+def _pymupdf_module() -> Any:
+    """Import PyMuPDF through its supported module name, with a fitz fallback."""
     try:
-        import fitz  # PyMuPDF
+        import pymupdf  # type: ignore
+
+        return pymupdf
     except Exception:
+        try:
+            import fitz  # type: ignore
+
+            return fitz
+        except Exception:
+            return None
+
+
+def _pdf_text_pymupdf(data: bytes) -> tuple[list[dict[str, Any]], bool]:
+    module = _pymupdf_module()
+    if module is None:
         return [], False
     pages: list[dict[str, Any]] = []
     try:
-        with fitz.open(stream=data, filetype="pdf") as document:
+        with module.open(stream=data, filetype="pdf") as document:
+            if getattr(document, "needs_pass", False):
+                raise DocumentError("PDF_ENCRYPTED", "The PDF is password protected.")
             for page in document:
                 blocks: list[str] = []
                 payload = page.get_text("dict")
@@ -446,6 +498,8 @@ def _pdf_text_fitz(data: bytes) -> tuple[list[dict[str, Any]], bool]:
                         "text": "\n".join(blocks),
                     }
                 )
+    except DocumentError:
+        raise
     except Exception:
         return [], False
     return pages, True
@@ -456,6 +510,8 @@ def _pdf_text_pypdf(data: bytes) -> list[dict[str, Any]]:
         from pypdf import PdfReader
 
         reader = PdfReader(io.BytesIO(data))
+        if getattr(reader, "is_encrypted", False):
+            raise DocumentError("PDF_ENCRYPTED", "The PDF is password protected.")
         pages: list[dict[str, Any]] = []
         for page in reader.pages:
             box = page.mediabox
@@ -467,24 +523,407 @@ def _pdf_text_pypdf(data: bytes) -> list[dict[str, Any]]:
                 }
             )
         return pages
+    except DocumentError:
+        raise
     except Exception:
         raise DocumentError("PDF_INVALID", "That PDF file could not be read.") from None
 
 
-def _pdf_blueprint(pages: list[dict[str, Any]], has_content_placeholder: bool) -> str:
-    width = pages[0]["width"] if pages else 612
-    height = pages[0]["height"] if pages else 792
-    bands: list[str] = []
-    for page in pages:
-        lines = [line.strip() for line in str(page.get("text") or "").splitlines() if line.strip()]
-        paragraphs = "".join(
-            f"<p>{html.escape(line).replace(chr(10), '<br/>')}</p>" for line in lines
+def _pdf_positions_to_layout(page: Any, document: Any, page_number: int) -> dict[str, Any]:
+    """Extract one page as ordered blocks: headings, paragraphs, tables, images, columns."""
+    width = float(page.rect.width)
+    height = float(page.rect.height)
+    limitations: list[str] = []
+    unsupported: list[str] = []
+    try:
+        drawings = list(page.get_drawings() or [])
+    except Exception:
+        drawings = []
+
+    def drawing_rects() -> list[tuple[float, float, float, float]]:
+        rects: list[tuple[float, float, float, float]] = []
+        for drawing in drawings:
+            rect = drawing.get("rect") if isinstance(drawing, dict) else None
+            if rect is None:
+                continue
+            rects.append(tuple(float(value) for value in (rect[0], rect[1], rect[2], rect[3])))
+        return rects
+
+    # --- tables -----------------------------------------------------------
+    tables: list[dict[str, Any]] = []
+    table_boxes: list[tuple[float, float, float, float]] = []
+    if hasattr(page, "find_tables"):
+        try:
+            finder = page.find_tables()
+            for found in getattr(finder, "tables", []) or []:
+                bbox = tuple(float(value) for value in found.bbox)
+                raw_rows = found.extract() or []
+                rows: list[list[str]] = []
+                for row in raw_rows:
+                    cleaned = ["" if cell is None else str(cell) for cell in row]
+                    if any(cell.strip() for cell in cleaned):
+                        rows.append(cleaned)
+                if not rows:
+                    continue
+                # Column boundaries from the cell geometry preserve merged cells
+                # without inventing headers that the PDF did not mark as such.
+                edges: list[float] = []
+                try:
+                    for table_row in found.rows:
+                        for cell in table_row.cells:
+                            if cell is None:
+                                continue
+                            x0, _y0, x1, _y1 = (float(value) for value in cell[:4])
+                            if x0 > 0:
+                                edges.append(x0)
+                            if x1 > 0:
+                                edges.append(x1)
+                except Exception:
+                    edges = []
+                # Prefer real grid lines: vertical drawings that overlap the
+                # table's rows give the true column widths even when the text
+                # detector clips the last column to its text width.
+                line_xs: list[float] = []
+                for dx0, dy0, dx1, dy1 in drawing_rects():
+                    if abs(dx1 - dx0) > 2:
+                        continue
+                    if dy1 < bbox[1] - 4 or dy0 > bbox[3] + 4:
+                        continue
+                    line_xs.append(round((dx0 + dx1) / 2, 1))
+                sorted_lines = sorted(set(line_xs))
+                if len(sorted_lines) >= 2:
+                    line_widths = [
+                        max(4.0, sorted_lines[i + 1] - sorted_lines[i])
+                        for i in range(len(sorted_lines) - 1)
+                    ]
+                    if len(line_widths) == max(len(r) for r in rows):
+                        col_widths = line_widths
+                    else:
+                        col_widths = []
+                else:
+                    col_widths = []
+                if not col_widths:
+                    sorted_edges = sorted(set(round(edge, 1) for edge in edges))
+                    col_widths = [
+                        max(4.0, sorted_edges[i + 1] - sorted_edges[i])
+                        for i in range(len(sorted_edges) - 1)
+                    ]
+                tables.append(
+                    {
+                        "type": "table",
+                        "bbox": bbox,
+                        "headers": [],
+                        "rows": rows,
+                        "colWidths": col_widths if len(col_widths) == max(len(r) for r in rows) else [],
+                    }
+                )
+                table_boxes.append(bbox)
+        except Exception:
+            limitations.append("table_detection_failed")
+            unsupported.append("table layout")
+    elif page.get_text("text").strip():
+        # The installed renderer has no table detector; layout is text only.
+        limitations.append("table_detection_unavailable")
+        unsupported.append("table layout")
+
+    def in_table(bbox: tuple[float, float, float, float]) -> bool:
+        x0, y0, x1, y1 = bbox
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        for tx0, ty0, tx1, ty1 in table_boxes:
+            if tx0 - 2 <= cx <= tx1 + 2 and ty0 - 2 <= cy <= ty1 + 2:
+                return True
+        return False
+
+    # --- text lines -------------------------------------------------------
+    raw_lines: list[dict[str, Any]] = []
+    body_sizes: list[float] = []
+    payload = page.get_text("dict")
+    for block in payload.get("blocks", []):
+        if block.get("type") != 0:
+            continue
+        for line in block.get("lines", []):
+            spans = [span for span in line.get("spans", []) if str(span.get("text") or "")]
+            if not spans:
+                continue
+            text = "".join(str(span.get("text") or "") for span in spans).strip()
+            if not text:
+                continue
+            bbox = tuple(float(value) for value in line.get("bbox", (0, 0, 0, 0)))
+            if in_table(bbox):
+                continue
+            sizes = [float(span.get("size") or 0) for span in spans]
+            max_size = max(sizes) if sizes else 0.0
+            body_sizes.extend(size for size in sizes if size > 0)
+            bold = all(
+                bool(int(span.get("flags") or 0) & 16) or "bold" in str(span.get("font") or "").lower()
+                for span in spans
+            )
+            raw_lines.append(
+                {
+                    "text": text,
+                    "bbox": bbox,
+                    "size": max_size,
+                    "bold": bold,
+                    "align": "left",
+                }
+            )
+    raw_lines = sorted(raw_lines, key=lambda item: (item["bbox"][1], item["bbox"][0]))
+    if raw_lines:
+        body_sizes.sort()
+        body_size = body_sizes[len(body_sizes) // 2] if body_sizes else 10.0
+    else:
+        body_size = 10.0
+
+    # Group consecutive lines that touch into paragraphs.
+    text_blocks: list[dict[str, Any]] = []
+    current: list[dict[str, Any]] = []
+
+    def flush() -> None:
+        if not current:
+            return
+        text = "\n".join(item["text"] for item in current)
+        max_size = max(item["size"] for item in current)
+        bold = all(item["bold"] for item in current)
+        x0 = min(item["bbox"][0] for item in current)
+        y0 = min(item["bbox"][1] for item in current)
+        x1 = max(item["bbox"][2] for item in current)
+        y1 = max(item["bbox"][3] for item in current)
+        heading = bool(max_size >= body_size * 1.20) and len(text) <= 240
+        if heading:
+            level = 1 if max_size >= body_size * 1.55 else 2
+            block = {
+                "type": "heading",
+                "text": text,
+                "level": level,
+                "align": "left",
+                "bbox": [x0, y0, x1, y1],
+                "y": y0,
+                "pageWidth": width,
+            }
+        else:
+            block = {
+                "type": "paragraph",
+                "text": text,
+                "bold": bool(bold),
+                "align": "left",
+                "bbox": [x0, y0, x1, y1],
+                "y": y0,
+                "pageWidth": width,
+            }
+        text_blocks.append(block)
+        current.clear()
+
+    def is_heading_size(line: dict[str, Any]) -> bool:
+        return bool(line["size"] >= body_size * 1.20) and len(line["text"]) <= 240
+
+    for line in raw_lines:
+        if not current:
+            current.append(line)
+            continue
+        previous = current[-1]
+        same_size = abs(line["size"] - previous["size"]) < 0.6
+        same_bold = line["bold"] == previous["bold"]
+        close_y = 0 <= line["bbox"][1] - previous["bbox"][1] <= max(previous["size"] * 1.9, 14)
+        aligned = abs(line["bbox"][0] - previous["bbox"][0]) <= 24
+        if same_size and same_bold and close_y and aligned and not is_heading_size(line):
+            current.append(line)
+        else:
+            flush()
+            current.append(line)
+    flush()
+
+    # --- columns ----------------------------------------------------------
+    elements: list[dict[str, Any]] = []
+    left_blocks: list[dict[str, Any]] = []
+    right_blocks: list[dict[str, Any]] = []
+    middle = width / 2
+    if len(text_blocks) >= 4:
+        for block in text_blocks:
+            x0, _y0, x1, _y1 = block["bbox"]
+            if x1 <= middle + 8:
+                left_blocks.append(block)
+            elif x0 >= middle - 8:
+                right_blocks.append(block)
+        spanning = len(text_blocks) - len(left_blocks) - len(right_blocks)
+        if len(left_blocks) >= 2 and len(right_blocks) >= 2 and spanning == 0:
+            columns = []
+            for group in (left_blocks, right_blocks):
+                group.sort(key=lambda item: (item["bbox"][1], item["bbox"][0]))
+                columns.append(
+                    [
+                        {key: value for key, value in item.items() if key in {"type", "text", "level", "bold", "align"}}
+                        for item in group
+                    ]
+                )
+            y0 = min(block["bbox"][1] for block in left_blocks + right_blocks)
+            elements.append({"type": "columns", "columns": columns, "y": y0, "bbox": [0, 0, width, 0]})
+            text_blocks = []
+        else:
+            left_blocks = []
+            right_blocks = []
+    for block in text_blocks:
+        cleaned = {key: value for key, value in block.items() if key in {"type", "text", "level", "bold", "align"}}
+        elements.append({**cleaned, "y": block["y"], "bbox": block["bbox"]})
+
+    # --- images -----------------------------------------------------------
+    try:
+        infos = list(page.get_image_info(xrefs=True) or [])
+    except Exception:
+        infos = []
+    for info in infos:
+        xref = info.get("xref") if isinstance(info, dict) else None
+        bbox = info.get("bbox") if isinstance(info, dict) else None
+        if not xref or not bbox:
+            continue
+        try:
+            extracted = document.extract_image(int(xref))
+            image_bytes = extracted.get("image") if isinstance(extracted, dict) else None
+            if not image_bytes:
+                raise ValueError("empty image")
+            x0, y0, x1, y1 = (float(value) for value in bbox[:4])
+            elements.append(
+                {
+                    "type": "image",
+                    "data": base64.b64encode(bytes(image_bytes)).decode("ascii"),
+                    "width": max(0.1, (x1 - x0) / 72.0),
+                    "height": max(0.1, (y1 - y0) / 72.0),
+                    "align": "center",
+                    "y": y0,
+                    "bbox": [x0, y0, x1, y1],
+                }
+            )
+        except Exception:
+            limitations.append("image_extraction_failed")
+            unsupported.append("embedded image")
+
+    # --- tables as elements ----------------------------------------------
+    for table in tables:
+        elements.append(
+            {
+                "type": "table",
+                "headers": table["headers"],
+                "rows": table["rows"],
+                "colWidths": table["colWidths"],
+                "y": table["bbox"][1],
+                "bbox": list(table["bbox"]),
+            }
         )
-        bands.append(f'<section class="page">{paragraphs}</section>')
-    if not pages:
+
+    # --- forms / annotations / vector graphics ---------------------------
+    try:
+        annotations = [item for item in (page.annots() or [])]
+    except Exception:
+        annotations = []
+    if annotations:
+        limitations.append("annotations_present")
+        unsupported.append("annotations or form fields")
+    for drawing in drawings:
+        rect = drawing.get("rect") if isinstance(drawing, dict) else None
+        if rect is None:
+            continue
+        x0, y0, x1, y1 = (float(value) for value in (rect[0], rect[1], rect[2], rect[3]))
+        if (x1 - x0) < 2 and (y1 - y0) < 2:
+            continue
+        related = False
+        for tx0, ty0, tx1, ty1 in table_boxes:
+            if x0 >= tx0 - 6 and y0 >= ty0 - 6 and x1 <= tx1 + 6 and y1 <= ty1 + 6:
+                related = True
+                break
+            # Grid lines can extend past the text-based table box; a line whose
+            # whole vertical span lies within the table rows belongs to it.
+            if y0 >= ty0 - 12 and y1 <= ty1 + 12:
+                related = True
+                break
+        if not related:
+            limitations.append("vector_graphics_present")
+            unsupported.append("vector graphics")
+            break
+
+    elements.sort(key=lambda item: (item.get("y", 0.0), item.get("bbox", [0])[0] if item.get("bbox") else 0.0))
+    clean_blocks = [
+        {key: value for key, value in element.items() if key not in {"y", "bbox"}}
+        for element in elements
+    ]
+    return {
+        "width": width,
+        "height": height,
+        "blocks": clean_blocks,
+        "limitations": sorted(set(limitations)),
+        "unsupported": sorted(set(unsupported)),
+        "has_tables": bool(tables),
+    }
+
+
+def _layout_blocks_html(blocks: list[dict[str, Any]]) -> str:
+    parts: list[str] = []
+    for block in blocks:
+        kind = block.get("type")
+        if kind == "heading":
+            level = int(block.get("level") or 2)
+            tag = {1: "h2", 2: "h3"}.get(level, "h3")
+            parts.append(
+                f'<{tag}>{html.escape(str(block.get("text") or "")).replace(chr(10), "<br/>")}</{tag}>'
+            )
+        elif kind == "paragraph":
+            text = html.escape(str(block.get("text") or "")).replace("\n", "<br/>")
+            if block.get("bold"):
+                text = f"<strong>{text}</strong>"
+            parts.append(f"<p>{text}</p>")
+        elif kind == "table":
+            rows = block.get("rows") or []
+            headers = block.get("headers") or []
+            if not rows and not headers:
+                continue
+            head = ""
+            if headers:
+                head = "<thead><tr>" + "".join(
+                    f"<th>{html.escape(str(cell))}</th>" for cell in headers
+                ) + "</tr></thead>"
+            body = "".join(
+                "<tr>"
+                + "".join(
+                    f"<td>{html.escape(str(cell)).replace(chr(10), '<br/>')}</td>" for cell in row
+                )
+                + "</tr>"
+                for row in rows
+            )
+            parts.append(f"<table>{head}<tbody>{body}</tbody></table>")
+        elif kind == "image":
+            raw = block.get("data")
+            if isinstance(raw, str) and raw:
+                mime = "image/png"
+                try:
+                    probe = base64.b64decode(raw, validate=True)
+                    if probe.startswith(b"\xff\xd8"):
+                        mime = "image/jpeg"
+                    elif probe.startswith(b"GIF8"):
+                        mime = "image/gif"
+                    elif probe[:4] == b"RIFF" and probe[8:12] == b"WEBP":
+                        mime = "image/webp"
+                except Exception:
+                    mime = "image/png"
+                width = f"width:{float(block.get('width') or 0):.2f}in;" if block.get("width") else ""
+                height = f"height:{float(block.get('height') or 0):.2f}in;" if block.get("height") else ""
+                parts.append(
+                    f'<div style="text-align:center"><img src="data:{mime};base64,{raw}" '
+                    f'style="{width}{height}max-width:100%;"/></div>'
+                )
+        elif kind == "columns":
+            columns = block.get("columns") or []
+            cells = "".join(f"<td>{_layout_blocks_html(column)}</td>" for column in columns)
+            parts.append(f'<table class="columns"><tr>{cells}</tr></table>')
+    return "".join(parts)
+
+
+def _pdf_blueprint(layout_pages: list[dict[str, Any]]) -> str:
+    width = layout_pages[0]["width"] if layout_pages else 612
+    height = layout_pages[0]["height"] if layout_pages else 792
+    bands: list[str] = []
+    for page in layout_pages:
+        content = _layout_blocks_html(page.get("blocks") or [])
+        bands.append(f'<section class="page">{content}</section>')
+    if not layout_pages:
         bands.append('<section class="page"><p>{{content}}</p></section>')
-    elif has_content_placeholder:
-        bands[0] = '<section class="page"><div class="generated">{{content}}</div>' + bands[0][len('<section class="page">') :]
     return (
         "<!doctype html><html><head><meta charset=\"utf-8\"/>"
         "<style>"
@@ -493,29 +932,143 @@ def _pdf_blueprint(pages: list[dict[str, Any]], has_content_placeholder: bool) -
         "body { margin: 0; color: #1f2937; font-family: Helvetica, Arial, sans-serif; "
         "font-size: 10.5pt; line-height: 1.45; }"
         ".page { break-after: page; } .page:last-child { break-after: auto; }"
-        "p { margin: 0 0 7pt; } .generated { margin-bottom: 14pt; padding: 10pt 12pt; "
-        "border-left: 3pt solid #2563eb; background: #f8fafc; white-space: pre-wrap; }"
-        "table { width: 100%; border-collapse: collapse; }"
+        "p { margin: 0 0 7pt; }"
+        "h2 { font-size: 16pt; color: #0f172a; margin: 0 0 8pt; }"
+        "h3 { font-size: 13pt; color: #0f172a; margin: 10pt 0 6pt; }"
+        "table { width: 100%; border-collapse: collapse; margin: 8pt 0; }"
+        "table.columns { border: none; } table.columns > tbody > tr > td { border: none; width: 50%; vertical-align: top; padding: 0 8pt 0 0; }"
         "thead { display: table-header-group; }"
-        "th, td { border: 0.5pt solid #cbd5e1; padding: 4pt 6pt; text-align: left; }"
+        "th, td { border: 0.5pt solid #cbd5e1; padding: 4pt 6pt; text-align: left; vertical-align: top; }"
+        "th { background: #f1f5f9; }"
         "</style></head><body>" + "".join(bands) + "</body></html>"
     )
 
 
+def _ocr_pdf_pages(data: bytes, page_texts: list[str]) -> list[str]:
+    """Run OCR on pages without a text layer and return one text per page."""
+    from ..ai_intent.file_reader import FileReadError, _ocr_scanned_pdf
+
+    try:
+        result = _ocr_scanned_pdf(data, page_texts)
+    except FileReadError as exc:
+        raise DocumentError(exc.code, exc.message, exc.status_code) from None
+    returned = result.get("page_texts")
+    if isinstance(returned, list) and len(returned) == len(page_texts):
+        return [str(item or "") for item in returned]
+    return list(page_texts)
+
+
 def extract_pdf_schema(data: bytes) -> dict[str, Any]:
-    pages, _used_fitz = _pdf_text_fitz(data)
-    if not pages:
+    module = _pymupdf_module()
+    layout_pages: list[dict[str, Any]] = []
+    limitations: list[str] = []
+    unsupported: list[str] = []
+    layout_source = "STRUCTURED"
+    if module is not None:
+        try:
+            with module.open(stream=data, filetype="pdf") as document:
+                if getattr(document, "needs_pass", False):
+                    raise DocumentError("PDF_ENCRYPTED", "The PDF is password protected.")
+                for page_number, page in enumerate(document):
+                    detected = _pdf_positions_to_layout(page, document, page_number)
+                    layout_pages.append(detected)
+                    limitations.extend(detected["limitations"])
+                    unsupported.extend(detected["unsupported"])
+        except DocumentError:
+            raise
+        except Exception:
+            raise DocumentError("PDF_INVALID", "That PDF file could not be read.") from None
+    else:
+        layout_source = "TEXT_ONLY"
+        limitations.append("layout_extraction_unavailable")
+        unsupported.append("layout extraction unavailable")
         pages = _pdf_text_pypdf(data)
-    text = "\n".join(str(page.get("text") or "") for page in pages)
+        for page in pages:
+            lines = [line.strip() for line in str(page.get("text") or "").splitlines() if line.strip()]
+            blocks = [{"type": "paragraph", "text": line, "align": "left"} for line in lines]
+            layout_pages.append(
+                {"width": page["width"], "height": page["height"], "blocks": blocks, "limitations": [], "unsupported": []}
+            )
+
+    page_texts: list[str] = []
+    for page in layout_pages:
+        chunks: list[str] = []
+        for block in page.get("blocks") or []:
+            kind = block.get("type")
+            if kind in {"heading", "paragraph"}:
+                chunks.append(str(block.get("text") or ""))
+            elif kind == "table":
+                for row in block.get("rows") or []:
+                    chunks.append("\t".join(str(cell) for cell in row))
+            elif kind == "columns":
+                for column in block.get("columns") or []:
+                    for item in column:
+                        chunks.append(str(item.get("text") or ""))
+        page_texts.append("\n".join(chunks))
+    if not page_texts and not layout_pages:
+        raise DocumentError("PDF_INVALID", "That PDF file could not be read.")
+
+    ocr_pages: list[int] = []
+    if any(not text.strip() for text in page_texts):
+        if module is None:
+            raise DocumentError(
+                "PDF_RENDERER_UNAVAILABLE",
+                "Scanned PDF reading is not available.",
+                503,
+            )
+        ocr_pages = [index + 1 for index, text in enumerate(page_texts) if not text.strip()]
+        page_texts = _ocr_pdf_pages(data, page_texts)
+        for index, text in enumerate(page_texts):
+            if (index + 1) not in ocr_pages:
+                continue
+            page = layout_pages[index]
+            lines = [line.strip() for line in text.splitlines() if line.strip()]
+            if not lines:
+                page["blocks"] = page.get("blocks") or []
+                continue
+            page["blocks"] = [
+                {"type": "paragraph", "text": line, "align": "left"} for line in lines
+            ]
+            page["limitations"] = sorted(set(page.get("limitations", [])) | {"ocr_text_only"})
+            limitations.append("ocr_text_only")
+    if all(not text.strip() for text in page_texts):
+        raise DocumentError(
+            "PDF_OCR_EMPTY",
+            "The scanned PDF has no readable text. Upload a clearer scan.",
+            503,
+        )
+
+    text = "\n".join(page_texts)
     tokens = [match.group(1).strip() for match in _PLACEHOLDER.finditer(text)]
     has_content = not tokens
     if has_content:
         tokens = ["content"]
     schema = _schema_from_tokens(tokens)
     schema["format"] = "PDF"
-    schema["pages"] = len(pages)
-    schema["layout_source"] = "BLOCKS"
-    schema["layout_blueprint_html"] = _pdf_blueprint(pages, has_content)
+    schema["pages"] = len(layout_pages)
+    schema["layout_source"] = layout_source
+    schema["layout_limitations"] = sorted(set(limitations))
+    schema["fallback_unsupported"] = sorted(set(unsupported))
+    schema["layout_pages"] = [
+        {"width": page["width"], "height": page["height"], "blocks": page.get("blocks") or []}
+        for page in layout_pages
+    ]
+    schema["tables"] = [
+        {"page": page_index + 1, "rows": block.get("rows") or [], "columns": max((len(row) for row in block.get("rows") or []), default=0)}
+        for page_index, page in enumerate(layout_pages)
+        for block in page.get("blocks") or []
+        if block.get("type") == "table"
+    ]
+    schema["ocr_pages"] = ocr_pages
+    if has_content and layout_pages:
+        layout_pages[0]["blocks"] = [
+            {"type": "paragraph", "text": "{{content}}", "align": "left"}
+        ] + list(layout_pages[0].get("blocks") or [])
+        schema["layout_pages"] = [
+            {"width": page["width"], "height": page["height"], "blocks": page.get("blocks") or []}
+            for page in layout_pages
+        ]
+    schema["layout_blueprint_html"] = _pdf_blueprint(layout_pages)
     if has_content:
         schema["auto_content"] = True
     return schema
@@ -535,12 +1088,26 @@ def _json_tokens(value: Any, path: str = "") -> list[str]:
     return tokens
 
 
+JSON_LOOP_ERROR_MESSAGE = (
+    "JSON templates do not support array or loop syntax such as {{items[].name}}. "
+    "Use simple {{placeholder}} values or a DOCX/XLSX template for repeating rows."
+)
+
+
+def _reject_json_loops(tokens: list[str]) -> None:
+    for token in tokens:
+        text = str(token or "").strip()
+        if "[]" in text or text.startswith(("{%", "{#")):
+            raise DocumentError("JSON_LOOP_UNSUPPORTED", JSON_LOOP_ERROR_MESSAGE)
+
+
 def extract_json_schema(data: bytes) -> dict[str, Any]:
     try:
         payload = json.loads(data.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise DocumentError("JSON_INVALID", "That JSON file could not be read.") from None
     tokens = _json_tokens(payload)
+    _reject_json_loops(tokens)
     if not tokens:
         def keys(value: Any, path: str = "") -> list[str]:
             found: list[str] = []
@@ -570,13 +1137,43 @@ def _json_strings(value: Any) -> list[str]:
     return [value] if isinstance(value, str) else []
 
 
+def extract_html_schema(data: bytes) -> dict[str, Any]:
+    text = validate_html_template(data)
+    tokens = [match.group(1).strip() for match in _PLACEHOLDER.finditer(text)]
+    loops: list[dict[str, Any]] = []
+    loop_pattern = re.compile(
+        r"{%\s*for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+([A-Za-z_][A-Za-z0-9_]*)\s*%}"
+        r"(.*?){%\s*endfor\s*%}",
+        re.S,
+    )
+    for match in loop_pattern.finditer(text):
+        item_name, list_name, block = match.groups()
+        loops.append(
+            {
+                "name": list_name,
+                "item": item_name,
+                "fields": _loop_fields(block, item_name),
+            }
+        )
+    loop_items = {str(loop.get("item") or "") for loop in loops}
+    tokens = [
+        token
+        for token in tokens
+        if not any(token.startswith(f"{item_name}.") for item_name in loop_items if item_name)
+    ]
+    schema = _schema_from_tokens(tokens, loops)
+    schema["format"] = "HTML"
+    schema["schema_source"] = "TOKENS"
+    return schema
+
+
 def format_from_filename(filename: str) -> str:
     extension = Path(filename or "").suffix.lower().lstrip(".")
     fmt = FORMAT_BY_EXTENSION.get(extension)
     if fmt is None:
         raise DocumentError(
             "DOCUMENT_TYPE_NOT_ALLOWED",
-            "Upload a DOCX, XLSX, PDF or JSON template.",
+            "Upload a DOCX, XLSX, PDF, JSON or HTML template.",
         )
     return fmt
 
@@ -595,6 +1192,8 @@ def extract_template_schema(fmt: str, data: bytes, filename: str | None = None) 
         return extract_pdf_schema(data)
     if chosen == "JSON":
         return extract_json_schema(data)
+    if chosen == "HTML":
+        return extract_html_schema(data)
     raise DocumentError("UNSUPPORTED_DOCUMENT_FORMAT", f"Unsupported format: {chosen}")
 
 
@@ -637,9 +1236,33 @@ def schema_prompt(schema: dict[str, Any], context: dict[str, Any], instructions:
     )
 
 
+_MISSING = object()
+
+
+def _validate_required_values(schema: dict[str, Any], payload: dict[str, Any]) -> None:
+    """Reject missing required template values; optional placeholders stay blank."""
+    for item in schema.get("placeholders") or []:
+        key = str(item.get("key") or "").strip()
+        if not key or "[]" in key or key.startswith(("{%", "{#")):
+            continue
+        if item.get("required") is False or item.get("optional") is True:
+            continue
+        if key in payload:
+            found = payload[key]
+        else:
+            found = _lookup(payload, key, _MISSING)
+        if found is _MISSING or found is None:
+            label = str(item.get("label") or _label(key))
+            raise DocumentError(
+                "DOCUMENT_REQUIRED_VALUE_MISSING",
+                f"Missing required value: {label} ({key}).",
+            )
+
+
 def _normalise_payload(schema: dict[str, Any], payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise DocumentError("DOCUMENT_PAYLOAD_INVALID", "The document payload must be a JSON object.")
+    _validate_required_values(schema, payload)
     normalised = dict(payload)
     for item in schema.get("placeholders") or []:
         key = str(item.get("key") or "")
@@ -737,6 +1360,22 @@ def _render_text(template: str, payload: dict[str, Any]) -> str:
     return _PLACEHOLDER.sub(replace, template)
 
 
+def _render_html_text(template: str, payload: dict[str, Any]) -> str:
+    """Fill placeholders in trusted HTML markup; values are escaped as text."""
+
+    def replace(match: re.Match[str]) -> str:
+        value = _lookup(payload, match.group(1))
+        if value is None:
+            return ""
+        if isinstance(value, (dict, list)):
+            text = json.dumps(value, ensure_ascii=False)
+        else:
+            text = str(value)
+        return html.escape(text).replace("\n", "<br/>")
+
+    return _PLACEHOLDER.sub(replace, template)
+
+
 def _docx_compile(data: bytes, schema: dict[str, Any], payload: dict[str, Any], target: Path) -> None:
     normalised = _normalise_payload(schema, payload)
     try:
@@ -747,7 +1386,9 @@ def _docx_compile(data: bytes, schema: dict[str, Any], payload: dict[str, Any], 
         return
     import docx
 
-    environment = Environment(undefined=ChainableUndefined, autoescape=False)
+    # Placeholder values are XML text inside Word parts. Autoescaping keeps
+    # characters such as & and < intact and blocks Word XML injection.
+    environment = Environment(undefined=ChainableUndefined, autoescape=True)
     document = DocxTemplate(io.BytesIO(data))
     document.render(normalised, jinja_env=environment)
     document.save(str(target))
@@ -862,16 +1503,11 @@ def _xlsx_expand_loop(sheet: Any, row_index: int, list_name: str, items: list[An
                 elif list_name == "items" and key.startswith("item."):
                     field = key[len("item.") :]
                 if field and field in item_payload:
-                    target.value = item_payload[field]
+                    write_xlsx_cell(target, item_payload[field])
                 else:
-                    target.value = _xlsx_replace_loop_text(value, list_name, item_payload)
-
-    # Empty loops: clear the template placeholders rather than leaving one row.
-    if not items:
-        for column, (_source, template_value) in template_cells.items():
-            target = sheet.cell(row=row_index, column=column)
-            if isinstance(template_value, str):
-                target.value = _xlsx_replace_loop_text(template_value, list_name, {})
+                    write_xlsx_cell(
+                        target, _xlsx_replace_loop_text(value, list_name, item_payload)
+                    )
 
 
 def _xlsx_compile(data: bytes, schema: dict[str, Any], payload: dict[str, Any], target: Path) -> None:
@@ -883,11 +1519,12 @@ def _xlsx_compile(data: bytes, schema: dict[str, Any], payload: dict[str, Any], 
         raise DocumentError("XLSX_INVALID", "That Excel template could not be read.") from None
 
     normalised = _normalise_payload(schema, payload)
+    max_loop_blocks = 1000
     try:
         for sheet in workbook.worksheets:
-            # Work through the sheet's loops one at a time; each pass expands a
-            # single repeating row and leaves all other cells/formulas intact.
-            for _ in range(20):
+            # Expand every repeating row. There is no arbitrary block limit; a
+            # runaway template is stopped and reported instead of left partial.
+            for _ in range(max_loop_blocks + 1):
                 found: tuple[int, str] | None = None
                 for row in sheet.iter_rows():
                     for cell in row:
@@ -902,22 +1539,26 @@ def _xlsx_compile(data: bytes, schema: dict[str, Any], payload: dict[str, Any], 
                 if found is None:
                     break
                 row_index, list_name = found
-                if list_name not in normalised:
-                    break
                 items = normalised.get(list_name)
                 if not isinstance(items, list):
                     items = []
                 _xlsx_expand_loop(sheet, row_index, list_name, items)
-                # Continue scanning for a second repeating block on this sheet;
-                # the expanded row no longer contains loop tokens.
-                continue
+            else:
+                raise DocumentError(
+                    "XLSX_LOOP_LIMIT_EXCEEDED",
+                    "The spreadsheet has too many repeating blocks to expand safely.",
+                )
 
             for row in sheet.iter_rows():
                 for cell in row:
-                    if isinstance(cell.value, str) and not cell.value.startswith("="):
-                        if _LOOP_FIELD.search(cell.value):
-                            continue
-                        cell.value = _xlsx_fill_cell(cell.value, normalised)
+                    if not isinstance(cell.value, str) or cell.value.startswith("="):
+                        continue
+                    if _LOOP_FIELD.search(cell.value):
+                        raise DocumentError(
+                            "XLSX_UNRESOLVED_TOKEN",
+                            "A repeating row in the spreadsheet could not be expanded.",
+                        )
+                    write_xlsx_cell(cell, _xlsx_fill_cell(cell.value, normalised))
         workbook.save(str(target))
     except DocumentError:
         raise
@@ -935,52 +1576,25 @@ def _pdf_compile(
 ) -> None:
     normalised = _normalise_payload(schema, payload)
     blueprint = schema.get("layout_blueprint_html")
-    if not isinstance(blueprint, str) or not blueprint:
+    layout_schema = dict(schema)
+    if not isinstance(blueprint, str) or not blueprint or "layout_pages" not in layout_schema:
         extracted = extract_pdf_schema(data)
+        layout_schema = {
+            **extracted,
+            **{key: value for key, value in schema.items() if key not in {"layout_blueprint_html", "layout_pages"}},
+        }
         blueprint = extracted.get("layout_blueprint_html") or "<p>{{content}}</p>"
-    populated = _render_text(blueprint, normalised)
+    populated = _render_html_text(blueprint, normalised)
     try:
         from weasyprint import HTML
 
         HTML(string=populated).write_pdf(str(target))
         return
     except Exception:
-        # WeasyPrint needs native Pango/Cairo. On hosts without them the same
-        # extracted content is compiled with ReportLab instead of failing the run.
-        _reportlab_pdf(normalised, target)
-
-
-def _reportlab_pdf(payload: dict[str, Any], target: Path) -> None:
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import letter
-    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
-
-    styles = getSampleStyleSheet()
-    body = ParagraphStyle(
-        "ManagedBody",
-        parent=styles["BodyText"],
-        fontSize=10,
-        leading=14,
-        textColor=colors.HexColor("#334155"),
-        spaceAfter=7,
-    )
-    content = str(payload.get("content") or "").strip()
-    if not content:
-        content = "\n\n".join(
-            f"{key}: {value}"
-            for key, value in payload.items()
-            if key not in {"loops"} and not isinstance(value, (dict, list))
-        )
-    story = [
-        Paragraph(
-            html.escape(part).replace("\n", "<br/>") or " ",
-            body,
-        )
-        for part in (content.split("\n\n") if content else ["Generated document"])
-    ]
-    story.append(Spacer(1, 4))
-    SimpleDocTemplate(str(target), pagesize=letter, margins=46).build(story)
+        # WeasyPrint needs native Pango/Cairo. The fallback renders the same
+        # headings, labels, paragraphs, tables and images; it never flattens
+        # the template into unrelated text.
+        render_pdf_layout_reportlab(layout_schema, normalised, target)
 
 
 def _json_replace(value: Any, payload: dict[str, Any]) -> Any:
@@ -1021,16 +1635,20 @@ def _json_compile(data: bytes, schema: dict[str, Any], payload: dict[str, Any], 
     if schema.get("schema_source") == "KEYS":
         output = _json_merge(template, normalised)
     else:
+        _reject_json_loops(_json_tokens(template))
         output = _json_replace(template, normalised)
     target.write_text(json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def custom_schema(fmt: str) -> dict[str, Any]:
     chosen = (fmt or "DOCX").upper()
-    if chosen == "XLSX":
+    if chosen in {"XLSX", "CSV"}:
         schema = _schema_from_tokens(["title", "headers", "rows"])
         schema["placeholders"][1]["type"] = "array"
         schema["placeholders"][2]["type"] = "array"
+    elif chosen == "PPTX":
+        schema = _schema_from_tokens(["title", "slides"])
+        schema["placeholders"][1]["type"] = "array"
     elif chosen == "JSON":
         schema = _schema_from_tokens(["title", "content"])
     else:
@@ -1067,15 +1685,23 @@ async def synthesize_custom_payload(
     instructions: str | None,
 ) -> tuple[dict[str, Any], bool, str | None]:
     chosen = fmt.upper()
-    shape = (
-        '{"title": "<short document title>", "subtitle": "<one line, optional>", '
-        '"content": "<the document body, as plain text paragraphs>"}'
-        if chosen in {"DOCX", "PDF"}
-        else '{"title": "<short workbook title>", "headers": ["<column name>", ...], '
-        '"rows": [["<cell value>", ...], ...]}'
-        if chosen == "XLSX"
-        else '{"title": "<short title>", "content": <structured JSON value>}'
-    )
+    if chosen in {"DOCX", "PDF", "HTML"}:
+        shape = (
+            '{"title": "<short document title>", "subtitle": "<one line, optional>", '
+            '"content": "<the document body, as plain text paragraphs>"}'
+        )
+    elif chosen in {"XLSX", "CSV"}:
+        shape = (
+            '{"title": "<short workbook title>", "headers": ["<column name>", ...], '
+            '"rows": [["<cell value>", ...], ...]}'
+        )
+    elif chosen == "PPTX":
+        shape = (
+            '{"title": "<short presentation title>", "slides": [{"title": "<slide title>", '
+            '"items": ["<point>", ...]}]}'
+        )
+    else:
+        shape = '{"title": "<short title>", "content": <structured JSON value>}'
     prompt = (
         "Create the data for a document from the workflow facts below. Return ONE "
         "JSON object only. Do not invent facts.\n"
@@ -1104,16 +1730,32 @@ async def synthesize_custom_payload(
             # The answer is the prompt's example, not this case's data: compile
             # the grounded fallback below instead of an empty table.
             raise LlmUnavailable("OLLAMA_PLACEHOLDER_ANSWER")
+        # Validate deterministically before any compiler sees the answer.
+        validate_custom_payload(chosen, payload)
         return payload, True, llm.model_name
     except LlmUnavailable:
         case = context.get("case") if isinstance(context.get("case"), dict) else {}
         content = "\n\n".join(f"{key}: {value}" for key, value in case.items())
         fallback: dict[str, Any] = {"title": "Case document", "content": content}
-        if chosen == "XLSX":
+        if chosen in {"XLSX", "CSV"}:
+            headers = list(case.keys())[:50]
+            rows = [list(case.values())[:50]]
+            if not headers:
+                headers = ["Note"]
+                rows = [["No case data supplied"]]
+            fallback = {"title": "Case data", "headers": headers, "rows": rows}
+        elif chosen == "PPTX":
+            items = [f"{key}: {value}" for key, value in case.items()]
             fallback = {
-                "title": "Case data",
-                "headers": list(case.keys())[:50],
-                "rows": [list(case.values())[:50]],
+                "title": "Case document",
+                "slides": [
+                    {"title": "Case summary", "items": items or ["No case data supplied"]}
+                ],
+            }
+        elif chosen == "JSON":
+            fallback = {
+                "title": "Case document",
+                "content": case if case else {"note": "No case data supplied"},
             }
         return fallback, False, None
 
@@ -1125,60 +1767,21 @@ def compile_custom_document(
     chosen = (fmt or "DOCX").upper()
     if chosen not in DOCUMENT_FORMATS:
         raise DocumentError("UNSUPPORTED_DOCUMENT_FORMAT", f"Unsupported format: {chosen}")
+    validate_custom_payload(chosen, payload)
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
         if chosen == "DOCX":
-            import docx
-
-            document = docx.Document()
-            title = str(payload.get("title") or "Case document")
-            document.add_heading(title, level=0)
-            subtitle = str(payload.get("subtitle") or "")
-            if subtitle:
-                document.add_paragraph(subtitle)
-            for paragraph in str(payload.get("content") or "").split("\n\n"):
-                if paragraph.strip():
-                    document.add_paragraph(paragraph.strip())
-            document.save(str(target))
+            compile_rich_docx(payload, target, default_title="Case document")
         elif chosen == "XLSX":
-            from openpyxl import Workbook
-            from openpyxl.styles import Font, PatternFill
-
-            workbook = Workbook()
-            sheet = workbook.active
-            sheet.title = "Document"
-            sheet.append([str(payload.get("title") or "Case data")])
-            sheet["A1"].font = Font(bold=True, size=14)
-            headers = payload.get("headers") or []
-            rows = payload.get("rows") or []
-            if isinstance(headers, list) and headers:
-                sheet.append([str(item) for item in headers])
-                for cell in sheet[2]:
-                    cell.font = Font(bold=True, color="FFFFFF")
-                    cell.fill = PatternFill("solid", fgColor="1F4E79")
-            if isinstance(rows, list):
-                for row in rows[:5000]:
-                    values = row if isinstance(row, list) else [row]
-                    sheet.append([item if isinstance(item, (int, float, str)) else str(item) for item in values])
-            workbook.save(str(target))
+            compile_custom_xlsx(payload, target)
         elif chosen == "PDF":
-            body = html.escape(str(payload.get("content") or "")).replace("\n", "<br/>")
-            title = html.escape(str(payload.get("title") or "Case document"))
-            page = (
-                '<!doctype html><html><head><meta charset="utf-8"/><style>'
-                "@page { size: A4; margin: 46pt; }"
-                "body { font-family: Helvetica, Arial, sans-serif; color: #1f2937; "
-                "font-size: 11pt; line-height: 1.5; }"
-                "h1 { color: #0f172a; font-size: 22pt; margin: 0 0 10pt; }"
-                "</style></head><body>"
-                f"<h1>{title}</h1><p>{body or '&nbsp;'}</p></body></html>"
-            )
-            try:
-                from weasyprint import HTML
-
-                HTML(string=page).write_pdf(str(target))
-            except Exception:
-                _reportlab_pdf(payload, target)
+            compile_rich_pdf(payload, target)
+        elif chosen == "HTML":
+            compile_custom_html(payload, target)
+        elif chosen == "CSV":
+            compile_custom_csv(payload, target)
+        elif chosen == "PPTX":
+            compile_custom_pptx(payload, target)
         else:
             target.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     except DocumentError:
@@ -1209,7 +1812,7 @@ def compile_document(
     target: Path,
 ) -> CompiledDocument:
     chosen = (fmt or "").upper()
-    if chosen not in DOCUMENT_FORMATS:
+    if chosen not in TEMPLATE_FORMATS:
         raise DocumentError("UNSUPPORTED_DOCUMENT_FORMAT", f"Unsupported format: {chosen}")
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -1219,6 +1822,10 @@ def compile_document(
             _xlsx_compile(template_data, schema, payload, target)
         elif chosen == "PDF":
             _pdf_compile(template_data, schema, payload, target)
+        elif chosen == "HTML":
+            normalised = _normalise_payload(schema, payload)
+            template_html = validate_html_template(template_data)
+            target.write_text(render_html_template(template_html, normalised), encoding="utf-8")
         else:
             _json_compile(template_data, schema, payload, target)
     except DocumentError:
@@ -1263,11 +1870,12 @@ def preview_document(
     """Plain text of a stored document, for an on-screen preview.
 
     The binary is read, never changed. The text is capped so a large file does
-    not flood the browser; `truncated` says whether the rest was left out.
+    not flood the browser; `truncated` says whether anything was left out.
     """
     chosen = (fmt or "").upper()
     if not data:
         raise DocumentError("DOCUMENT_EMPTY", "That file is empty.")
+    row_truncated = False
     try:
         if chosen == "DOCX":
             import docx
@@ -1291,6 +1899,7 @@ def preview_document(
                     for index, row in enumerate(sheet.iter_rows(values_only=True)):
                         if index >= 60:
                             parts.append("…")
+                            row_truncated = True
                             break
                         cells = ["" if value is None else str(value) for value in row]
                         if any(cell.strip() for cell in cells):
@@ -1299,7 +1908,7 @@ def preview_document(
                 workbook.close()
             text = "\n".join(parts)
         elif chosen == "PDF":
-            pages, _used = _pdf_text_fitz(data)
+            pages, _used = _pdf_text_pymupdf(data)
             if not pages:
                 pages = _pdf_text_pypdf(data)
             text = "\n".join(str(page.get("text") or "") for page in pages).strip()
@@ -1309,6 +1918,12 @@ def preview_document(
             except (UnicodeDecodeError, json.JSONDecodeError):
                 raise DocumentError("JSON_INVALID", "That JSON file could not be read.") from None
             text = json.dumps(value, ensure_ascii=False, indent=2)
+        elif chosen == "HTML":
+            text = html_preview_text(data)
+        elif chosen == "CSV":
+            text = data.decode("utf-8-sig", errors="replace")
+        elif chosen == "PPTX":
+            text = pptx_preview_text(data)
         else:
             raise DocumentError(
                 "UNSUPPORTED_DOCUMENT_FORMAT", f"Unsupported format: {chosen}"
@@ -1323,7 +1938,7 @@ def preview_document(
     return {
         "format": chosen,
         "text": text[:max_chars],
-        "truncated": len(text) > max_chars,
+        "truncated": row_truncated or len(text) > max_chars,
     }
 
 
@@ -1345,6 +1960,7 @@ __all__ = [
     "NAMING_AUTO",
     "NAMING_PATTERN",
     "SUGGESTED_FILENAME_KEY",
+    "TEMPLATE_FORMATS",
     "auto_document_name",
     "compile_custom_document",
     "compile_document",
