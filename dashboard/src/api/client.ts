@@ -10,6 +10,7 @@ import type {
   AuditVerification,
   DocumentScope,
   DocumentTemplate,
+  DocumentTemplatePreview,
   DocumentsResponse,
   GeneratedDocument,
   GeneratedDocumentPreview,
@@ -867,6 +868,16 @@ export async function previewGeneratedDocument(
 ): Promise<GeneratedDocumentPreview> {
   const payload = await request<{ preview: GeneratedDocumentPreview }>(
     `/api/documents/generated/${encodeURIComponent(documentId)}/preview`,
+  );
+  return payload.preview;
+}
+
+/** Plain text of one uploaded template, with its placeholders visible. */
+export async function previewDocumentTemplate(
+  templateId: string,
+): Promise<DocumentTemplatePreview> {
+  const payload = await request<{ preview: DocumentTemplatePreview }>(
+    `/api/documents/templates/${encodeURIComponent(templateId)}/preview`,
   );
   return payload.preview;
 }

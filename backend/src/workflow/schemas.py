@@ -501,7 +501,7 @@ NODE_CATALOGUE: list[NodeDefinition] = [
                 "outputFormat",
                 "File type",
                 "select",
-                options=["DOCX", "XLSX", "PDF", "JSON"],
+                options=["DOCX", "XLSX", "PDF", "JSON", "HTML", "CSV", "PPTX"],
                 default="DOCX",
             ),
             _f(

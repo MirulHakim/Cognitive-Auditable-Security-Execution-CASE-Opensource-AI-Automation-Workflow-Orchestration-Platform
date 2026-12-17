@@ -28,6 +28,7 @@ reportlab>=4.1.0        # PDF fallback when WeasyPrint's native libraries are ab
 openpyxl>=3.1.2         # Excel (.xlsx) Generation
 python-docx>=1.1.0      # Word (.docx) Generation
 docxtpl>=0.18.0         # Jinja placeholders/table loops in uploaded DOCX templates
+python-pptx>=1.0.0      # PowerPoint (.pptx) Generation
 weasyprint>=62.0        # HTML5 + CSS PDF rendering for uploaded PDF templates
 PyMuPDF>=1.24.0         # deterministic PDF block/text extraction
 pypdf>=4.0.0            # PDF text fallback for intake/document_reader

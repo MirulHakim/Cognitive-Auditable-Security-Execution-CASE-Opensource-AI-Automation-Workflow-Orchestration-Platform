@@ -363,11 +363,19 @@ def validate_business_rules(
             template_id = str(config.get("templateId") or "").strip()
             output_format = str(config.get("outputFormat") or "DOCX").upper()
             output_scope = str(config.get("outputScope") or "PERSONAL").upper()
-            if output_format not in {"DOCX", "XLSX", "PDF", "JSON"}:
+            if output_format not in {
+                "DOCX",
+                "XLSX",
+                "PDF",
+                "JSON",
+                "HTML",
+                "CSV",
+                "PPTX",
+            }:
                 issues.append(
                     _violation(
                         "document-format",
-                        "Choose DOCX, XLSX, PDF or JSON for this document.",
+                        "Choose DOCX, XLSX, PDF, JSON, HTML, CSV or PPTX for this document.",
                         step_id(step),
                     )
                 )

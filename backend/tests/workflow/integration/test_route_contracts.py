@@ -19,7 +19,7 @@ import io
 from typing import Any
 
 import docx
-import fitz
+import pymupdf
 import httpx
 import pytest
 from fastapi import FastAPI
@@ -111,7 +111,7 @@ def _docx_template() -> bytes:
 
 
 def _pdf_with_text() -> bytes:
-    document = fitz.open()
+    document = pymupdf.open()
     page = document.new_page()
     page.insert_text((72, 72), "Maintenance request for Jalan Ampang, level 3.")
     data = document.tobytes()
@@ -341,6 +341,36 @@ async def test_a_personal_template_can_be_deleted_only_once(
     again = await client.delete(f"/api/documents/templates/{template_id}")
     assert again.status_code == 404
     assert again.json()["error"]["code"] == "DOCUMENT_TEMPLATE_NOT_FOUND"
+
+
+async def test_an_html_template_can_be_uploaded_and_previewed(
+    client: httpx.AsyncClient,
+) -> None:
+    uploaded = await client.post(
+        "/api/documents/templates",
+        files={
+            "file": (
+                "invoice.html",
+                b"<html><body><h1>Invoice {{customer_name}}</h1></body></html>",
+                "text/html",
+            )
+        },
+        data={"scope": "PERSONAL"},
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    template = uploaded.json()["template"]
+    assert template["format"] == "HTML"
+    template_id = template["id"]
+
+    preview = await client.get(f"/api/documents/templates/{template_id}/preview")
+    assert preview.status_code == 200, preview.text
+    body = preview.json()["preview"]
+    assert body["templateId"] == template_id
+    assert body["format"] == "HTML"
+    assert "Invoice {{customer_name}}" in body["text"]
+
+    deleted = await client.delete(f"/api/documents/templates/{template_id}")
+    assert deleted.status_code == 200, deleted.text
 
 
 async def test_a_workspace_template_requires_an_admin_to_upload_or_delete(

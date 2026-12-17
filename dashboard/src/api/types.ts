@@ -364,7 +364,14 @@ export interface StepRun {
 
 /* ---------------- documents library ---------------- */
 
-export type DocumentFormat = "DOCX" | "XLSX" | "PDF" | "JSON";
+export type DocumentFormat =
+  | "DOCX"
+  | "XLSX"
+  | "PDF"
+  | "JSON"
+  | "HTML"
+  | "CSV"
+  | "PPTX";
 export type DocumentScope = "WORKSPACE" | "PERSONAL";
 
 export interface DocumentPlaceholder {
@@ -417,6 +424,17 @@ export interface GeneratedDocumentPreview {
   documentId: string;
   name: string | null;
   format: DocumentFormat;
+  text: string;
+  truncated: boolean;
+}
+
+/** Readable text of an uploaded template, with its placeholders visible. */
+export interface DocumentTemplatePreview {
+  templateId: string;
+  name: string | null;
+  format: DocumentFormat;
+  scope: DocumentScope;
+  sizeBytes: number;
   text: string;
   truncated: boolean;
 }

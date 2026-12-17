@@ -59,6 +59,10 @@ def template_to_json(row: dict[str, Any]) -> dict[str, Any]:
             else len(placeholders)
         ),
         "hasLayoutBlueprint": bool(row.get("layout_blueprint_html")),
+        "layoutSource": schema.get("layout_source"),
+        "layoutLimitations": list(schema.get("layout_limitations") or []),
+        "ocrPages": list(schema.get("ocr_pages") or []),
+        "tableCount": len(schema.get("tables") or []),
         "createdBy": row.get("created_by"),
         "createdAt": iso_utc(row.get("created_at")),
         "kind": "template",

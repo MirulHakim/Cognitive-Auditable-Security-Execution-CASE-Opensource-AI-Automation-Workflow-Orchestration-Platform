@@ -977,7 +977,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
                 ariaLabel="Output file type"
                 className="w-full"
                 disabled={Boolean(selectedTemplate) || !isCustomFormat}
-                options={["DOCX", "XLSX", "PDF", "JSON"].map((format) => ({
+                options={["DOCX", "XLSX", "PDF", "JSON", "HTML", "CSV", "PPTX"].map((format) => ({
                   value: format,
                   label: format,
                 }))}

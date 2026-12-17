@@ -148,7 +148,7 @@ export interface DocumentGeneratorConfig {
    */
   templateId?: string;
   templateName?: string;
-  outputFormat?: "DOCX" | "XLSX" | "PDF" | "JSON";
+  outputFormat?: "DOCX" | "XLSX" | "PDF" | "JSON" | "HTML" | "CSV" | "PPTX";
   outputScope?: "PERSONAL" | "WORKSPACE";
   filenamePattern?: string;
   instructions?: string;

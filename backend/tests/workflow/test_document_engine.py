@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import io
 import json
+import sys
+import types
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -23,12 +26,15 @@ from langgraph.checkpoint.memory import MemorySaver
 from src.ai_intent.llm import LlmUnavailable
 from src.audit.catalogue import find_forbidden_keys
 from src.security.models import CurrentUser, Role
+from src.standardization.utils import sha256_hex
 from src.workflow.document_engine import (
     DocumentError,
     compile_custom_document,
     compile_document,
     echoes_the_shape,
     extract_template_schema,
+    format_from_filename,
+    preview_document,
     store_file,
     synthesize_custom_payload,
 )
@@ -612,8 +618,62 @@ async def test_the_custom_xlsx_prompt_asks_for_real_values() -> None:
 
 
 @pytest.mark.anyio
+async def test_the_custom_xlsx_prompt_describes_multiple_worksheets() -> None:
+    payload = {
+        "title": "Complaint summary",
+        "sheets": [
+            {
+                "name": "Employees",
+                "headers": ["Complainant"],
+                "rows": [["A. Rahman"]],
+            }
+        ],
+    }
+    llm = _PayloadLlm(payload)
+
+    answer, used_ai, model = await synthesize_custom_payload(
+        llm, "XLSX", {"case": CASE}, "Use separate worksheets for each table."
+    )
+
+    assert answer == payload
+    assert used_ai is True
+    assert model == "payload-model"
+    prompt = llm.prompts[0]
+    assert '"sheets"' in prompt
+    assert '"name": "<worksheet name>"' in prompt
+    assert 'one object in "sheets" for each worksheet' in prompt
+    assert "different name" in prompt
+    assert "Do not return only the first worksheet." in prompt
+    assert "return three objects in \"sheets\"" in prompt
+    assert "Reminder: list every requested worksheet as its own object in \"sheets\"." in prompt
+    assert '"Column"' not in prompt
+    assert '"value"' not in prompt
+    assert "Use separate worksheets for each table." in prompt
+
+
+@pytest.mark.anyio
 async def test_a_custom_xlsx_answer_that_copies_the_example_falls_back() -> None:
     llm = _PayloadLlm({"title": "T", "headers": ["Column"], "rows": [["value"]]})
+
+    answer, used_ai, model = await synthesize_custom_payload(llm, "XLSX", {"case": CASE}, None)
+
+    assert used_ai is False
+    assert model is None
+    assert answer["headers"] == list(CASE.keys())
+    assert answer["rows"] == [list(CASE.values())]
+
+
+@pytest.mark.anyio
+async def test_a_multisheet_xlsx_answer_that_copies_the_example_falls_back() -> None:
+    llm = _PayloadLlm(
+        {
+            "title": "T",
+            "sheets": [
+                {"name": "Employees", "headers": ["Column"], "rows": [["value"]]},
+                {"name": "Summary", "headers": ["Header", "Value"], "rows": []},
+            ],
+        }
+    )
 
     answer, used_ai, model = await synthesize_custom_payload(llm, "XLSX", {"case": CASE}, None)
 
@@ -640,6 +700,41 @@ def test_echoes_the_shape_only_matches_the_example_words() -> None:
     assert echoes_the_shape({"headers": ["Column", "Complainant"]}) is False
     assert echoes_the_shape({"headers": []}) is False
     assert echoes_the_shape({"title": "Column"}) is False
+    assert echoes_the_shape({"sheets": [{"name": "One", "headers": ["Column"]}]}) is True
+    assert (
+        echoes_the_shape(
+            {
+                "sheets": [
+                    {"name": "One", "headers": ["Column"], "rows": [["value"]]},
+                    {"name": "Two", "headers": ["Field", "Value"], "rows": []},
+                ]
+            }
+        )
+        is True
+    )
+    assert (
+        echoes_the_shape(
+            {
+                "sheets": [
+                    {"name": "One", "headers": ["Column"]},
+                    {"name": "Two", "headers": ["Complainant"]},
+                ]
+            }
+        )
+        is False
+    )
+    assert (
+        echoes_the_shape(
+            {
+                "sheets": [
+                    {"name": "One", "headers": []},
+                    {"name": "Two", "headers": ["Header"]},
+                ]
+            }
+        )
+        is True
+    )
+    assert echoes_the_shape({"sheets": [{"name": "One"}]}) is False
 
 
 def test_a_custom_docx_compiles_its_title_and_paragraphs(tmp_path: Path) -> None:
@@ -671,3 +766,298 @@ def test_a_custom_xlsx_compiles_its_headers_and_rows(tmp_path: Path) -> None:
     assert sheet.cell(row=2, column=2).value == "Issue"
     assert sheet.cell(row=3, column=1).value == "A. Rahman"
     assert sheet.cell(row=3, column=2).value == "blocked drain"
+
+
+def test_a_custom_pdf_compiles_its_content_to_a_readable_pdf(tmp_path: Path) -> None:
+    payload = {
+        "title": "Complaint report",
+        "subtitle": "A. Rahman",
+        "content": "A. Rahman reported a blocked drain.",
+    }
+    target = tmp_path / "custom.pdf"
+
+    compiled = compile_custom_document(fmt="PDF", payload=payload, target=target)
+
+    data = target.read_bytes()
+    assert data.startswith(b"%PDF")
+    assert compiled.path == target
+    assert compiled.file_name == "custom.pdf"
+    assert compiled.format == "PDF"
+    assert compiled.mime_type == "application/pdf"
+    assert compiled.size == len(data)
+    assert compiled.document_hash == sha256_hex(data)
+    preview = preview_document("PDF", data)
+    assert preview["format"] == "PDF"
+    assert "blocked drain" in preview["text"]
+
+
+def test_custom_pdf_fallback_keeps_title_when_weasyprint_is_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _UnavailableHtml:
+        def __init__(self, *args, **kwargs) -> None:
+            raise RuntimeError("WeasyPrint is unavailable")
+
+    monkeypatch.setitem(
+        sys.modules, "weasyprint", types.SimpleNamespace(HTML=_UnavailableHtml)
+    )
+    payload = {
+        "title": "Complaint report",
+        "content": "A. Rahman reported a blocked drain.",
+    }
+    target = tmp_path / "fallback.pdf"
+
+    compiled = compile_custom_document(fmt="PDF", payload=payload, target=target)
+
+    data = target.read_bytes()
+    assert data.startswith(b"%PDF")
+    assert compiled.document_hash == sha256_hex(data)
+    text = preview_document("PDF", data)["text"]
+    assert "Complaint report" in text
+    assert "A. Rahman reported a blocked drain." in text
+
+
+def test_a_custom_json_compiles_structured_content(tmp_path: Path) -> None:
+    payload = {
+        "title": "Complaint summary",
+        "content": {"complainant": "A. Rahman", "issues": ["blocked drain"]},
+    }
+    target = tmp_path / "custom.json"
+
+    compiled = compile_custom_document(fmt="JSON", payload=payload, target=target)
+
+    data = target.read_bytes()
+    assert json.loads(data.decode("utf-8")) == payload
+    assert compiled.path == target
+    assert compiled.file_name == "custom.json"
+    assert compiled.format == "JSON"
+    assert compiled.mime_type == "application/json"
+    assert compiled.size == len(data)
+    assert compiled.document_hash == sha256_hex(data)
+    preview = preview_document("JSON", data)
+    assert preview["format"] == "JSON"
+    assert "blocked drain" in preview["text"]
+
+
+_WORD_XML = (
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+    '<w:body><w:p><w:r><w:t>{{name}}</w:t></w:r></w:p></w:body></w:document>'
+)
+
+
+def _docx_zip(entries: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in entries.items():
+            archive.writestr(name, content)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("fmt", "filename", "data"),
+    [
+        ("DOCX", "fake.docx", b"plain text, not an Office package"),
+        ("XLSX", "fake.xlsx", b"%PDF-1.4 not a workbook"),
+        ("PDF", "fake.pdf", b"PK\x03\x04 not a pdf"),
+        ("JSON", "fake.json", b"plain text, not json"),
+        ("JSON", "binary.json", b"\x00\x01\x02"),
+        ("HTML", "fake.html", b"plain text, not html"),
+    ],
+)
+def test_upload_rejects_files_with_a_wrong_signature(
+    fmt: str, filename: str, data: bytes
+) -> None:
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema(fmt, data, filename)
+    assert error.value.code == "DOCUMENT_SIGNATURE_INVALID"
+    assert error.value.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "filename",
+    ["invoice.docm", "invoice.dotm", "invoice.xlsm", "invoice.xltm", "invoice.pptm"],
+)
+def test_macro_enabled_template_extensions_are_rejected(filename: str) -> None:
+    with pytest.raises(DocumentError) as error:
+        format_from_filename(filename)
+    assert error.value.code == "DOCUMENT_MACRO_REJECTED"
+
+
+def test_docx_with_a_vba_project_is_rejected() -> None:
+    data = _docx_zip(
+        {
+            "word/document.xml": _WORD_XML.encode(),
+            "word/vbaProject.bin": b"macro payload",
+        }
+    )
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema("DOCX", data, "invoice.docx")
+    assert error.value.code == "DOCUMENT_MACRO_REJECTED"
+
+
+def test_xlsx_with_macro_enabled_content_type_is_rejected() -> None:
+    data = _docx_zip(
+        {
+            "[Content_Types].xml": (
+                b'<Types><Override PartName="/xl/workbook.xml" '
+                b'ContentType="application/vnd.ms-excel.sheet.macroEnabled.main+xml"/></Types>'
+            ),
+            "xl/workbook.xml": b"<workbook/>",
+        }
+    )
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema("XLSX", data, "invoice.xlsx")
+    assert error.value.code == "DOCUMENT_MACRO_REJECTED"
+
+
+def test_archive_with_too_many_parts_is_rejected() -> None:
+    entries = {"word/document.xml": _WORD_XML.encode()}
+    for index in range(2000):
+        entries[f"word/extra{index}.xml"] = b"<x/>"
+    data = _docx_zip(entries)
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema("DOCX", data, "invoice.docx")
+    assert error.value.code == "DOCUMENT_ARCHIVE_TOO_MANY_FILES"
+
+
+def test_archive_that_unpacks_beyond_the_size_limit_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("src.workflow.document_engine.MAX_UNPACKED_BYTES", 1024)
+    data = _docx_zip({"word/document.xml": (_WORD_XML + " " + "A" * 1500).encode()})
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema("DOCX", data, "invoice.docx")
+    assert error.value.code == "DOCUMENT_ARCHIVE_TOO_LARGE"
+    assert error.value.status_code == 413
+
+
+def test_archive_with_an_unsafe_compression_ratio_is_rejected() -> None:
+    data = _docx_zip({"word/document.xml": b"{{name}}" + b"A" * 200_000})
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema("DOCX", data, "invoice.docx")
+    assert error.value.code == "DOCUMENT_ARCHIVE_COMPRESSION_RATIO"
+
+
+class _FakeInfo:
+    def __init__(self, real: zipfile.ZipInfo) -> None:
+        self.filename = real.filename
+        self.file_size = 1
+        self.compress_size = real.compress_size
+        self._directory = real.is_dir()
+
+    def is_dir(self) -> bool:
+        return self._directory
+
+
+class _HeaderLyingArchive:
+    """Wraps a real ZIP and reports tiny sizes in its headers."""
+
+    def __init__(self, inner: zipfile.ZipFile) -> None:
+        self._inner = inner
+        self._real = {info.filename: info for info in inner.infolist()}
+
+    def __enter__(self) -> "_HeaderLyingArchive":
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        self._inner.close()
+        return False
+
+    def infolist(self) -> list[_FakeInfo]:
+        return [_FakeInfo(info) for info in self._inner.infolist()]
+
+    def open(self, item: str | zipfile.ZipInfo) -> Any:
+        name = item if isinstance(item, str) else item.filename
+        return self._inner.open(self._real[name])
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+def _lie_about_zip_sizes(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = zipfile.ZipFile
+
+    def factory(*args: Any, **kwargs: Any) -> _HeaderLyingArchive:
+        return _HeaderLyingArchive(original(*args, **kwargs))
+
+    monkeypatch.setattr("src.workflow.document_engine.zipfile.ZipFile", factory)
+
+
+def test_actual_compressed_bytes_reject_a_forged_docx_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _lie_about_zip_sizes(monkeypatch)
+    data = _docx_zip({"word/document.xml": b"{{name}}" + b"A" * 200_000})
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema("DOCX", data, "invoice.docx")
+    assert error.value.code == "DOCUMENT_ARCHIVE_COMPRESSION_RATIO"
+
+
+def test_directory_like_part_with_payload_is_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _lie_about_zip_sizes(monkeypatch)
+    data = _docx_zip(
+        {
+            "word/document.xml": _WORD_XML.encode(),
+            "word/": b"A" * 200_000,
+        }
+    )
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema("DOCX", data, "invoice.docx")
+    assert error.value.code == "DOCUMENT_ARCHIVE_COMPRESSION_RATIO"
+
+
+def test_actual_unpacked_bytes_reject_a_forged_xlsx_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("src.workflow.document_engine.MAX_UNPACKED_BYTES", 1024)
+    _lie_about_zip_sizes(monkeypatch)
+    workbook = Workbook()
+    workbook.active["A1"] = "x" * 50
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema("XLSX", buffer.getvalue(), "invoice.xlsx")
+    assert error.value.code == "DOCUMENT_ARCHIVE_TOO_LARGE"
+    assert error.value.status_code == 413
+
+
+def test_actual_compressed_bytes_reject_a_forged_xlsx_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _lie_about_zip_sizes(monkeypatch)
+    data = _docx_zip({"xl/worksheets/sheet1.xml": b"<x>" + b"A" * 200_000})
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema("XLSX", data, "invoice.xlsx")
+    assert error.value.code == "DOCUMENT_ARCHIVE_COMPRESSION_RATIO"
+
+
+@pytest.mark.parametrize(
+    ("fmt", "filename"),
+    [("DOCX", "corrupt.docx"), ("XLSX", "corrupt.xlsx")],
+)
+def test_corrupt_office_package_returns_an_invalid_error(
+    fmt: str, filename: str
+) -> None:
+    data = b"PK\x03\x04" + b"not a readable zip central directory"
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema(fmt, data, filename)
+    assert error.value.code == f"{fmt}_INVALID"
+    assert error.value.status_code == 422
+
+
+@pytest.mark.anyio
+async def test_rejected_template_upload_stores_nothing(managed: Path) -> None:
+    repo = _Repo()
+    service = DocumentService(repo, _Llm())
+    for filename, data in (
+        ("invoice.docm", b"PK\x03\x04macro"),
+        ("invoice.docx", b"not an office package"),
+    ):
+        with pytest.raises(DocumentError):
+            await service.upload_template(
+                _user(), filename=filename, data=data, scope="PERSONAL"
+            )
+    assert repo.templates == {}
+    assert [path for path in managed.rglob("*") if path.is_file()] == []

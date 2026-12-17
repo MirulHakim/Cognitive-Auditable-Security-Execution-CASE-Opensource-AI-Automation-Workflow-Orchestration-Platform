@@ -600,6 +600,7 @@ def _ocr_scanned_pdf(data: bytes, page_texts: list[str]) -> dict[str, Any]:
         raise FileReadError("PDF_UNREADABLE", "That PDF could not be read.") from None
 
     texts: list[str] = []
+    page_outputs: list[str] = []
     scores: list[float] = []
     language = ""
     requested = ""
@@ -616,6 +617,7 @@ def _ocr_scanned_pdf(data: bytes, page_texts: list[str]) -> dict[str, Any]:
             existing = str(page_texts[index] or "") if index < len(page_texts) else ""
             if existing.strip():
                 texts.append(existing.strip())
+                page_outputs.append(existing.strip())
                 continue
             timeout = 0.0
             if deadline is not None:
@@ -633,9 +635,11 @@ def _ocr_scanned_pdf(data: bytes, page_texts: list[str]) -> dict[str, Any]:
                     "PDF_UNREADABLE", "That PDF could not be read."
                 ) from None
             if pixmap is None:
+                page_outputs.append("")
                 continue
             ocr = _ocr_image(pixmap.tobytes("png"), timeout_seconds=timeout)
             text = str(ocr.get("text") or "").strip()
+            page_outputs.append(text)
             if text:
                 texts.append(text)
             if ocr.get("confidence") is not None:
@@ -651,6 +655,7 @@ def _ocr_scanned_pdf(data: bytes, page_texts: list[str]) -> dict[str, Any]:
 
     return {
         "text": "\n".join(texts),
+        "page_texts": page_outputs,
         "pages": pages,
         "confidence": round(sum(scores) / len(scores), 2) if scores else None,
         "language": language,

@@ -25,6 +25,7 @@ import {
   downloadDocument,
   errorMessage,
   listDocuments,
+  previewDocumentTemplate,
   previewGeneratedDocument,
   testGenerateDocument,
   uploadDocumentTemplate,
@@ -33,6 +34,7 @@ import type {
   DocumentFormat,
   DocumentScope,
   DocumentTemplate,
+  DocumentTemplatePreview,
   DocumentsResponse,
   GeneratedDocument,
   GeneratedDocumentPreview,
@@ -46,9 +48,12 @@ const FORMAT_STYLE: Record<DocumentFormat, string> = {
   XLSX: "border-success/30 bg-success/10 text-success",
   PDF: "border-danger/30 bg-danger/10 text-danger",
   JSON: "border-warning/30 bg-warning/10 text-warning",
+  HTML: "border-purple-400/30 bg-purple-400/10 text-purple-300",
+  CSV: "border-emerald-400/30 bg-emerald-400/10 text-emerald-300",
+  PPTX: "border-orange-400/30 bg-orange-400/10 text-orange-300",
 };
 
-const FORMATS: DocumentFormat[] = ["DOCX", "XLSX", "PDF", "JSON"];
+const FORMATS: DocumentFormat[] = ["DOCX", "XLSX", "PDF", "JSON", "HTML", "CSV", "PPTX"];
 
 function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -92,6 +97,10 @@ const DocumentsView: React.FC = () => {
   const [formatFilter, setFormatFilter] = useState<FormatFilter>("ALL");
   const [uploadOpen, setUploadOpen] = useState(false);
   const [testTemplate, setTestTemplate] = useState<DocumentTemplate | null>(null);
+  const [templateToPreview, setTemplateToPreview] = useState<DocumentTemplate | null>(null);
+  const [templatePreview, setTemplatePreview] = useState<DocumentTemplatePreview | null>(null);
+  const [templatePreviewLoading, setTemplatePreviewLoading] = useState(false);
+  const [templatePreviewError, setTemplatePreviewError] = useState<string | null>(null);
   const [templateToDelete, setTemplateToDelete] = useState<DocumentTemplate | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [downloading, setDownloading] = useState<string | null>(null);
@@ -194,6 +203,26 @@ const DocumentsView: React.FC = () => {
     setPreviewError(null);
   };
 
+  const openTemplatePreview = async (template: DocumentTemplate) => {
+    setTemplateToPreview(template);
+    setTemplatePreview(null);
+    setTemplatePreviewError(null);
+    setTemplatePreviewLoading(true);
+    try {
+      setTemplatePreview(await previewDocumentTemplate(template.id));
+    } catch (error) {
+      setTemplatePreviewError(errorMessage(error));
+    } finally {
+      setTemplatePreviewLoading(false);
+    }
+  };
+
+  const closeTemplatePreview = () => {
+    setTemplateToPreview(null);
+    setTemplatePreview(null);
+    setTemplatePreviewError(null);
+  };
+
   const confirmDeleteDocument = async () => {
     if (!documentToDelete || deletingDocument) return;
     setDeletingDocument(true);
@@ -236,11 +265,11 @@ const DocumentsView: React.FC = () => {
             <h1 className="text-lg font-bold tracking-tight sm:text-xl">Documents</h1>
             <span className="inline-flex items-center gap-1 rounded-full border border-accent-primary/20 bg-accent-primary/10 px-2.5 py-0.5 text-[10px] font-mono font-medium text-accent-primary">
               <FiFileText className="h-3 w-3" />
-              4 formats
+              7 formats
             </span>
           </div>
           <p className="mt-1 max-w-2xl text-xs text-muted">
-            Upload DOCX, XLSX, PDF or JSON templates. CASE extracts their
+            Upload DOCX, XLSX, PDF, JSON or HTML templates. CASE extracts their
             placeholders, then workflows fill them with structured AI data.
           </p>
         </div>
@@ -498,6 +527,15 @@ const DocumentsView: React.FC = () => {
                   </button>
                   <button
                     type="button"
+                    onClick={() => void openTemplatePreview(template)}
+                    title="Preview template"
+                    aria-label={`Preview ${template.name}`}
+                    className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-subtle px-2 text-[11px] text-secondary hover:bg-surface-hover"
+                  >
+                    <FiEye className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => void download("templates", template)}
                     disabled={downloading === template.id}
                     title="Download template"
@@ -656,14 +694,30 @@ const DocumentsView: React.FC = () => {
       />
 
       {documentToPreview && (
-        <PreviewDocumentModal
-          item={documentToPreview}
+        <PreviewModal
+          title={documentToPreview.name}
+          meta={`${documentToPreview.format} · ${formatBytes(documentToPreview.sizeBytes)} · ${
+            documentToPreview.templateName || "Custom document"
+          }`}
+          testId="document-preview-overlay"
           preview={preview}
           loading={previewLoading}
           error={previewError}
           downloading={downloading === documentToPreview.id}
           onDownload={() => void download("generated", documentToPreview)}
           onClose={closePreview}
+        />
+      )}
+
+      {templateToPreview && (
+        <PreviewModal
+          title={templateToPreview.name}
+          meta={`${templateToPreview.format} · ${formatBytes(templateToPreview.sizeBytes)} · Template`}
+          testId="template-preview-overlay"
+          preview={templatePreview}
+          loading={templatePreviewLoading}
+          error={templatePreviewError}
+          onClose={closeTemplatePreview}
         />
       )}
 
@@ -691,15 +745,17 @@ const DocumentsView: React.FC = () => {
 /* Preview                                                             */
 /* ------------------------------------------------------------------ */
 
-const PreviewDocumentModal: React.FC<{
-  item: GeneratedDocument;
-  preview: GeneratedDocumentPreview | null;
+const PreviewModal: React.FC<{
+  title: string;
+  meta: string;
+  testId: string;
+  preview: Pick<GeneratedDocumentPreview, "text" | "truncated"> | null;
   loading: boolean;
   error: string | null;
-  downloading: boolean;
-  onDownload: () => void;
+  downloading?: boolean;
+  onDownload?: () => void;
   onClose: () => void;
-}> = ({ item, preview, loading, error, downloading, onDownload, onClose }) => {
+}> = ({ title, meta, testId, preview, loading, error, downloading = false, onDownload, onClose }) => {
   useEffect(() => {
     const handleKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
@@ -710,23 +766,20 @@ const PreviewDocumentModal: React.FC<{
 
   return (
     <div
-      data-testid="document-preview-overlay"
+      data-testid={testId}
       onClick={onClose}
       className="fixed inset-0 z-50 flex items-end justify-center bg-background/80 p-0 backdrop-blur-sm sm:items-center sm:p-4"
     >
       <div
         role="dialog"
-        aria-label={`Preview ${item.name}`}
+        aria-label={`Preview ${title}`}
         onClick={(event) => event.stopPropagation()}
         className="flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-subtle bg-surface shadow-2xl sm:max-w-2xl sm:rounded-2xl"
       >
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-subtle p-4">
           <div className="min-w-0">
-            <h2 className="truncate text-sm font-semibold text-primary">{item.name}</h2>
-            <p className="mt-0.5 text-[11px] text-muted">
-              {item.format} · {formatBytes(item.sizeBytes)} ·{" "}
-              {item.templateName || "Custom document"}
-            </p>
+            <h2 className="truncate text-sm font-semibold text-primary">{title}</h2>
+            <p className="mt-0.5 text-[11px] text-muted">{meta}</p>
           </div>
           <button
             type="button"
@@ -768,15 +821,17 @@ const PreviewDocumentModal: React.FC<{
           >
             Close
           </button>
-          <button
-            type="button"
-            onClick={onDownload}
-            disabled={downloading}
-            className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-accent-primary/30 px-3 text-xs font-semibold text-accent-primary hover:bg-accent-primary/10 disabled:opacity-50"
-          >
-            <FiDownload className="h-3.5 w-3.5" />
-            {downloading ? "Preparing…" : "Download"}
-          </button>
+          {onDownload && (
+            <button
+              type="button"
+              onClick={onDownload}
+              disabled={downloading}
+              className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-accent-primary/30 px-3 text-xs font-semibold text-accent-primary hover:bg-accent-primary/10 disabled:opacity-50"
+            >
+              <FiDownload className="h-3.5 w-3.5" />
+              {downloading ? "Preparing…" : "Download"}
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -844,7 +899,7 @@ const UploadTemplateModal: React.FC<{
           <div>
             <h2 className="text-sm font-semibold text-primary">Upload template</h2>
             <p className="mt-0.5 text-[11px] text-muted">
-              DOCX, XLSX, PDF or JSON · 15 MB max
+              DOCX, XLSX, PDF, JSON or HTML · 15 MB max
             </p>
           </div>
           <button
@@ -862,7 +917,7 @@ const UploadTemplateModal: React.FC<{
           <input
             ref={inputRef}
             type="file"
-            accept=".docx,.xlsx,.pdf,.json"
+            accept=".docx,.xlsx,.pdf,.json,.html"
             className="hidden"
             onChange={(event) => {
               const chosen = event.target.files?.[0] ?? null;

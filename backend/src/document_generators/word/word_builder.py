@@ -11,7 +11,7 @@ def generate_word_safely(data) -> str:
     # 🛡️ Directory Lock Security Check
     script_dir = Path(__file__).parent.resolve()
     clean_filename = Path(data.filename).name
-    if not clean_filename.endswith(".docx"):
+    if not clean_filename.lower().endswith(".docx"):
         clean_filename += ".docx"
 
     target_path = (script_dir / clean_filename).resolve()

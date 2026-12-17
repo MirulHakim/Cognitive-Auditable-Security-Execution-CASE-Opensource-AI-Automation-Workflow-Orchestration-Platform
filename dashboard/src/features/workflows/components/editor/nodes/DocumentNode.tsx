@@ -38,7 +38,7 @@ interface DocumentConfig {
   templateFormat?: "PDF" | "Word";
   templateId?: string;
   templateName?: string;
-  outputFormat?: "DOCX" | "XLSX" | "PDF" | "JSON";
+  outputFormat?: "DOCX" | "XLSX" | "PDF" | "JSON" | "HTML" | "CSV" | "PPTX";
   outputScope?: "PERSONAL" | "WORKSPACE";
   filenamePattern?: string;
   title?: string;

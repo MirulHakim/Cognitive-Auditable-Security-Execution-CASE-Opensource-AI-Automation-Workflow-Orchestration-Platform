@@ -184,7 +184,14 @@ run before it moves.
   names) and stores the reading under `input["intake.<step-id>"]`. A dashboard
   run without channel attachments still pauses at intake for an upload as before.
 
-## 4. Document generation (`workflow/documents.py`)
+## 4. Document generation (`workflow/document_engine.py`, `workflow/document_service.py`, `workflow/documents.py`)
+
+See [`DOCUMENT_GENERATOR.md`](DOCUMENT_GENERATOR.md) for the multi-format Document
+Generator: managed DOCX/XLSX/PDF/JSON/HTML templates, rich custom DOCX/PDF/HTML,
+multi-sheet XLSX, CSV, PPTX, PDF layout extraction and fallback rules, OCR for
+scanned PDF templates, HTML sanitisation, error codes and migration 023.
+
+The legacy `documents.py` path below is unchanged:
 
 * A `document` step drafts its body with `generate_body` (the shared
   `ai_intent/content.py`) from the case input, the step's instruction and the

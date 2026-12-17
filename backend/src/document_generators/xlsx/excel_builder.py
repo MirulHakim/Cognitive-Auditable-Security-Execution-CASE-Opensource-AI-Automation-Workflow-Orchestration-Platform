@@ -11,7 +11,7 @@ def generate_excel_safely(data) -> str:
     # 🛡️ Directory Lock Security Check
     script_dir = Path(__file__).parent.resolve()
     clean_filename = Path(data.filename).name
-    if not clean_filename.endswith(".xlsx"):
+    if not clean_filename.lower().endswith(".xlsx"):
         clean_filename += ".xlsx"
 
     target_path = (script_dir / clean_filename).resolve()
@@ -57,21 +57,16 @@ def generate_excel_safely(data) -> str:
         # Add Data Rows
         for row_idx, row_values in enumerate(sheet_data.rows, start=start_row + 1):
             for col_idx, val in enumerate(row_values, start=1):
-                # Try parsing numeric values so Excel handles them as numbers rather than strings
-                try:
-                    if "." in str(val):
-                        val_to_write = float(val)
-                    else:
-                        val_to_write = int(val)
-                except ValueError:
-                    val_to_write = val
+                # Strings stay strings: "00123" and "45.50" keep their leading
+                # zeros and decimal formatting. Only real numbers become numeric cells.
+                val_to_write = val
 
                 cell = ws.cell(row=row_idx, column=col_idx, value=val_to_write)
                 cell.font = data_font
                 cell.border = thin_border
-                
+
                 # Align numbers right, text left
-                if isinstance(val_to_write, (int, float)):
+                if isinstance(val_to_write, (int, float)) and not isinstance(val_to_write, bool):
                     cell.alignment = Alignment(horizontal="right")
                 else:
                     cell.alignment = Alignment(horizontal="left")
