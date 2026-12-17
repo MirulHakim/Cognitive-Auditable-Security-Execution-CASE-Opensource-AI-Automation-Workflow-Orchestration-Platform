@@ -79,6 +79,37 @@ and upload hint; the workflow editor's `document` node lists all seven
 `CONFIG_RULES` accept the new formats; any other format is rejected with
 `document-format`.
 
+### Template upload security limits
+
+Uploads are checked before a file is stored or parsed. The upload route reads at
+most `MAX_TEMPLATE_BYTES` (15 MB) and rejects larger files with
+`DOCUMENT_TOO_LARGE` (413); the document service also enforces the configured
+`MAX_UPLOAD_BYTES` limit (default 15 MB).
+
+* **File signatures:** DOCX and XLSX uploads must start with the ZIP local-file
+  header `PK\x03\x04`; PDF uploads must start with `%PDF-`. JSON and HTML
+  uploads must be UTF-8 text without NUL bytes; JSON must start with `{` or `[`,
+  and HTML must start with `<`. Other content returns
+  `DOCUMENT_SIGNATURE_INVALID`.
+* **Macro rejection:** macro-enabled extensions (`docm`, `dotm`, `xlsm`, `xltm`,
+  `xlsb`, `xlam`, `pptm`, `potm`, `ppsm`, `sldm`, `ppam`) are rejected with
+  `DOCUMENT_MACRO_REJECTED`. Inside DOCX/XLSX archives, any part whose name
+  contains `vbaproject` or ends with `.vba` is rejected. `[Content_Types].xml`
+  is also rejected if it contains `macroenabled` or `vbaproject`
+  (case-insensitive).
+* **Archive limits:** a DOCX/XLSX archive may contain at most 2000 parts
+  (`DOCUMENT_ARCHIVE_TOO_MANY_FILES`), expand to at most 100 MB
+  (`DOCUMENT_ARCHIVE_TOO_LARGE`, 413), and may not exceed a 100:1 compression
+  ratio (`DOCUMENT_ARCHIVE_COMPRESSION_RATIO`). The service checks the declared
+  ZIP sizes first as an early guard, then streams every part to count actual
+  decompressed bytes, so forged ZIP headers cannot hide an oversized or
+  high-ratio archive. Directory-like parts with data are counted too. Corrupt
+  Office packages return `DOCX_INVALID` or `XLSX_INVALID`.
+* **Content safety:** HTML and image validation rules are described in
+  `HTML custom output and HTML templates` below. Values filled into DOCX/XLSX
+  templates are escaped or kept as literal text, as described in
+  `Placeholders and repeating blocks` and `Multi-sheet XLSX`.
+
 ## 4. Placeholders and repeating blocks
 
 * Placeholders use `{{key}}` (nested keys such as `{{customer.name}}` use dots;
@@ -236,20 +267,31 @@ All custom payloads are validated before compilation
 
 * Without `sheets`, the legacy shape `{title, headers, rows}` produces one sheet
   named `Document` (string-only rows).
-* `sheets` is required non-empty when present, at most 50 sheets. Sheet names:
-  1–31 chars, no `[]:*?/\`, no leading/trailing apostrophe, unique
-  case-insensitively (`XLSX_SHEET_NAME_INVALID`, `XLSX_SHEET_NAME_DUPLICATE`,
-  `XLSX_INVALID`).
+* `sheets` must be a non-empty list of sheet objects when present, with at most
+  50 sheets. Each object uses `name` (or `sheetName`) as its required worksheet
+  name, trimmed and 1–31 characters. Names cannot contain `[]:*?/\`, cannot
+  start or end with an apostrophe `'`, and must be unique case-insensitively.
+  Invalid names return `XLSX_SHEET_NAME_INVALID`; duplicate names return
+  `XLSX_SHEET_NAME_DUPLICATE`.
+* `headers` is a list (default empty) and must be a list when provided; each
+  value becomes text. `columns` is optional; each entry is a type name or an
+  object with `type`, optional `format` and optional `header`/`name`. `rows` is
+  a list of row lists (default empty), with at most 5000 data rows per sheet.
+  A non-object sheet, bad headers/columns/rows shape, empty `sheets`, too many
+  sheets or more than 5000 rows returns `XLSX_INVALID`. Every row must be a
+  list; cell
+  type conversion failures return `XLSX_INVALID_DATA`. Optional sheet `title`
+  must be text.
 * Column types: `string`/`text`/`auto` (preserves strings, numbers and dates),
   `number`/`numeric`/`float`/`integer`/`int` (rejects non-numeric with
   `XLSX_INVALID_DATA`), `boolean`/`bool` (`true`/`false`), `date`/`datetime`
   (ISO strings or date values). A cell can force a type with
-  `{"value": ..., "type": "number"}`.
+  `{"value": ..., "type": "number"}`. Ordinary string values stay text, so
+  identifiers such as `00123` keep their leading zeros.
 * The compiler applies headers, title row, bold blue header fill, borders,
   freeze panes, auto-filter, column widths, formats and alignments. Empty sheets
   are created; a lone sheet uses `title` as the sheet heading, multiple sheets
-  use each sheet's own `title`. A sheet holds at most 5000 data rows
-  (`XLSX_INVALID` above that). Dict/list cells in text columns become JSON text;
+  use each sheet's own `title`. Dict/list cells in text columns become JSON text;
   title, header and data strings that start with `=` are stored as literal text,
   not formulas, including values filled into uploaded XLSX templates; values
   must be finite numbers; timezone-aware ISO dates are stored in UTC.
@@ -339,6 +381,17 @@ managed body. Legacy `documents.py` HTML generation is unchanged.
   the model's JSON with `validate_custom_payload`, rejects invalid shapes instead
   of compiling them, and uses the deterministic case-data fallback (which
   compiles for all seven formats) when Ollama is unavailable.
+* For `XLSX`, the prompt requires the multi-sheet shape
+  `{"title": ..., "sheets": [{"name": ..., "headers": [...], "rows": [...]}]}`.
+  It tells the model to return one sheet object for every worksheet requested in
+  the instructions or present in the workflow data, in the same order, with a
+  different name and that worksheet's own headers and rows. It also says not to
+  return only the first worksheet and not to merge separate tables, and repeats
+  the reminder after the workflow data. Legacy `{title, headers, rows}` answers
+  remain accepted. `echoes_the_shape` checks the top-level `headers` and the
+  `headers` inside every sheet; if every header is one of the prompt's example
+  words (`Column`, `Column name`, `Header`, `Field`, `Value`), the answer is
+  replaced by the deterministic case-data fallback.
 * `custom_schema` and the AI prompt describe all seven formats; the document
   step (`steps.py`/`document_service.generate_custom_for_workflow`) dispatches
   custom formats, and template-backed `generate_for_workflow` now also supports
