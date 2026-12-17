@@ -687,6 +687,30 @@ async def test_an_existing_run_keeps_the_template_version_it_started_with(
     assert fresh["instance"]["templateId"] == v2["templateId"]
 
 
+@pytest.mark.anyio
+async def test_a_draft_that_breaks_a_rule_can_be_rejected_but_not_approved(
+    stack, db, user, approver
+) -> None:
+    created = await stack.template_service.create("Draft without recipient", _steps(), user)
+    template_id = created["templateId"]
+    # An older draft can predate a rule, so the stored steps are changed directly.
+    async with db.connection() as conn:
+        await conn.execute(
+            "UPDATE workflow_templates SET steps = jsonb_set(steps, '{2,config}', '{}'::jsonb) "
+            " WHERE template_id = %s",
+            (template_id,),
+        )
+
+    with pytest.raises(WorkflowError) as refused:
+        await stack.template_service.approve(template_id, approver, None)
+    assert refused.value.status_code == 422
+
+    rejected = await stack.template_service.reject(template_id, approver, "No recipient.")
+    assert rejected["reviewStatus"] == "REJECTED"
+    assert rejected["isActive"] is False
+    assert (await _target_actions(db, template_id))[-1] == A.TEMPLATE_REJECTED.value
+
+
 # ---------------------------------------------------------------------------
 # 5. Deactivation is an approved-only transition (P3.2 F6)
 # ---------------------------------------------------------------------------

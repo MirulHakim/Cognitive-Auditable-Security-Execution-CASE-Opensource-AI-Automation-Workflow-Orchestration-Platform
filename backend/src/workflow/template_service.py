@@ -920,7 +920,8 @@ class TemplateService:
                     f"Only PENDING templates can be rejected; this template is {current['reviewStatus']}.",
                     {"reviewStatus": current["reviewStatus"]},
                 )
-            self.assert_valid(current["name"], self._stored_steps(current))
+            # No assert_valid here: a draft that breaks a rule is exactly the
+            # kind a reviewer must be able to reject. Approve keeps the check.
             await self._templates.insert_review(
                 template_id, status="REJECTED", reviewed_by=user.user_id, comments=comments, session=tx
             )
