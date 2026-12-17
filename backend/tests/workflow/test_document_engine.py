@@ -849,6 +849,20 @@ def test_archive_with_an_unsafe_compression_ratio_is_rejected() -> None:
     assert error.value.code == "DOCUMENT_ARCHIVE_COMPRESSION_RATIO"
 
 
+@pytest.mark.parametrize(
+    ("fmt", "filename"),
+    [("DOCX", "corrupt.docx"), ("XLSX", "corrupt.xlsx")],
+)
+def test_corrupt_office_package_returns_an_invalid_error(
+    fmt: str, filename: str
+) -> None:
+    data = b"PK\x03\x04" + b"not a readable zip central directory"
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema(fmt, data, filename)
+    assert error.value.code == f"{fmt}_INVALID"
+    assert error.value.status_code == 422
+
+
 @pytest.mark.anyio
 async def test_rejected_template_upload_stores_nothing(managed: Path) -> None:
     repo = _Repo()

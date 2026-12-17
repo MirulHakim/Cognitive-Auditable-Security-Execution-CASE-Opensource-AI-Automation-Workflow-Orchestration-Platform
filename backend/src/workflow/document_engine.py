@@ -416,9 +416,7 @@ def _read_archive_entry(archive: zipfile.ZipFile, name: str, limit: int) -> byte
     return data
 
 
-def _validate_ooxml_archive(
-    archive: zipfile.ZipFile, *, error_code: str, label: str
-) -> None:
+def _validate_ooxml_archive(archive: zipfile.ZipFile, *, label: str) -> None:
     """Reject macro content and archives that could exhaust memory."""
     entries = archive.infolist()
     if len(entries) > MAX_ARCHIVE_FILES:
@@ -471,7 +469,7 @@ def extract_docx_schema(data: bytes) -> dict[str, Any]:
     text_parts: list[str] = []
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            _validate_ooxml_archive(archive, error_code="DOCX_INVALID", label="Word")
+            _validate_ooxml_archive(archive, label="Word")
             for name in archive.namelist():
                 if not (
                     name == "word/document.xml"
@@ -498,7 +496,7 @@ def extract_docx_schema(data: bytes) -> dict[str, Any]:
                         text_parts.append("".join(pieces))
     except DocumentError:
         raise
-    except (zipfile.BadZipFile, ElementTree.ParseError, KeyError):
+    except Exception:
         raise DocumentError("DOCX_INVALID", "That Word file could not be read.") from None
 
     text = "\n".join(text_parts)
@@ -541,10 +539,10 @@ def extract_xlsx_schema(data: bytes) -> dict[str, Any]:
     _check_signature("XLSX", data)
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            _validate_ooxml_archive(archive, error_code="XLSX_INVALID", label="Excel")
+            _validate_ooxml_archive(archive, label="Excel")
     except DocumentError:
         raise
-    except zipfile.BadZipFile:
+    except Exception:
         raise DocumentError("XLSX_INVALID", "That Excel file could not be read.") from None
     try:
         from openpyxl import load_workbook
