@@ -104,6 +104,13 @@ def _config(step: dict[str, Any]) -> dict[str, Any]:
     return dict(step.get("config") or {})
 
 
+def _requested_document_format(case_input: dict[str, Any], config: dict[str, Any]) -> str:
+    return (
+        str(case_input.get("_document_format") or "").strip().upper()
+        or str(config.get("outputFormat") or "").strip().upper()
+    )
+
+
 def _lookup(step: dict[str, Any], key: str, default: Any = None) -> Any:
     if key in step and step[key] is not None:
         return step[key]
@@ -277,6 +284,7 @@ async def execute_step(
 
     if step_type == "document":
         template_id = str(config.get("templateId") or "").strip()
+        requested_format = _requested_document_format(case_input, config)
         if template_id and template_id != "CUSTOM_FORMAT":
             if document_service is None:
                 raise StepFailure(
@@ -293,6 +301,7 @@ async def execute_step(
                     filename_pattern=str(config.get("filenamePattern") or ""),
                     fallback_name=str(step.get("name") or "document"),
                     instructions=str(config.get("instructions") or "") or None,
+                    requested_format=requested_format or None,
                 )
             except DocumentError as exc:
                 raise StepFailure(exc.code, exc.message) from None
@@ -316,7 +325,7 @@ async def execute_step(
             try:
                 document = await document_service.generate_custom_for_workflow(
                     state=state,
-                    output_format=str(config.get("outputFormat") or "DOCX"),
+                    output_format=requested_format,
                     output_scope=str(config.get("outputScope") or "PERSONAL"),
                     filename_pattern=str(config.get("filenamePattern") or ""),
                     fallback_name=str(step.get("name") or "document"),
@@ -353,13 +362,19 @@ async def execute_step(
             llm=llm,
             ai_output=ai_output,
         )
+        template_format = str(config.get("templateFormat") or "PDF").strip().upper()
+        if requested_format and requested_format != template_format:
+            raise StepFailure(
+                "DOCUMENT_FORMAT_CONFLICT",
+                f"The request asked for {requested_format}, not {template_format}.",
+            )
         try:
             document = await generate_legacy_document(
                 instance_id=state["instanceId"],
                 step_id=step["id"],
                 title=title,
                 body=generated["body"],
-                template_format=str(config.get("templateFormat") or "PDF"),
+                template_format=template_format,
             )
         except (DocumentError, LegacyDocumentError) as exc:
             # document_engine and the legacy builder each define DocumentError;

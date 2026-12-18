@@ -3,7 +3,12 @@
 This page describes the Document Generator as implemented in
 `backend/src/workflow/document_engine.py`,
 `backend/src/workflow/document_formats.py`,
-`backend/src/workflow/document_service.py` and
+`backend/src/workflow/document_service.py`,
+`backend/src/workflow/documents.py`,
+`backend/src/workflow/outbound.py`,
+`backend/src/ai_intent/document_request.py`,
+`backend/src/ai_intent/request_flow.py`,
+`backend/src/ingress/dispatcher.py` and
 `backend/src/workflow/document_routes.py`. The rest of the workflow engine is
 described in [`README.md`](README.md).
 
@@ -18,6 +23,11 @@ described in [`README.md`](README.md).
 | `HTML` | yes | yes | `text/html; charset=utf-8` |
 | `CSV` | no | yes | `text/csv; charset=utf-8` |
 | `PPTX` | no | yes | `application/vnd.openxmlformats-officedocument.presentationml.presentation` |
+
+The requested output format is authoritative. An explicit user request always
+wins over template defaults, system defaults, AI suggestions and the uploaded
+source file's format. Section 8 defines the precedence rules, clarification
+flow, validation and delivery enforcement.
 
 Managed templates are the existing `document_templates` library (Personal and
 Workspace scope, admin-only Workspace sharing/deletion). No new approval flow was
@@ -392,6 +402,10 @@ managed body. Legacy `documents.py` HTML generation is unchanged.
   `headers` inside every sheet; if every header is one of the prompt's example
   words (`Column`, `Column name`, `Header`, `Field`, `Value`), the answer is
   replaced by the deterministic case-data fallback.
+  Before that fallback, a multi-sheet XLSX answer that misses a requested
+  worksheet or has invalid headers or row shapes gets one bounded repair retry
+  with the validation problem. If the retry also fails, the single-sheet
+  case-data fallback is used.
 * `custom_schema` and the AI prompt describe all seven formats; the document
   step (`steps.py`/`document_service.generate_custom_for_workflow`) dispatches
   custom formats, and template-backed `generate_for_workflow` now also supports
@@ -423,11 +437,215 @@ Known limits:
   `PyMuPDF>=1.24.0`, `weasyprint`, `reportlab`, `docxtpl`, `openpyxl`,
   `python-docx`, `Pillow`, `pytesseract`).
 
-## 8. Verification
+## 8. Strict requested output format enforcement
+
+### Single source of truth
+
+`backend/src/ai_intent/document_request.py` holds the shared format detection,
+precedence resolution and change rules. It uses the existing
+`SUPPORTED_DOCUMENT_FORMATS` identifiers (`PDF`, `DOCX`, `XLSX`, `CSV`, `PPTX`,
+`HTML`, `JSON`) and the existing extension/MIME maps. No second format registry
+exists.
+
+Detection matches keywords and synonyms without regard to letter case:
+
+| Format | Recognised words (examples) |
+|---|---|
+| `PDF` | PDF, PDF document, PDF report, portable document |
+| `DOCX` | DOC, DOCX, Word document, Microsoft Word, report/document |
+| `XLSX` | Excel, Excel sheet, spreadsheet, workbook, worksheet, XLSX |
+| `CSV` | CSV, CSV file, comma-separated values |
+| `PPTX` | PowerPoint, PPT, PPTX, presentation, slides, slide deck |
+| `HTML` | HTML, HTML document, webpage |
+| `JSON` | JSON, JSON file |
+
+Detection ignores source mentions such as `from the attached PDF`,
+`using the uploaded Excel workbook`, `Convert PDF to Excel`, `Turn this PDF into
+Word` and rejected words such as `instead of PDF` or `not DOCX`, so a source or
+rejected format never becomes the output format. Unsupported words such as
+`ODF`, `ODT`, `Markdown`, `TXT`, `XLS`, `RTF` and `XML` return
+`UNSUPPORTED_DOCUMENT_FORMAT`; CASE never maps them to a supported format.
+
+### Precedence hierarchy
+
+`resolve_requested_format()` applies this fixed order in code:
+
+1. **Explicit format in the current user instruction.** The latest explicit
+   instruction wins. Examples: "Summarise this into PDF" selects PDF;
+   "Change the output to Excel" selects XLSX; "Actually, make it a Word
+   document instead" selects DOCX.
+2. **Explicit answer to an active format clarification.** A reply such as
+   "PDF" resolves the pending format question for the same sender, channel and
+   pending request.
+3. **Previously confirmed explicit format for the same active request.** A
+   follow-up that gives only content keeps the request's earlier format.
+4. **Configured output format of an applicable template or workflow.** CASE
+   uses `document.config.outputFormat` (or the managed template format) when the
+   user gives no explicit format and the template is compatible.
+5. **Documented system default.** CASE uses a documented default only when no
+   explicit format, clarification answer, confirmed request format or template
+   configuration exists. When no default applies, CASE asks the user to choose.
+6. **AI-inferred format.** AI inference is the lowest fallback. It can help
+   identify intent when the user gives no format, and it never overrides an
+   explicit format.
+
+Conflict rules:
+
+* One instruction that names multiple incompatible formats gets
+  `DOCUMENT_FORMAT_AMBIGUOUS` and the `AMBIGUOUS_FORMAT_MESSAGE` question. CASE
+  generates nothing until the user chooses one supported format.
+* A later explicit format change for the same active request updates that
+  request and preserves its content. It uses `with_selected_format()` to remove
+  conflicting output-format words and append `Use <FORMAT> format.`
+* A new independent request does not inherit the previous request's format or
+  pending clarification. The old pending context is discarded.
+* Source file extension and MIME type never outrank the requested output
+  format. `input_document_format()` records the source format from attachment
+  metadata only.
+* An explicit user format that conflicts with a matched template's configured
+  format is refused with `DOCUMENT_FORMAT_CONFLICT`. CASE does not silently
+  override the user or the template, and it does not convert between formats.
+  The message tells the user to choose a compatible template or custom format.
+* The AI cannot replace an explicit format. A grounded document request uses
+  the requested format directly; an AI format suggestion never creates a
+  conflict with a confirmed user choice.
+
+### Clarification and active-request behaviour
+
+`backend/src/ingress/dispatcher.py` keeps one pending clarification per sender
+and channel. It stores the original request text and bound attachment metadata
+in the bounded, expiring clarification store (migration `024`).
+
+* **Format question:** `parse_format_choice()` reads the reply. A supported
+  format resolves the pending request and continues the original instruction.
+  `ODF` and other unsupported names return `UNSUPPORTED_FORMAT_MESSAGE` and
+  keep the pending request open. An invalid or ambiguous answer asks again with
+  `SUPPORTED_FORMATS_QUESTION` or `AMBIGUOUS_FORMAT_MESSAGE`. CASE does not ask
+  the same question again after a valid answer.
+* **Content question with a format change:** a short change instruction such as
+  "Actually, make it a Word document instead" or "Change the output to Excel"
+  updates the pending request format and keeps the original content and
+  attachments. If content is still missing, CASE asks the content question for
+  the new format. `parse_format_change()` rejects any instruction with new
+  substantive content, so a new request is not mistaken for a format change.
+* **Confirmed format:** a reply to a content clarification that names no new
+  format is combined with the original request, so the confirmed format stays
+  in force.
+* **Isolation and replay:** an answer from another sender does not resolve the
+  pending request. A replayed update while the question is pending returns the
+  same question without calling the request flow twice. `/cancel` and `/reset`
+  clear the pending request and its staged attachments.
+* The pending request, its expiry and replay position survive a restart through
+  `ingress_clarifications`. The store writes no audit rows and stores a SHA-256
+  sender reference instead of a raw Telegram chat id.
+
+### Web form output format
+
+The web form adapter stores the form's `output` field as
+`metadata["requested_output"]`. `start_request()` treats that value as an
+explicit format in the current instruction:
+
+* a supported value applies to the request when the description names no
+  format;
+* a value that conflicts with an explicit format in the description returns
+  `DOCUMENT_FORMAT_AMBIGUOUS` and asks the user to choose;
+* an unsupported value returns `UNSUPPORTED_DOCUMENT_FORMAT`;
+* an invalid value asks for a supported format.
+
+### Format through the run lifecycle
+
+* Request extraction and intent detection run before template selection.
+  An explicit document request owns the route. A matched template without a
+  document step falls back to the grounded document draft instead of finishing
+  without a file.
+* Run input records `_document_format` for the requested output format and
+  `_input_document_format` for the uploaded source format. The grounded payload
+  is stored under `_document_payload` (XLSX keeps the legacy `_xlsx_payload`
+  compatibility path).
+* `steps.py` rejects a document step whose requested format conflicts with the
+  step's configured format (`DOCUMENT_FORMAT_CONFLICT`). A managed template
+  rejects a conflicting `requested_format`, and custom document generation
+  rejects a conflicting `_document_format`.
+* Workflow checkpoints and resumption keep the same input. The engine's
+  `_missing_requested_document()` guard fails the run with
+  `DOCUMENT_GENERATION_REQUIRED` before Gate 2 delivery if the run did not
+  produce a completed document event in the requested format.
+
+### Artifact validation
+
+CASE validates the actual generated bytes before storage, not just a success
+status or file name:
+
+* **Custom output:** `compile_custom_document()` checks the target extension
+  against the format (`DOCUMENT_FORMAT_MISMATCH`), validates the payload,
+  compiles, then calls `validate_generated_document()`. XLSX also runs
+  `validate_xlsx_workbook()` with the expected image count.
+* **Managed templates:** `compile_document()` now calls
+  `validate_generated_document()` on the compiled bytes. A rendered HTML
+  template fragment with no `<html>` root is wrapped in a complete
+  `<!doctype html>` document before validation so the `.html` artifact is a real
+  HTML document.
+* **Legacy `documents.py`:** `generate_document()` validates the builder's bytes
+  before it returns the generated record.
+* **Stored metadata:** `DocumentService` checks compiled format and MIME type
+  against `MIME_BY_FORMAT` before it stores the file. The generated record uses
+  the same format, MIME type and extension.
+
+`validate_generated_document(fmt, data, strict=True)` checks:
+
+| Format | Check |
+|---|---|
+| `PDF` | Starts with `%PDF-`; PyMuPDF opens it and reports at least one page. |
+| `DOCX` | `python-docx` opens it and finds text, a table or an image. |
+| `XLSX` | `openpyxl` opens it and finds at least one worksheet. |
+| `PPTX` | `python-pptx` opens it and finds at least one slide. |
+| `CSV` | UTF-8 text parses with `csv.reader` and has a non-empty header row. |
+| `HTML` | Parses with `HTMLParser` and contains a doctype or `<html>` root. |
+| `JSON` | UTF-8 text parses as valid JSON (object, array or scalar) and rejects `NaN`/`Infinity`. |
+
+A mismatch raises a `DocumentError` (`DOCUMENT_INVALID` or a format-specific
+code). Generation fails and the run does not claim success. CASE never renames
+an extension to make a wrong artifact look like the requested format.
+
+### Delivery enforcement
+
+`backend/src/workflow/outbound.py` enforces the same format at delivery:
+
+* `_workflow_deliverables()` reads each completed document event, derives the
+  MIME type and extension from the format map, and rejects a missing or wrong
+  extension with `DELIVERABLE_INVALID`.
+* When `_document_format` is set, a deliverable in another format is refused
+  with `DELIVERABLE_INVALID` instead of being sent.
+* `_delivery_files()` reads the bytes once and validates them with
+  `validate_generated_document(fmt, data, strict=False)` plus
+  `validate_xlsx_workbook()` for XLSX before the Gate 2 snapshot or send. A
+  missing file returns `DELIVERABLE_UNAVAILABLE`; invalid bytes return
+  `DELIVERABLE_INVALID`.
+* The Gate 2 snapshot includes attachment name, MIME type and SHA-256. The
+  approved snapshot is re-verified before a Telegram send.
+* Gmail and Telegram use the same deliverable checks. A live delivery is marked
+  delivered only after the existing `DeliveryService` confirms success and the
+  outbox records `DELIVERED`. Without a credential the step stays simulated and
+  reports `delivered: false`.
+* Web download (`GET /api/documents/{kind}/{document_id}/download`) returns the
+  stored file with the stored name and MIME type for the requested format.
+
+Known limits of the strict format path:
+
+* CASE does not convert a matched template from one format to another. It
+  refuses the conflict and explains the restriction.
+* When no explicit format and no template format apply, CASE asks the user to
+  choose instead of inventing a preference.
+* Multi-file intake is still out of scope.
+
+## 9. Verification
 
 From `backend/` with the virtual environment:
 
 ```bash
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. ./.venv/Scripts/python.exe -B -m pytest \
+  tests/ai_intent/test_strict_output_format.py -p no:cacheprovider -q
+
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. ./.venv/Scripts/python.exe -B -m pytest \
   tests/workflow/test_document_remediation_and_features.py -p no:cacheprovider -q
 
@@ -438,8 +656,12 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. ./.venv/Scripts/python.exe -B -m pytest \
   tests/ai_intent -p no:cacheprovider -q
 ```
 
-The new test file renders real DOCX, XLSX, PDF, HTML, CSV and PPTX files and
-reads them back with their own libraries. OCR tests override
+The strict format suite covers all seven formats, precedence levels, active
+format changes, clarification answers, web-form metadata, source/output
+separation, artifact validation, gate and checkpoint persistence, retry state,
+and Telegram, email and web download delivery. The document test file renders
+real DOCX, XLSX, PDF, HTML, CSV and PPTX files and reads them back with their
+own libraries. OCR tests override
 `CASE_OCR_ENABLED`/`CASE_OCR_LANG` to use the installed Tesseract engine with
 `eng` and `msa` (the checked-in host `.env` has `CASE_OCR_ENABLED=false`).
 WeasyPrint's primary path is tested with a mocked capturing renderer for exact

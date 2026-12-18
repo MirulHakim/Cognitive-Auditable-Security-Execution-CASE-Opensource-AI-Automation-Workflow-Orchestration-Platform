@@ -51,6 +51,7 @@ logs/
 
 # Runtime-generated documents
 /backend/src/document_generators/managed/generated/
+/backend/src/document_generators/inbound_attachments/
 
 # Local demo and generated output
 /output/

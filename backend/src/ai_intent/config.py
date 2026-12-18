@@ -40,6 +40,13 @@ MAX_NUM_PREDICT_LIMIT = 32_768
 # Tokens kept free for the chat template and the conservative estimate error.
 CONTEXT_SAFETY_TOKENS = 256
 
+# Shared model-call queue limits. One local model slot is used at a time; a
+# bounded queue stops request wait from growing without limit or counting
+# against each call's own timeout.
+DEFAULT_MAX_CONCURRENT_CALLS = 1
+DEFAULT_MAX_QUEUED_CALLS = 8
+DEFAULT_QUEUE_TIMEOUT_SECONDS = 60.0
+
 
 @dataclass(frozen=True, slots=True)
 class AiSettings:
@@ -73,6 +80,12 @@ class AiSettings:
     # Generate with AI: a cold model must load before it can answer, so one
     # draft call (or its one repair call) gets a longer bound than a match.
     draft_timeout_seconds: float = 120.0
+    # The shared model queue is separate from each call's timeout. Waiters are
+    # bounded in number and time, so a busy service fails cleanly instead of
+    # holding every request open for an unbounded period.
+    max_concurrent_calls: int = DEFAULT_MAX_CONCURRENT_CALLS
+    max_queued_calls: int = DEFAULT_MAX_QUEUED_CALLS
+    queue_timeout_seconds: float = DEFAULT_QUEUE_TIMEOUT_SECONDS
 
     @property
     def prompt_token_budget(self) -> int:
@@ -125,6 +138,19 @@ def get_ai_settings() -> AiSettings:
         # 300 s request budget.
         draft_timeout_seconds=_int(
             "OLLAMA_DRAFT_TIMEOUT_MS", 120_000, low=5_000, high=140_000
+        )
+        / 1000,
+        max_concurrent_calls=_int(
+            "OLLAMA_MAX_CONCURRENT", DEFAULT_MAX_CONCURRENT_CALLS, low=1, high=8
+        ),
+        max_queued_calls=_int(
+            "OLLAMA_MAX_QUEUE", DEFAULT_MAX_QUEUED_CALLS, low=0, high=100
+        ),
+        queue_timeout_seconds=_int(
+            "OLLAMA_QUEUE_TIMEOUT_MS",
+            int(DEFAULT_QUEUE_TIMEOUT_SECONDS * 1000),
+            low=1_000,
+            high=300_000,
         )
         / 1000,
     )

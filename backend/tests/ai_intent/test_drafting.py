@@ -6,12 +6,22 @@ Ollama is always stubbed, and Audit is the real `AuditService` over
 these tests are about the decision, not persistence.
 """
 
+import asyncio
+import json
+import sys
 import types
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import pytest
 
+from src.ai_intent.config import (
+    DEFAULT_MAX_CONCURRENT_CALLS,
+    DEFAULT_MAX_QUEUED_CALLS,
+    DEFAULT_QUEUE_TIMEOUT_SECONDS,
+    AiSettings,
+    get_ai_settings,
+)
 from src.ai_intent.drafter import (
     CLARIFY_QUESTION,
     CLARIFY_QUESTION_MS,
@@ -19,7 +29,8 @@ from src.ai_intent.drafter import (
     draft_template,
     repair_draft,
 )
-from src.ai_intent.llm import LlmUnavailable
+from src.ai_intent.llm import LlmClient, LlmUnavailable
+from src.ai_intent.matcher import classify_intent
 from src.audit.repository import InMemoryAuditRepository
 from src.audit.service import AuditService
 from src.security.models import CurrentUser, Role
@@ -141,6 +152,667 @@ async def test_drafter_returns_a_clarifying_question_when_the_model_asks_one():
 
     assert draft is None
     assert question == "Who approves it?"
+
+
+@pytest.mark.anyio
+async def test_concurrent_generate_requests_do_not_count_queue_wait_against_timeout(
+    monkeypatch,
+):
+    """A queued Generate call gets its full timeout once it reaches Ollama.
+
+    The fake Ollama server has one slot. It treats a call that arrives while
+    another call is active as one that waited in the queue past its timeout.
+    Without the draft queue, the later calls hit that timeout; with the queue,
+    they wait before their timeout starts and all complete.
+    """
+    state = {"active": 0, "max_active": 0}
+    answer = json.dumps(_draft(AI_STEP_DRAFT["steps"]))
+
+    class _OneSlotOllama:
+        def __init__(self, **kwargs) -> None:
+            self.timeout = kwargs.get("timeout")
+
+        async def chat(self, **kwargs):
+            if state["active"]:
+                raise TimeoutError("call waited in the queue past its timeout")
+            state["active"] += 1
+            state["max_active"] = max(state["max_active"], state["active"])
+            try:
+                await asyncio.sleep(0.02)
+                return {
+                    "message": {"content": answer},
+                    "done": True,
+                    "done_reason": "stop",
+                }
+            finally:
+                state["active"] -= 1
+
+    monkeypatch.setitem(
+        sys.modules, "ollama", types.SimpleNamespace(AsyncClient=_OneSlotOllama)
+    )
+    llm = LlmClient(
+        AiSettings(
+            base_url="http://ollama.test",
+            model="test-model",
+            temperature=0.0,
+            timeout_seconds=5.0,
+            ocr_enabled=False,
+            max_text_chars=1000,
+            draft_timeout_seconds=0.5,
+            max_concurrent_calls=1,
+            max_queued_calls=2,
+            queue_timeout_seconds=1.0,
+        )
+    )
+    templates = _FakeTemplates()
+    service = TemplateService(_FakeDb(), templates, llm)
+
+    results = await asyncio.gather(
+        *(service.generate(PROMPT, _user()) for _ in range(3)),
+        return_exceptions=True,
+    )
+
+    assert all(isinstance(result, dict) and "template" in result for result in results), results
+    assert len(templates.created) == 3
+    assert state["max_active"] == 1
+
+
+@pytest.mark.anyio
+async def test_generate_queue_wait_is_bounded_and_reports_busy(monkeypatch):
+    """A queued call cannot wait forever for another request's slot."""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    answer = json.dumps(_draft(AI_STEP_DRAFT["steps"]))
+
+    class _BlockingOllama:
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        async def chat(self, **kwargs):
+            entered.set()
+            await release.wait()
+            return {
+                "message": {"content": answer},
+                "done": True,
+                "done_reason": "stop",
+            }
+
+    monkeypatch.setitem(
+        sys.modules, "ollama", types.SimpleNamespace(AsyncClient=_BlockingOllama)
+    )
+    llm = LlmClient(
+        AiSettings(
+            base_url="http://ollama.test",
+            model="test-model",
+            temperature=0.0,
+            timeout_seconds=5.0,
+            ocr_enabled=False,
+            max_text_chars=1000,
+            draft_timeout_seconds=5.0,
+            max_concurrent_calls=1,
+            max_queued_calls=1,
+            queue_timeout_seconds=0.05,
+        )
+    )
+    templates = _FakeTemplates()
+    service = TemplateService(_FakeDb(), templates, llm)
+
+    first = asyncio.create_task(service.generate(PROMPT, _user()))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=1.0)
+        with pytest.raises(WorkflowError) as refused:
+            await service.generate(PROMPT, _user())
+        assert refused.value.details["reason"] == "OLLAMA_BUSY"
+        assert "busy" in refused.value.message.lower()
+        assert templates.created == []
+    finally:
+        release.set()
+        result = await first
+
+    assert result["template"]["origin"] == "AI_DRAFTED"
+    assert len(templates.created) == 1
+
+
+@pytest.mark.anyio
+async def test_generate_queue_full_fails_immediately_with_busy(monkeypatch):
+    """A request is refused at once when the active slot and queue are full."""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    answer = json.dumps(_draft(AI_STEP_DRAFT["steps"]))
+
+    class _BlockingOllama:
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        async def chat(self, **kwargs):
+            entered.set()
+            await release.wait()
+            return {
+                "message": {"content": answer},
+                "done": True,
+                "done_reason": "stop",
+            }
+
+    monkeypatch.setitem(
+        sys.modules, "ollama", types.SimpleNamespace(AsyncClient=_BlockingOllama)
+    )
+    llm = LlmClient(
+        AiSettings(
+            base_url="http://ollama.test",
+            model="test-model",
+            temperature=0.0,
+            timeout_seconds=5.0,
+            ocr_enabled=False,
+            max_text_chars=1000,
+            draft_timeout_seconds=5.0,
+            max_concurrent_calls=1,
+            max_queued_calls=1,
+            queue_timeout_seconds=30.0,
+        )
+    )
+    templates = _FakeTemplates()
+    service = TemplateService(_FakeDb(), templates, llm)
+
+    active = asyncio.create_task(service.generate(PROMPT, _user()))
+    queued = None
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=1.0)
+        queued = asyncio.create_task(service.generate(PROMPT, _user()))
+        await asyncio.sleep(0)
+        assert not queued.done()
+
+        with pytest.raises(WorkflowError) as refused:
+            await asyncio.wait_for(service.generate(PROMPT, _user()), timeout=0.5)
+
+        assert refused.value.details["reason"] == "OLLAMA_BUSY"
+        assert "busy" in refused.value.message.lower()
+        assert templates.created == []
+        assert not active.done()
+        assert not queued.done()
+    finally:
+        release.set()
+        await active
+        if queued is not None:
+            await queued
+
+    assert len(templates.created) == 2
+
+
+@pytest.mark.anyio
+async def test_full_draft_queue_rejects_next_call_without_affecting_active_draft(
+    monkeypatch,
+):
+    """A full queue rejects a new call at once and leaves the active draft intact."""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    answer = json.dumps(_draft(AI_STEP_DRAFT["steps"]))
+    calls = {"count": 0}
+
+    class _BlockingOllama:
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        async def chat(self, **kwargs):
+            calls["count"] += 1
+            entered.set()
+            await release.wait()
+            return {
+                "message": {"content": answer},
+                "done": True,
+                "done_reason": "stop",
+            }
+
+    monkeypatch.setitem(
+        sys.modules, "ollama", types.SimpleNamespace(AsyncClient=_BlockingOllama)
+    )
+    llm = LlmClient(
+        AiSettings(
+            base_url="http://ollama.test",
+            model="test-model",
+            temperature=0.0,
+            timeout_seconds=5.0,
+            ocr_enabled=False,
+            max_text_chars=1000,
+            draft_timeout_seconds=5.0,
+            max_concurrent_calls=1,
+            max_queued_calls=2,
+            queue_timeout_seconds=30.0,
+        )
+    )
+    templates = _FakeTemplates()
+    service = TemplateService(_FakeDb(), templates, llm)
+
+    active = asyncio.create_task(service.generate(PROMPT, _user()))
+    waiters = []
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=1.0)
+        for _ in range(2):
+            waiters.append(asyncio.create_task(service.generate(PROMPT, _user())))
+            await asyncio.sleep(0)
+        assert all(not waiter.done() for waiter in waiters)
+
+        with pytest.raises(WorkflowError) as refused:
+            await asyncio.wait_for(service.generate(PROMPT, _user()), timeout=0.5)
+
+        assert refused.value.details["reason"] == "OLLAMA_BUSY"
+        assert "busy" in refused.value.message.lower()
+        assert calls["count"] == 1
+        assert templates.created == []
+        assert not active.done()
+        assert all(not waiter.done() for waiter in waiters)
+    finally:
+        release.set()
+        active_result = await active
+        waiter_results = await asyncio.gather(*waiters)
+
+    assert active_result["template"]["origin"] == "AI_DRAFTED"
+    assert all("template" in result for result in waiter_results)
+    assert calls["count"] == 3
+    assert len(templates.created) == 3
+
+
+@pytest.mark.anyio
+async def test_matching_calls_share_the_model_queue_with_generate(monkeypatch):
+    """Matching uses the same queue, so it cannot overlap a draft call."""
+    state = {"active": 0, "max_active": 0}
+    draft_answer = json.dumps(_draft(AI_STEP_DRAFT["steps"]))
+
+    class _SharedQueueOllama:
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        async def chat(self, messages=None, **kwargs):
+            if state["active"]:
+                raise TimeoutError("call overlapped another model call")
+            state["active"] += 1
+            state["max_active"] = max(state["max_active"], state["active"])
+            try:
+                await asyncio.sleep(0.02)
+                prompt = messages[-1]["content"]
+                if "Name the kind of request" in prompt:
+                    content = json.dumps(
+                        {"intentLabel": "leave application", "confidence": 0.9}
+                    )
+                else:
+                    content = draft_answer
+                return {
+                    "message": {"content": content},
+                    "done": True,
+                    "done_reason": "stop",
+                }
+            finally:
+                state["active"] -= 1
+
+    monkeypatch.setitem(
+        sys.modules, "ollama", types.SimpleNamespace(AsyncClient=_SharedQueueOllama)
+    )
+    llm = LlmClient(
+        AiSettings(
+            base_url="http://ollama.test",
+            model="test-model",
+            temperature=0.0,
+            timeout_seconds=5.0,
+            ocr_enabled=False,
+            max_text_chars=1000,
+            draft_timeout_seconds=0.5,
+            max_concurrent_calls=1,
+            max_queued_calls=2,
+            queue_timeout_seconds=1.0,
+        )
+    )
+    templates = _FakeTemplates()
+    service = TemplateService(_FakeDb(), templates, llm)
+
+    draft_result, (label, _confidence) = await asyncio.gather(
+        service.generate(PROMPT, _user()),
+        classify_intent("Apply for annual leave", llm),
+    )
+
+    assert "template" in draft_result
+    assert label == "leave application"
+    assert len(templates.created) == 1
+    assert state["max_active"] == 1
+
+
+@pytest.mark.anyio
+async def test_cancelled_generate_calls_release_the_model_queue(monkeypatch):
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    answer = json.dumps(_draft(AI_STEP_DRAFT["steps"]))
+
+    class _BlockingOllama:
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        async def chat(self, **kwargs):
+            entered.set()
+            await release.wait()
+            return {
+                "message": {"content": answer},
+                "done": True,
+                "done_reason": "stop",
+            }
+
+    monkeypatch.setitem(
+        sys.modules, "ollama", types.SimpleNamespace(AsyncClient=_BlockingOllama)
+    )
+    llm = LlmClient(
+        AiSettings(
+            base_url="http://ollama.test",
+            model="test-model",
+            temperature=0.0,
+            timeout_seconds=5.0,
+            ocr_enabled=False,
+            max_text_chars=1000,
+            draft_timeout_seconds=5.0,
+            max_concurrent_calls=1,
+            max_queued_calls=1,
+            queue_timeout_seconds=5.0,
+        )
+    )
+    templates = _FakeTemplates()
+    service = TemplateService(_FakeDb(), templates, llm)
+
+    active = asyncio.create_task(service.generate(PROMPT, _user()))
+    await asyncio.wait_for(entered.wait(), timeout=1.0)
+    queued = asyncio.create_task(service.generate(PROMPT, _user()))
+    await asyncio.sleep(0)
+    queued.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await queued
+    active.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await active
+
+    release.set()
+    result = await asyncio.wait_for(service.generate(PROMPT, _user()), timeout=1.0)
+    assert result["template"]["origin"] == "AI_DRAFTED"
+    assert len(templates.created) == 1
+
+
+def test_the_queue_settings_read_environment_and_clamp_bad_values(monkeypatch):
+    get_ai_settings.cache_clear()
+    try:
+        for name in (
+            "OLLAMA_MAX_CONCURRENT",
+            "OLLAMA_MAX_QUEUE",
+            "OLLAMA_QUEUE_TIMEOUT_MS",
+        ):
+            monkeypatch.delenv(name, raising=False)
+        defaults = get_ai_settings()
+        assert defaults.max_concurrent_calls == DEFAULT_MAX_CONCURRENT_CALLS
+        assert defaults.max_queued_calls == DEFAULT_MAX_QUEUED_CALLS
+        assert defaults.queue_timeout_seconds == DEFAULT_QUEUE_TIMEOUT_SECONDS
+
+        monkeypatch.setenv("OLLAMA_MAX_CONCURRENT", "2")
+        monkeypatch.setenv("OLLAMA_MAX_QUEUE", "0")
+        monkeypatch.setenv("OLLAMA_QUEUE_TIMEOUT_MS", "1500")
+        get_ai_settings.cache_clear()
+        configured = get_ai_settings()
+        assert configured.max_concurrent_calls == 2
+        assert configured.max_queued_calls == 0
+        assert configured.queue_timeout_seconds == 1.5
+
+        monkeypatch.setenv("OLLAMA_MAX_CONCURRENT", "0")
+        monkeypatch.setenv("OLLAMA_MAX_QUEUE", "-5")
+        monkeypatch.setenv("OLLAMA_QUEUE_TIMEOUT_MS", "10")
+        get_ai_settings.cache_clear()
+        clamped = get_ai_settings()
+        assert clamped.max_concurrent_calls == DEFAULT_MAX_CONCURRENT_CALLS
+        assert clamped.max_queued_calls == 0
+        assert clamped.queue_timeout_seconds == 1.0
+
+        monkeypatch.setenv("OLLAMA_MAX_CONCURRENT", "bad")
+        monkeypatch.setenv("OLLAMA_MAX_QUEUE", "bad")
+        monkeypatch.setenv("OLLAMA_QUEUE_TIMEOUT_MS", "bad")
+        get_ai_settings.cache_clear()
+        fallback = get_ai_settings()
+        assert fallback.max_concurrent_calls == DEFAULT_MAX_CONCURRENT_CALLS
+        assert fallback.max_queued_calls == DEFAULT_MAX_QUEUED_CALLS
+        assert fallback.queue_timeout_seconds == DEFAULT_QUEUE_TIMEOUT_SECONDS
+    finally:
+        get_ai_settings.cache_clear()
+
+
+@pytest.mark.anyio
+async def test_the_model_queue_allows_configured_concurrency_and_queues_the_rest(monkeypatch):
+    state = {"active": 0, "max_active": 0, "calls": 0}
+
+    class _ConcurrencyOllama:
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        async def chat(self, **kwargs):
+            state["calls"] += 1
+            state["active"] += 1
+            state["max_active"] = max(state["max_active"], state["active"])
+            try:
+                await asyncio.sleep(0.03)
+                return {
+                    "message": {"content": '{"ok": true}'},
+                    "done": True,
+                    "done_reason": "stop",
+                }
+            finally:
+                state["active"] -= 1
+
+    monkeypatch.setitem(
+        sys.modules, "ollama", types.SimpleNamespace(AsyncClient=_ConcurrencyOllama)
+    )
+    llm = LlmClient(
+        AiSettings(
+            base_url="http://ollama.test",
+            model="test-model",
+            temperature=0.0,
+            timeout_seconds=5.0,
+            ocr_enabled=False,
+            max_text_chars=1000,
+            max_concurrent_calls=2,
+            max_queued_calls=2,
+            queue_timeout_seconds=1.0,
+        )
+    )
+
+    results = await asyncio.gather(
+        *(llm.generate_json(f"call {index}") for index in range(4))
+    )
+
+    assert results == [{"ok": True}] * 4
+    assert state["calls"] == 4
+    assert state["max_active"] == 2
+
+
+@pytest.mark.anyio
+async def test_a_zero_queue_limit_rejects_the_next_call_immediately(monkeypatch):
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls = {"count": 0}
+
+    class _BlockingOllama:
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        async def chat(self, **kwargs):
+            calls["count"] += 1
+            entered.set()
+            await release.wait()
+            return {
+                "message": {"content": '{"ok": true}'},
+                "done": True,
+                "done_reason": "stop",
+            }
+
+    monkeypatch.setitem(
+        sys.modules, "ollama", types.SimpleNamespace(AsyncClient=_BlockingOllama)
+    )
+    llm = LlmClient(
+        AiSettings(
+            base_url="http://ollama.test",
+            model="test-model",
+            temperature=0.0,
+            timeout_seconds=5.0,
+            ocr_enabled=False,
+            max_text_chars=1000,
+            max_concurrent_calls=1,
+            max_queued_calls=0,
+            queue_timeout_seconds=30.0,
+        )
+    )
+
+    first = asyncio.create_task(llm.generate_json("first"))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=1.0)
+        with pytest.raises(LlmUnavailable) as caught:
+            await asyncio.wait_for(llm.generate_json("second"), timeout=0.5)
+        assert caught.value.reason_code == "OLLAMA_BUSY"
+        assert calls["count"] == 1
+    finally:
+        release.set()
+        assert await first == {"ok": True}
+
+
+@pytest.mark.anyio
+async def test_a_timed_out_queue_waiter_gets_busy_and_is_removed(monkeypatch):
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls = {"count": 0}
+
+    class _BlockingOllama:
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        async def chat(self, **kwargs):
+            calls["count"] += 1
+            entered.set()
+            await release.wait()
+            return {
+                "message": {"content": '{"ok": true}'},
+                "done": True,
+                "done_reason": "stop",
+            }
+
+    monkeypatch.setitem(
+        sys.modules, "ollama", types.SimpleNamespace(AsyncClient=_BlockingOllama)
+    )
+    llm = LlmClient(
+        AiSettings(
+            base_url="http://ollama.test",
+            model="test-model",
+            temperature=0.0,
+            timeout_seconds=5.0,
+            ocr_enabled=False,
+            max_text_chars=1000,
+            max_concurrent_calls=1,
+            max_queued_calls=1,
+            queue_timeout_seconds=0.05,
+        )
+    )
+
+    first = asyncio.create_task(llm.generate_json("first"))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=1.0)
+        with pytest.raises(LlmUnavailable) as caught:
+            await llm.generate_json("second")
+        assert caught.value.reason_code == "OLLAMA_BUSY"
+        assert calls["count"] == 1
+    finally:
+        release.set()
+        assert await first == {"ok": True}
+
+    result = await asyncio.wait_for(llm.generate_json("third"), timeout=1.0)
+    assert result == {"ok": True}
+    assert calls["count"] == 2
+
+
+@pytest.mark.anyio
+async def test_the_call_timeout_starts_after_queue_wait(monkeypatch):
+    recorded_timeouts: list[float] = []
+
+    class _TimingOllama:
+        def __init__(self, **kwargs) -> None:
+            self.timeout = kwargs.get("timeout")
+
+        async def chat(self, messages=None, **kwargs):
+            recorded_timeouts.append(self.timeout)
+            prompt = messages[-1]["content"]
+            work = 0.08 if prompt == "first" else 0.02
+            await asyncio.wait_for(asyncio.sleep(work), timeout=self.timeout)
+            return {
+                "message": {"content": '{"ok": true}'},
+                "done": True,
+                "done_reason": "stop",
+            }
+
+    monkeypatch.setitem(
+        sys.modules, "ollama", types.SimpleNamespace(AsyncClient=_TimingOllama)
+    )
+    llm = LlmClient(
+        AiSettings(
+            base_url="http://ollama.test",
+            model="test-model",
+            temperature=0.0,
+            timeout_seconds=5.0,
+            ocr_enabled=False,
+            max_text_chars=1000,
+            max_concurrent_calls=1,
+            max_queued_calls=1,
+            queue_timeout_seconds=1.0,
+        )
+    )
+
+    first, second = await asyncio.gather(
+        llm.generate_json("first", timeout_seconds=0.2),
+        llm.generate_json("second", timeout_seconds=0.05),
+    )
+
+    assert first == {"ok": True}
+    assert second == {"ok": True}
+    assert recorded_timeouts == [0.2, 0.05]
+
+
+@pytest.mark.anyio
+async def test_a_call_timeout_maps_to_timeout_and_releases_the_queue_slot(monkeypatch):
+    calls = {"count": 0}
+
+    class _TimeoutOllama:
+        def __init__(self, **kwargs) -> None:
+            self.timeout = kwargs.get("timeout")
+
+        async def chat(self, messages=None, **kwargs):
+            calls["count"] += 1
+            prompt = messages[-1]["content"]
+            work = 0.05 if prompt == "slow" else 0.01
+            await asyncio.wait_for(asyncio.sleep(work), timeout=self.timeout)
+            return {
+                "message": {"content": '{"ok": true}'},
+                "done": True,
+                "done_reason": "stop",
+            }
+
+    monkeypatch.setitem(
+        sys.modules, "ollama", types.SimpleNamespace(AsyncClient=_TimeoutOllama)
+    )
+    llm = LlmClient(
+        AiSettings(
+            base_url="http://ollama.test",
+            model="test-model",
+            temperature=0.0,
+            timeout_seconds=5.0,
+            ocr_enabled=False,
+            max_text_chars=1000,
+            max_concurrent_calls=1,
+            max_queued_calls=0,
+            queue_timeout_seconds=1.0,
+        )
+    )
+
+    with pytest.raises(LlmUnavailable) as caught:
+        await llm.generate_json("slow", timeout_seconds=0.01, retry_transient=False)
+    assert caught.value.reason_code == "OLLAMA_TIMEOUT"
+
+    result = await asyncio.wait_for(llm.generate_json("fast"), timeout=1.0)
+    assert result == {"ok": True}
+    assert calls["count"] == 2
 
 
 @pytest.mark.anyio

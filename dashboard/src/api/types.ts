@@ -342,7 +342,8 @@ export interface WorkflowInstance {
   status: InstanceStatus;
   currentStep: string | null;
   cursorIndex: number;
-  input: Record<string, string>;
+  /** JSON case fields; structured internal keys may be present at runtime. */
+  input: Record<string, unknown>;
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;

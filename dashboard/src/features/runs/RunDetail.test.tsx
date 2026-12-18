@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -95,6 +95,7 @@ function renderDetail(detail: InstanceDetail, canRespond = true, onNotice = vi.f
 }
 
 beforeEach(() => {
+  api.getInstance.mockReset();
   api.listWhitelist.mockResolvedValue({
     workspaceEntries: [],
     personalEntries: [],
@@ -109,6 +110,115 @@ beforeEach(() => {
 });
 
 describe("RunDetail", () => {
+  it("shows loading while the request is delayed, then renders the run", async () => {
+    let finish!: (detail: InstanceDetail) => void;
+    api.getInstance.mockReturnValue(
+      new Promise<InstanceDetail>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    render(
+      <RunDetail
+        instanceId="i-1"
+        canRespond
+        canCancel={false}
+        onBack={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Loading run…")).toBeInTheDocument();
+    await act(async () => finish(withRuns([])));
+    expect(await screen.findByText("Refund case")).toBeInTheDocument();
+    expect(screen.queryByText("Loading run…")).not.toBeInTheDocument();
+  });
+
+  it("renders nested input payloads safely without exposing internal fields", async () => {
+    renderDetail(
+      withRuns([], {
+        pendingApproval: null,
+        instance: {
+          ...base.instance,
+          input: {
+            subject: "Budget workbook",
+            sender: "tg:555",
+            sender_name: "Tester",
+            sender_username: "@tester",
+            telegram_chat_id: "601055712",
+            message: "Private Telegram request",
+            body_text: "Private email body",
+            recipient: "ops@example.com",
+            "intake.intake-1": "Extracted document contents",
+            _xlsx_payload: {
+              title: "Budget",
+              sheets: [{ name: "Sheet1", rows: [["Item", "Cost"]] }],
+            },
+            _document_payload: { title: "Secret report", sheets: [] },
+            _document_format: "XLSX",
+            metadata: { nested: "not a case field" },
+          },
+        },
+      }),
+    );
+
+    expect(await screen.findByText("Refund case")).toBeInTheDocument();
+    expect(screen.getByText("Budget workbook")).toBeInTheDocument();
+    expect(screen.getAllByText("Hidden for privacy").length).toBeGreaterThan(0);
+    expect(screen.queryByTestId("sender-friendly")).not.toBeInTheDocument();
+    expect(screen.queryByText("tg:555")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/@tester|Tester|601055712|Private Telegram request|Private email body|ops@example\.com/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Extracted document contents|intake\.intake-1/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/_xlsx_payload|_document_payload|_document_format/),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/Secret report|not a case field|Item/)).not.toBeInTheDocument();
+  });
+
+  it("shows a not-found error and retries when asked", async () => {
+    const user = userEvent.setup();
+    api.getInstance
+      .mockRejectedValueOnce(new Error("Workflow instance missing-id not found."))
+      .mockResolvedValueOnce(withRuns([]));
+    render(
+      <RunDetail
+        instanceId="missing-id"
+        canRespond
+        canCancel={false}
+        onBack={vi.fn()}
+      />,
+    );
+
+    expect(
+      await screen.findByText("Workflow instance missing-id not found."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Back to runs" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Refund case")).toBeInTheDocument();
+  });
+
+  it("shows an authorisation error without crashing the view", async () => {
+    api.getInstance.mockRejectedValueOnce(
+      new Error("You do not have permission to read this run."),
+    );
+    render(
+      <RunDetail
+        instanceId="forbidden-id"
+        canRespond={false}
+        canCancel={false}
+        onBack={vi.fn()}
+      />,
+    );
+
+    expect(
+      await screen.findByText("You do not have permission to read this run."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
   it("shows the run detail and its audit provenance", async () => {
     renderDetail(withRuns([]));
 
@@ -118,7 +228,7 @@ describe("RunDetail", () => {
     expect(screen.getByText(/Approval gate — step 2 of 4/)).toBeInTheDocument();
   });
 
-  it("shows the sender username and name beside the exact id", async () => {
+  it("hides sender and recipient details in the Case input", async () => {
     renderDetail(
       withRuns([], {
         instance: {
@@ -127,6 +237,10 @@ describe("RunDetail", () => {
             sender: "tg:555",
             sender_name: "Tester",
             sender_username: "@tester",
+            telegram_chat_id: "601055712",
+            recipient: "ops@example.com",
+            message: "Private request body",
+            body_text: "Private email body",
             source: "TELEGRAM",
           },
         },
@@ -135,10 +249,12 @@ describe("RunDetail", () => {
     );
 
     await screen.findByText("Refund case");
-    expect(screen.getByText("tg:555")).toBeInTheDocument();
-    expect(screen.getByTestId("sender-friendly")).toHaveTextContent("@tester · Tester");
-    // The friendly fields are not repeated as their own rows.
-    expect(screen.queryByText("sender_username")).not.toBeInTheDocument();
+    expect(screen.getByText("TELEGRAM")).toBeInTheDocument();
+    expect(screen.getAllByText("Hidden for privacy").length).toBeGreaterThan(0);
+    expect(screen.queryByTestId("sender-friendly")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/tg:555|@tester|Tester|601055712|ops@example\.com|Private request body|Private email body/),
+    ).not.toBeInTheDocument();
   });
 
   it("shows a whitelist label beside the Gate 2 recipient", async () => {
@@ -1599,8 +1715,14 @@ describe("RunDetail Gate 1 AI decision", () => {
         `Truncated: first ${chars.toLocaleString()} of ${totalChars.toLocaleString()} characters`,
       ),
     ).toBeInTheDocument();
+    expect(screen.getByTestId("reading-hidden")).toHaveTextContent(
+      "Extracted text is hidden from this view for privacy.",
+    );
     expect(
-      screen.getByText(/OCR text can contain errors/),
+      screen.queryByText("Aduan kerosakan penghawa dingin"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/OCR can contain errors/),
     ).toBeInTheDocument();
   });
 
@@ -1896,10 +2018,11 @@ describe("RunDetail Gate 1 AI decision", () => {
     );
 
     await screen.findByText("Upload the scan");
-    expect(screen.getByText(/Confidence: 24.5% \(low — check the text\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Confidence: 24.5% \(low — check the reading\)/)).toBeInTheDocument();
+    expect(screen.queryByText("blurry text")).not.toBeInTheDocument();
   });
 
-  it("says when the timeline shows only the start of a long reading", async () => {
+  it("hides the extracted reading but keeps its size metadata", async () => {
     renderDetail(
       withRuns(
         [
@@ -1935,8 +2058,52 @@ describe("RunDetail Gate 1 AI decision", () => {
     );
 
     await screen.findByText("Upload the scan");
-    expect(screen.getByTestId("reading-capped")).toHaveTextContent(
-      "Showing first 4,000 of 12,000 characters.",
+    expect(screen.getByTestId("reading-hidden")).toBeInTheDocument();
+    expect(screen.queryByText(/x{50}/)).not.toBeInTheDocument();
+    expect(screen.getByText("12,000 characters")).toBeInTheDocument();
+  });
+
+  it("does not show AI step output as a document reading", async () => {
+    renderDetail(
+      withRuns(
+        [
+          {
+            runId: "r-ai",
+            instanceId: "i-1",
+            stepId: "ai-1",
+            stepType: "llm_agent",
+            status: "COMPLETED",
+            performedBy: null,
+            result: {
+              text: "Private model answer",
+              model: "stub-model",
+              usedAi: true,
+            },
+            startedAt: "2026-12-04T10:00:00Z",
+            finishedAt: "2026-12-04T10:01:00Z",
+          },
+        ],
+        {
+          pendingApproval: null,
+          instance: {
+            ...base.instance,
+            steps: [
+              ...base.instance.steps,
+              {
+                id: "ai-1",
+                name: "Summarise the request",
+                type: "llm_agent",
+                description: "",
+              },
+            ],
+          },
+        },
+      ),
     );
+
+    await screen.findByText("Summarise the request");
+    expect(screen.queryByText("Private model answer")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Read from/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("reading-hidden")).not.toBeInTheDocument();
   });
 });

@@ -22,14 +22,23 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
+import weakref
+from collections import deque
 from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
 from .budget import estimate_messages_tokens, prompt_fits
 from .config import (
+    CONTEXT_SAFETY_TOKENS,
+    DEFAULT_MAX_CONCURRENT_CALLS,
+    DEFAULT_MAX_QUEUED_CALLS,
     DEFAULT_NUM_CTX,
     DEFAULT_NUM_PREDICT,
+    DEFAULT_QUEUE_TIMEOUT_SECONDS,
+    MAX_NUM_PREDICT_LIMIT,
+    MIN_NUM_PREDICT,
     AiSettings,
     get_ai_settings,
 )
@@ -91,6 +100,77 @@ class LlmUnavailable(Exception):
         self.reason_code = reason_code
 
 
+def _queue_settings(settings: Any) -> tuple[int, int, float]:
+    max_concurrent = getattr(
+        settings, "max_concurrent_calls", DEFAULT_MAX_CONCURRENT_CALLS
+    )
+    max_queue = getattr(settings, "max_queued_calls", DEFAULT_MAX_QUEUED_CALLS)
+    wait_seconds = getattr(
+        settings, "queue_timeout_seconds", DEFAULT_QUEUE_TIMEOUT_SECONDS
+    )
+    if isinstance(max_concurrent, bool) or not isinstance(max_concurrent, int) or max_concurrent < 1:
+        max_concurrent = DEFAULT_MAX_CONCURRENT_CALLS
+    if isinstance(max_queue, bool) or not isinstance(max_queue, int) or max_queue < 0:
+        max_queue = DEFAULT_MAX_QUEUED_CALLS
+    if (
+        isinstance(wait_seconds, bool)
+        or not isinstance(wait_seconds, (int, float))
+        or not math.isfinite(wait_seconds)
+        or wait_seconds <= 0
+    ):
+        wait_seconds = DEFAULT_QUEUE_TIMEOUT_SECONDS
+    return max_concurrent, max_queue, float(wait_seconds)
+
+
+class _ModelQueue:
+    """Bounded FIFO queue for model calls on one event loop.
+
+    The caller's timeout starts only after a slot is granted, so queue wait is
+    not charged to another request's model timeout. Waiters that exceed the
+    queue limit or wait bound get OLLAMA_BUSY.
+    """
+
+    def __init__(self, max_concurrent: int) -> None:
+        self._max_concurrent = max_concurrent
+        self._active = 0
+        self._waiters: deque[asyncio.Future[None]] = deque()
+
+    async def acquire(self, max_queue: int, wait_seconds: float) -> None:
+        if self._active < self._max_concurrent and not self._waiters:
+            self._active += 1
+            return
+        if len(self._waiters) >= max_queue:
+            raise LlmUnavailable("OLLAMA_BUSY")
+        loop = asyncio.get_running_loop()
+        waiter: asyncio.Future[None] = loop.create_future()
+        self._waiters.append(waiter)
+        try:
+            await asyncio.wait_for(waiter, timeout=wait_seconds)
+        except BaseException as exc:
+            if waiter.done() and not waiter.cancelled() and waiter.exception() is None:
+                self.release()
+            else:
+                try:
+                    self._waiters.remove(waiter)
+                except ValueError:
+                    pass
+            if isinstance(exc, asyncio.TimeoutError):
+                raise LlmUnavailable("OLLAMA_BUSY") from None
+            raise
+
+    def release(self) -> None:
+        if self._active <= 0:
+            return
+        self._active -= 1
+        while self._waiters:
+            waiter = self._waiters.popleft()
+            if waiter.done():
+                continue
+            self._active += 1
+            waiter.set_result(None)
+            return
+
+
 class LlmClient:
     def __init__(self, settings: AiSettings | None = None) -> None:
         # An explicitly passed settings object is an override (tests, tools);
@@ -98,6 +178,11 @@ class LlmClient:
         # Settings, so a change in the setup wizard applies without a restart.
         self._explicit = settings is not None
         self.settings = settings or get_ai_settings()
+        # Asyncio futures belong to one loop, so each client keeps one queue
+        # per loop. Production has one shared client on one server loop.
+        self._queues: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, _ModelQueue
+        ] = weakref.WeakKeyDictionary()
 
     def _target(self) -> tuple[str, str, str | None]:
         if self._explicit:
@@ -163,6 +248,15 @@ class LlmClient:
             raise LlmUnavailable("OLLAMA_EMPTY_RESPONSE")
         return content.strip()
 
+    def _model_queue(self) -> tuple[_ModelQueue, int, float]:
+        max_concurrent, max_queue, wait_seconds = _queue_settings(self.settings)
+        loop = asyncio.get_running_loop()
+        queue = self._queues.get(loop)
+        if queue is None:
+            queue = _ModelQueue(max_concurrent)
+            self._queues[loop] = queue
+        return queue, max_queue, wait_seconds
+
     async def _chat(
         self,
         messages: list[dict[str, str]],
@@ -173,13 +267,31 @@ class LlmClient:
         model: str | None = None,
         timeout_seconds: float | None = None,
         retry_transient: bool = True,
+        output_tokens: int | None = None,
     ) -> str:
         try:
             from ollama import AsyncClient
         except Exception:  # pragma: no cover - dependency is pinned
             raise LlmUnavailable("OLLAMA_SDK_MISSING") from None
 
-        budget = self.settings.prompt_token_budget
+        num_ctx = max(1, int(self.settings.num_ctx))
+        effective_predict = int(self.settings.num_predict)
+        if output_tokens is not None:
+            try:
+                requested = int(output_tokens)
+            except (TypeError, ValueError):
+                requested = None
+            if requested is not None and requested > 0:
+                effective_predict = requested
+        effective_predict = max(
+            MIN_NUM_PREDICT, min(effective_predict, MAX_NUM_PREDICT_LIMIT)
+        )
+        effective_predict = min(
+            effective_predict, max(MIN_NUM_PREDICT, num_ctx - CONTEXT_SAFETY_TOKENS)
+        )
+        # The prompt budget uses the answer bound of this call, so a caller that
+        # asks for a larger answer also leaves that room inside the window.
+        budget = max(0, num_ctx - effective_predict - CONTEXT_SAFETY_TOKENS)
         if not prompt_fits(messages, budget):
             # Refuse before sending: a cut prompt would silently lose the tail of
             # the request or the catalogue. Report sizes only, never content.
@@ -192,8 +304,8 @@ class LlmClient:
 
         options: dict[str, Any] = {
             "temperature": self.settings.temperature if temperature is None else temperature,
-            "num_ctx": self.settings.num_ctx,
-            "num_predict": self.settings.num_predict,
+            "num_ctx": num_ctx,
+            "num_predict": effective_predict,
         }
         # A caller may set its own bound for this call (a cold draft needs more
         # than the matching timeout). A timeout under that explicit bound is not
@@ -204,46 +316,51 @@ class LlmClient:
             else self.settings.timeout_seconds
         )
         base_url, runtime_model, token = self._target()
-        attempts = MAX_ATTEMPTS if retry_transient else 1
-        response: Any = None
-        for attempt in range(1, attempts + 1):
-            try:
-                client = AsyncClient(
-                    host=base_url,
-                    timeout=timeout,
-                    headers=self._auth_headers(token),
-                )
-                response = await client.chat(
-                    model=model or runtime_model,
-                    messages=messages,
-                    options=options,
-                    format=format_schema or ("json" if json_mode else None),
-                    # A thinking model (qwen3.5:9b) can spend the whole request
-                    # budget reasoning and answer with empty content: extraction
-                    # measured 14k reasoning characters and 0 content after 92s,
-                    # against 5s and valid JSON with thinking off. Non-thinking
-                    # models ignore it.
-                    think=False,
-                )
-                break
-            except Exception as exc:
-                name = type(exc).__name__.lower()
-                reason = "OLLAMA_TIMEOUT" if "timeout" in name else "OLLAMA_UNAVAILABLE"
-                timed_out_at_caller_bound = (
-                    reason == "OLLAMA_TIMEOUT" and timeout_seconds is not None
-                )
-                if (
-                    attempt < attempts
-                    and _is_transient(exc)
-                    and not timed_out_at_caller_bound
-                ):
-                    logger.info("llm.retry attempt=%d reason=%s", attempt, reason)
-                    if RETRY_DELAY_SECONDS:
-                        await asyncio.sleep(RETRY_DELAY_SECONDS)
-                    continue
-                logger.warning("llm.call_failed reason=%s", reason)
-                raise LlmUnavailable(reason) from None
-        return self._content(response)
+        queue, max_queue, queue_timeout = self._model_queue()
+        await queue.acquire(max_queue, queue_timeout)
+        try:
+            attempts = MAX_ATTEMPTS if retry_transient else 1
+            response: Any = None
+            for attempt in range(1, attempts + 1):
+                try:
+                    client = AsyncClient(
+                        host=base_url,
+                        timeout=timeout,
+                        headers=self._auth_headers(token),
+                    )
+                    response = await client.chat(
+                        model=model or runtime_model,
+                        messages=messages,
+                        options=options,
+                        format=format_schema or ("json" if json_mode else None),
+                        # A thinking model (qwen3.5:9b) can spend the whole request
+                        # budget reasoning and answer with empty content: extraction
+                        # measured 14k reasoning characters and 0 content after 92s,
+                        # against 5s and valid JSON with thinking off. Non-thinking
+                        # models ignore it.
+                        think=False,
+                    )
+                    break
+                except Exception as exc:
+                    name = type(exc).__name__.lower()
+                    reason = "OLLAMA_TIMEOUT" if "timeout" in name else "OLLAMA_UNAVAILABLE"
+                    timed_out_at_caller_bound = (
+                        reason == "OLLAMA_TIMEOUT" and timeout_seconds is not None
+                    )
+                    if (
+                        attempt < attempts
+                        and _is_transient(exc)
+                        and not timed_out_at_caller_bound
+                    ):
+                        logger.info("llm.retry attempt=%d reason=%s", attempt, reason)
+                        if RETRY_DELAY_SECONDS:
+                            await asyncio.sleep(RETRY_DELAY_SECONDS)
+                        continue
+                    logger.warning("llm.call_failed reason=%s", reason)
+                    raise LlmUnavailable(reason) from None
+            return self._content(response)
+        finally:
+            queue.release()
 
     async def generate_text(
         self,
@@ -254,6 +371,7 @@ class LlmClient:
         model: str | None = None,
         timeout_seconds: float | None = None,
         retry_transient: bool = True,
+        output_tokens: int | None = None,
     ) -> str:
         messages = []
         if system:
@@ -265,6 +383,7 @@ class LlmClient:
             model=model,
             timeout_seconds=timeout_seconds,
             retry_transient=retry_transient,
+            output_tokens=output_tokens,
         )
 
     async def generate_json(
@@ -276,6 +395,7 @@ class LlmClient:
         model: str | None = None,
         timeout_seconds: float | None = None,
         retry_transient: bool = True,
+        output_tokens: int | None = None,
     ) -> Any:
         raw = await self._chat(
             ([{"role": "system", "content": system}] if system else [])
@@ -285,6 +405,7 @@ class LlmClient:
             model=model,
             timeout_seconds=timeout_seconds,
             retry_transient=retry_transient,
+            output_tokens=output_tokens,
         )
         return _loads(raw)
 
@@ -298,6 +419,7 @@ class LlmClient:
         model: str | None = None,
         timeout_seconds: float | None = None,
         retry_transient: bool = True,
+        output_tokens: int | None = None,
     ) -> _ModelT:
         """Ask for one object shaped by a Pydantic schema (document generators).
 
@@ -314,6 +436,7 @@ class LlmClient:
             model=model,
             timeout_seconds=timeout_seconds,
             retry_transient=retry_transient,
+            output_tokens=output_tokens,
         )
         return schema.model_validate(_loads(raw))
 

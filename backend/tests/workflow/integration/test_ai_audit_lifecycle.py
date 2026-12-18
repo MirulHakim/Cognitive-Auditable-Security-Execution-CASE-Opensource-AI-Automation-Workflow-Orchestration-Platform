@@ -121,6 +121,22 @@ def _content_steps() -> list[WorkflowStep]:
     ]
 
 
+def _document_steps(fmt: str) -> list[WorkflowStep]:
+    return [
+        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(
+            id="doc-1",
+            name="Generate the report",
+            type="document",
+            config={
+                "templateId": "CUSTOM_FORMAT",
+                "outputFormat": fmt,
+                "outputScope": "PERSONAL",
+            },
+        ),
+    ]
+
+
 class _StubLlm:
     """Stands in for the shared Ollama client; records what it was asked."""
 
@@ -681,3 +697,83 @@ async def test_an_ai_started_run_records_its_request_reference_once(
     assert record.objective.source.value == "TELEGRAM"
     assert record.objective.request_ref == request_ref
     assert record.objective.std_message_output_hash == std_hash
+
+
+# ---------------------------------------------------------------------------
+# G — a format conflict records no selection and can be closed
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_format_conflict_has_no_selection_event_and_can_be_closed(
+    custom_stack, user, db, fresh_candidates, audit_actions
+) -> None:
+    stack = custom_stack(_StubLlm())
+    name = f"Format conflict case {uuid4().hex[:8]}"
+    created = await stack.template_service.create(name, _document_steps("DOCX"), user)
+    template = await stack.template_service.approve(
+        created["templateId"], user, "Approved for the test."
+    )
+    stack.llm.chosen = template["templateId"]
+    run_id = str(uuid4())
+    audit = AuditService(PostgresAuditRepository(db))
+    await audit.log_event(
+        workspace_id=WS,
+        actor="u-ingress",
+        role="OPERATOR",
+        action=A.JOB_RECEIVED.value,
+        target=f"execution:{run_id}",
+        source="WEB_FORM",
+        outcome="SUCCESS",
+        details={},
+        execution_id=run_id,
+    )
+
+    result = await start_request(
+        templates=stack.template_service,
+        instances=stack.instance_service,
+        message=_message(
+            "Generate a PDF report containing a title and summary."
+        ),
+        user=user,
+        execution_id=run_id,
+    )
+
+    assert result["status"] == "UNSUPPORTED"
+    assert result["reason"] == "DOCUMENT_FORMAT_CONFLICT"
+    assert result["error"]["code"] == "DOCUMENT_FORMAT_CONFLICT"
+    assert await audit_actions(run_id) == [A.JOB_RECEIVED.value]
+    assert await _count(
+        db,
+        "SELECT count(*) FROM audit_events WHERE execution_id = %s AND action = %s",
+        (run_id, A.AI_TEMPLATE_SELECTED.value),
+    ) == 0
+
+    rejected = await reject_request(
+        user=user,
+        execution_id=run_id,
+        audit=audit,
+        sealer=audit,
+        reason_code="DOCUMENT_FORMAT_CONFLICT",
+        ledger=audit.repository,
+        db=db,
+    )
+
+    assert rejected["status"] == "UNSUPPORTED"
+    assert rejected["sealed"] is True
+    assert await audit_actions(run_id) == [
+        A.JOB_RECEIVED.value,
+        A.REQUEST_UNSUPPORTED.value,
+        A.EXECUTION_CLOSED.value,
+        A.PROVENANCE_RECORDED.value,
+    ]
+    assert await _count(
+        db, "SELECT count(*) FROM workflow_instances WHERE instance_id = %s", (UUID(run_id),)
+    ) == 0
+    (record,) = await _fetch(
+        db,
+        "SELECT result FROM provenance_records WHERE execution_id = %s",
+        (run_id,),
+    )
+    assert record["result"]["final_status"] == "UNSUPPORTED"
+    assert (await verify_chain(PostgresAuditRepository(db), UUID(WS))).is_verified

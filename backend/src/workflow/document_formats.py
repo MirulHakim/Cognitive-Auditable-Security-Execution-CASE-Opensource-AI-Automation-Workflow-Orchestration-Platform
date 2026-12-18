@@ -21,10 +21,12 @@ import io
 import json
 import math
 import re
+import zipfile
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from html.parser import HTMLParser
 from typing import Any
+from xml.etree import ElementTree
 
 
 class DocumentError(Exception):
@@ -44,6 +46,9 @@ MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_IMAGE_PIXELS = 40_000_000
 MAX_SHEETS = 50
 MAX_SHEET_ROWS = 5000
+MAX_SHEET_IMAGES = 50
+MAX_XLSX_IMAGE_PX = 600
+MIN_XLSX_IMAGE_PX = 20
 MAX_PPTX_SLIDES = 100
 
 IMAGE_MIME_EXTENSIONS = {
@@ -73,6 +78,56 @@ def _sniff_image_mime(data: bytes) -> str:
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
     return ""
+
+
+def validate_image_bytes(
+    data: bytes, *, mime: str = "", context: str = "image"
+) -> dict[str, Any]:
+    """Validate image bytes by magic number, size and Pillow verification."""
+    if not isinstance(data, (bytes, bytearray)) or not data:
+        raise DocumentError("DOCUMENT_IMAGE_INVALID", f"The {context} is empty.")
+    data = bytes(data)
+    if len(data) > MAX_IMAGE_BYTES:
+        raise DocumentError(
+            "DOCUMENT_IMAGE_TOO_LARGE",
+            f"The {context} must be 5 MB or smaller.",
+            413,
+        )
+    sniffed = _sniff_image_mime(data)
+    if not sniffed:
+        raise DocumentError(
+            "DOCUMENT_IMAGE_INVALID",
+            f"The {context} is not a PNG, JPEG, GIF or WebP image.",
+        )
+    declared = str(mime or "").strip().lower()
+    if declared == "image/jpg":
+        declared = "image/jpeg"
+    if declared and declared not in IMAGE_MIME_EXTENSIONS:
+        raise DocumentError(
+            "DOCUMENT_IMAGE_INVALID",
+            f"The {context} type '{declared}' is not supported.",
+        )
+    if declared and declared != sniffed:
+        raise DocumentError(
+            "DOCUMENT_IMAGE_INVALID",
+            f"The {context} type does not match the image content.",
+        )
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(data)) as image:
+            if image.width * image.height > MAX_IMAGE_PIXELS:
+                raise DocumentError(
+                    "DOCUMENT_IMAGE_INVALID", f"The {context} has too many pixels."
+                )
+            image.verify()
+    except DocumentError:
+        raise
+    except Exception:
+        raise DocumentError(
+            "DOCUMENT_IMAGE_INVALID", f"The {context} is not a valid image."
+        ) from None
+    return {"data": data, "mime": sniffed}
 
 
 def parse_image(block: dict[str, Any], *, context: str = "image") -> dict[str, Any]:
@@ -125,41 +180,9 @@ def parse_image(block: dict[str, Any], *, context: str = "image") -> dict[str, A
         raise DocumentError(
             "DOCUMENT_IMAGE_INVALID", f"The {context} is not valid base64."
         ) from None
-    if not data:
-        raise DocumentError("DOCUMENT_IMAGE_INVALID", f"The {context} is empty.")
-    if len(data) > MAX_IMAGE_BYTES:
-        raise DocumentError(
-            "DOCUMENT_IMAGE_TOO_LARGE",
-            f"The {context} must be 5 MB or smaller.",
-            413,
-        )
-    sniffed = _sniff_image_mime(data)
-    if not sniffed:
-        raise DocumentError(
-            "DOCUMENT_IMAGE_INVALID",
-            f"The {context} is not a PNG, JPEG, GIF or WebP image.",
-        )
-    if mime and mime != sniffed:
-        raise DocumentError(
-            "DOCUMENT_IMAGE_INVALID",
-            f"The {context} type does not match the image content.",
-        )
-    try:
-        from PIL import Image
-
-        with Image.open(io.BytesIO(data)) as image:
-            if image.width * image.height > MAX_IMAGE_PIXELS:
-                raise DocumentError(
-                    "DOCUMENT_IMAGE_INVALID", f"The {context} has too many pixels."
-                )
-            image.verify()
-    except DocumentError:
-        raise
-    except Exception:
-        raise DocumentError(
-            "DOCUMENT_IMAGE_INVALID", f"The {context} is not a valid image."
-        ) from None
-    mime = sniffed
+    validated = validate_image_bytes(data, mime=mime, context=context)
+    data = validated["data"]
+    mime = validated["mime"]
 
     def _dimension(name: str) -> float | None:
         value = block.get(name)
@@ -1343,6 +1366,45 @@ def _image_dimensions_pt(block: dict[str, Any], max_width: float) -> tuple[float
     return width, height
 
 
+def _pdf_cell_chunks(text: str, limit: int) -> list[str]:
+    value = str(text or "")
+    if len(value) <= limit:
+        return [value]
+    chunks: list[str] = []
+    remaining = value
+    while len(remaining) > limit:
+        cut = remaining.rfind("\n", 0, limit + 1)
+        if cut < limit // 2:
+            cut = remaining.rfind(" ", 0, limit + 1)
+        if cut < limit // 2:
+            cut = limit
+        chunks.append(remaining[:cut])
+        remaining = remaining[cut:]
+    if remaining:
+        chunks.append(remaining)
+    return chunks or [""]
+
+
+def _pdf_expand_table_rows(
+    rows: list[list[str]], cols: int, limit: int
+) -> list[list[str]]:
+    expanded: list[list[str]] = []
+    for row in rows:
+        cell_chunks = [
+            _pdf_cell_chunks(row[i] if i < len(row) else "", limit)
+            for i in range(cols)
+        ]
+        height = max(len(parts) for parts in cell_chunks)
+        for index in range(height):
+            expanded.append(
+                [
+                    parts[index] if index < len(parts) else ""
+                    for parts in cell_chunks
+                ]
+            )
+    return expanded
+
+
 def render_rich_pdf_reportlab(model: dict[str, Any], target: Any) -> None:
     """Fallback PDF renderer that preserves the same structure as the HTML renderer."""
     from reportlab.lib import colors
@@ -1467,37 +1529,51 @@ def render_rich_pdf_reportlab(model: dict[str, Any], target: Any) -> None:
             cols = max([len(headers)] + [len(row) for row in rows] + [0])
             if cols <= 0:
                 continue
+            # A table row cannot split across pages. Split long cell text into
+            # continuation rows so no row is taller than the page frame.
+            chars_per_line = max(8, int((content_width / cols) / 5.0))
+            cell_limit = max(80, chars_per_line * 30)
             cell_style = ParagraphStyle("Cell", parent=body_style, spaceAfter=0, fontSize=9, leading=12)
             header_style = ParagraphStyle(
                 "CellHeader", parent=cell_style, fontName="Helvetica-Bold", textColor=colors.HexColor("#0f172a")
             )
-            data: list[list[Any]] = []
-            if headers:
+            header_rows = (
+                _pdf_expand_table_rows([list(headers[:cols])], cols, cell_limit)
+                if headers
+                else []
+            )
+            data: list[list[Any]] = [
+                [
+                    Paragraph(_pdf_reportlab_markup(row[i]), header_style)
+                    for i in range(cols)
+                ]
+                for row in header_rows
+            ]
+            header_count = len(data)
+            for row in _pdf_expand_table_rows(rows, cols, cell_limit):
                 data.append(
                     [
-                        Paragraph(_pdf_reportlab_markup(headers[i] if i < len(headers) else ""), header_style)
+                        Paragraph(_pdf_reportlab_markup(row[i]), cell_style)
                         for i in range(cols)
                     ]
                 )
-            for row in rows:
-                data.append(
-                    [
-                        Paragraph(_pdf_reportlab_markup(row[i] if i < len(row) else ""), cell_style)
-                        for i in range(cols)
-                    ]
-                )
-            table = Table(data, colWidths=[content_width / cols] * cols, repeatRows=1 if headers else 0)
+            table = Table(
+                data,
+                colWidths=[content_width / cols] * cols,
+                repeatRows=header_count,
+            )
             commands = [
                 ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f1f5f9")),
                 ("VALIGN", (0, 0), (-1, -1), "TOP"),
                 ("LEFTPADDING", (0, 0), (-1, -1), 4),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 4),
                 ("TOPPADDING", (0, 0), (-1, -1), 3),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
             ]
-            if not headers:
-                commands = [cmd for cmd in commands if cmd[0] != "BACKGROUND"]
+            if header_count:
+                commands.append(
+                    ("BACKGROUND", (0, 0), (-1, header_count - 1), colors.HexColor("#f1f5f9"))
+                )
             table.setStyle(TableStyle(commands))
             story.append(table)
             story.append(Spacer(1, 6))
@@ -1935,6 +2011,78 @@ def _excel_cell(value: Any, column: dict[str, Any], where: str) -> Any:
     raise DocumentError("XLSX_INVALID_DATA", f"The column type '{col_type}' is not supported.")
 
 
+_XLSX_CELL_REF = re.compile(r"^[A-Za-z]{1,3}[1-9][0-9]*$")
+
+
+def _normalise_xlsx_image(
+    raw: Any, *, sheet_name: str, index: int
+) -> dict[str, Any]:
+    context = f"Worksheet '{sheet_name}' image {index + 1}"
+    if not isinstance(raw, dict):
+        raise DocumentError("XLSX_INVALID", f"{context} must be an object.")
+    cell = raw.get("cell", raw.get("anchor"))
+    if cell is None and isinstance(raw.get("row"), int) and isinstance(raw.get("column"), int):
+        from openpyxl.utils import get_column_letter
+
+        if raw["row"] > 0 and raw["column"] > 0:
+            cell = f"{get_column_letter(raw['column'])}{raw['row']}"
+    if not isinstance(cell, str) or not _XLSX_CELL_REF.fullmatch(cell.strip()):
+        raise DocumentError(
+            "XLSX_INVALID", f"{context} needs a valid cell reference such as A3."
+        )
+    cell = cell.strip().upper()
+    block = {
+        key: value
+        for key, value in raw.items()
+        if key not in {"cell", "anchor", "width", "height", "widthPx", "heightPx"}
+    }
+    parsed = parse_image(block, context=context)
+
+    def _pixels(name: str, *, allow_inches: bool = False) -> int | None:
+        value = raw.get(name)
+        if value is None or value == "":
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise DocumentError(
+                "XLSX_INVALID", f"{context} {name} must be a number."
+            )
+        number = float(value)
+        if not math.isfinite(number) or number <= 0:
+            raise DocumentError(
+                "XLSX_INVALID", f"{context} {name} must be a positive number."
+            )
+        # `widthPx`/`heightPx` are pixels. `width`/`height` follow the image
+        # helper's inch convention when small, and pixels when already large.
+        if allow_inches and number <= 20:
+            number *= 96
+        if number < MIN_XLSX_IMAGE_PX or number > MAX_XLSX_IMAGE_PX:
+            raise DocumentError(
+                "XLSX_INVALID",
+                f"{context} {name} must be between {MIN_XLSX_IMAGE_PX} and "
+                f"{MAX_XLSX_IMAGE_PX} pixels.",
+            )
+        return int(round(number))
+
+    width = (
+        _pixels("widthPx")
+        if raw.get("widthPx") is not None
+        else _pixels("width", allow_inches=True)
+    )
+    height = (
+        _pixels("heightPx")
+        if raw.get("heightPx") is not None
+        else _pixels("height", allow_inches=True)
+    )
+    return {
+        "cell": cell,
+        "data": parsed["data"],
+        "mime": parsed["mime"],
+        "width": width,
+        "height": height,
+        "alt": parsed["alt"],
+    }
+
+
 def _normalise_sheets(payload: Any) -> list[dict[str, Any]]:
     if not isinstance(payload, dict):
         raise DocumentError("DOCUMENT_PAYLOAD_INVALID", "The spreadsheet payload must be a JSON object.")
@@ -1948,6 +2096,7 @@ def _normalise_sheets(payload: Any) -> list[dict[str, Any]]:
                 "headers": payload.get("headers") or [],
                 "rows": payload.get("rows") or [],
                 "columns": payload.get("columns"),
+                "images": payload.get("images") or [],
             }
         ]
     else:
@@ -2050,6 +2199,22 @@ def _normalise_sheets(payload: Any) -> list[dict[str, Any]]:
         title = raw.get("title")
         if title is not None and not isinstance(title, str):
             raise DocumentError("XLSX_INVALID", f"Worksheet '{name}' title must be text.")
+        raw_images = raw.get("images")
+        if raw_images is None:
+            raw_images = []
+        if not isinstance(raw_images, list):
+            raise DocumentError(
+                "XLSX_INVALID", f"Worksheet '{name}' images must be a list."
+            )
+        if len(raw_images) > MAX_SHEET_IMAGES:
+            raise DocumentError(
+                "XLSX_INVALID",
+                f"Worksheet '{name}' has more than {MAX_SHEET_IMAGES} images.",
+            )
+        clean_images = [
+            _normalise_xlsx_image(image, sheet_name=name, index=image_index)
+            for image_index, image in enumerate(raw_images)
+        ]
         sheets.append(
             {
                 "name": name,
@@ -2057,6 +2222,7 @@ def _normalise_sheets(payload: Any) -> list[dict[str, Any]]:
                 "headers": clean_headers,
                 "columns": clean_columns,
                 "rows": clean_rows,
+                "images": clean_images,
             }
         )
     return sheets
@@ -2071,12 +2237,35 @@ def write_xlsx_cell(cell: Any, value: Any) -> None:
         cell.data_type = "s"
 
 
+def _xlsx_image_bytes(image: dict[str, Any]) -> bytes:
+    """Return PNG/JPEG bytes Excel can embed; convert GIF/WebP to PNG."""
+    data = bytes(image["data"])
+    if image.get("mime") in {"image/png", "image/jpeg"}:
+        return data
+    from PIL import Image as PILImage
+
+    with PILImage.open(io.BytesIO(data)) as source:
+        source.seek(0)
+        if source.mode not in {"RGB", "RGBA"}:
+            source = source.convert("RGBA" if "A" in source.getbands() else "RGB")
+        buffer = io.BytesIO()
+        source.save(buffer, format="PNG")
+        return buffer.getvalue()
+
+
 def compile_custom_xlsx(payload: Any, target: Any, *, default_title: str = "Case data") -> None:
     from openpyxl import Workbook
+    from openpyxl.drawing.image import Image as XLImage
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-    from openpyxl.utils import get_column_letter
+    from openpyxl.utils import column_index_from_string, get_column_letter
 
     workbook_sheets = _normalise_sheets(payload)
+    if isinstance(payload, dict) and isinstance(payload.get("imageRequest"), dict):
+        if not any(sheet.get("images") for sheet in workbook_sheets):
+            raise DocumentError(
+                "DOCUMENT_IMAGE_SOURCE_REQUIRED",
+                "The requested images must be retrieved before the workbook can be generated.",
+            )
     workbook = Workbook()
     workbook.remove(workbook.active)
     header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
@@ -2143,6 +2332,44 @@ def compile_custom_xlsx(payload: Any, target: Any, *, default_title: str = "Case
                 for cell in row_cells:
                     max_len = max(max_len, len(str(cell.value or "")))
             sheet.column_dimensions[get_column_letter(col_index)].width = min(max(max_len + 4, 12), 60)
+        for image in sheet_data.get("images") or []:
+            drawing = XLImage(io.BytesIO(_xlsx_image_bytes(image)))
+            width = image.get("width")
+            height = image.get("height")
+            natural_width = int(drawing.width or 0) or 1
+            natural_height = int(drawing.height or 0) or 1
+            if width and height:
+                target_width, target_height = int(width), int(height)
+            elif width:
+                target_width = int(width)
+                target_height = max(1, round(target_width * natural_height / natural_width))
+            elif height:
+                target_height = int(height)
+                target_width = max(1, round(target_height * natural_width / natural_height))
+            else:
+                scale = min(1.0, 160 / max(natural_width, natural_height))
+                target_width = max(1, round(natural_width * scale))
+                target_height = max(1, round(natural_height * scale))
+            drawing.width = target_width
+            drawing.height = target_height
+            sheet.add_image(drawing, image["cell"])
+            match = re.fullmatch(r"([A-Z]+)([0-9]+)", image["cell"])
+            if match:
+                col_letters, row_text = match.groups()
+                row_number = int(row_text)
+                col_number = column_index_from_string(col_letters)
+                cell = sheet.cell(row=row_number, column=col_number)
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+                needed_height = target_height * 0.75 + 12
+                current_height = sheet.row_dimensions[row_number].height or 15
+                sheet.row_dimensions[row_number].height = max(
+                    float(current_height), float(needed_height)
+                )
+                needed_width = target_width / 7 + 4
+                current_width = sheet.column_dimensions[col_letters].width or 8.43
+                sheet.column_dimensions[col_letters].width = max(
+                    float(current_width), float(needed_width)
+                )
     workbook.save(str(target))
 
 
@@ -2510,6 +2737,136 @@ def pptx_preview_text(data: bytes) -> str:
 # ---------------------------------------------------------------------------
 
 
+def validate_generated_document(
+    fmt: str, data: bytes, *, strict: bool = True
+) -> None:
+    """Verify that generated bytes really are the requested format.
+
+    ``strict=True`` (the default) opens the serialized file with the matching
+    parser.  ``strict=False`` is the delivery-time signature check: it proves
+    the bytes are not another format without rejecting minimal test fixtures
+    that carry only a valid magic header.
+
+    A mismatch raises ``DOCUMENT_INVALID`` before the file can be stored or
+    delivered as another format.
+    """
+    chosen = (fmt or "").upper()
+    raw = bytes(data or b"")
+    if not raw:
+        raise DocumentError("DOCUMENT_EMPTY", "The generated file is empty.", 500)
+    try:
+        if chosen == "PDF":
+            if not raw.startswith(b"%PDF-"):
+                raise DocumentError(
+                    "PDF_INVALID", "The generated file is not a valid PDF.", 500
+                )
+            if strict:
+                try:
+                    import pymupdf
+                except Exception:  # pragma: no cover - optional import fallback
+                    try:
+                        import fitz as pymupdf  # type: ignore[no-redef]
+                    except Exception:
+                        pymupdf = None  # type: ignore[assignment]
+                if pymupdf is not None:
+                    document = pymupdf.open(stream=raw, filetype="pdf")
+                    try:
+                        if document.page_count < 1:
+                            raise DocumentError(
+                                "PDF_INVALID", "The generated PDF has no pages.", 500
+                            )
+                    finally:
+                        document.close()
+        elif chosen in {"DOCX", "XLSX", "PPTX"}:
+            required = {
+                "DOCX": "word/document.xml",
+                "XLSX": "xl/workbook.xml",
+                "PPTX": "ppt/presentation.xml",
+            }[chosen]
+            if strict:
+                if chosen == "DOCX":
+                    import docx
+
+                    document = docx.Document(io.BytesIO(raw))
+                    if not (
+                        any(paragraph.text.strip() for paragraph in document.paragraphs)
+                        or document.tables
+                        or document.inline_shapes
+                    ):
+                        raise DocumentError(
+                            "DOCX_INVALID",
+                            "The generated Word document has no content.",
+                            500,
+                        )
+                elif chosen == "XLSX":
+                    from openpyxl import load_workbook
+
+                    workbook = load_workbook(io.BytesIO(raw), read_only=True)
+                    try:
+                        if not workbook.sheetnames:
+                            raise DocumentError(
+                                "XLSX_INVALID",
+                                "The generated Excel workbook has no worksheets.",
+                                500,
+                            )
+                    finally:
+                        workbook.close()
+                else:
+                    from pptx import Presentation
+
+                    presentation = Presentation(io.BytesIO(raw))
+                    if len(presentation.slides) < 1:
+                        raise DocumentError(
+                            "PPTX_INVALID",
+                            "The generated PowerPoint presentation has no slides.",
+                            500,
+                        )
+            else:
+                with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                    if required not in archive.namelist():
+                        raise DocumentError(
+                            f"{chosen}_INVALID",
+                            f"The generated file is not a valid {chosen} document.",
+                            500,
+                        )
+        elif chosen == "CSV":
+            text = raw.decode("utf-8-sig")
+            rows = list(csv.reader(io.StringIO(text)))
+            if not rows or not any(cell.strip() for cell in rows[0]):
+                raise DocumentError(
+                    "CSV_INVALID", "The generated CSV has no header row.", 500
+                )
+        elif chosen == "HTML":
+            markup = raw.decode("utf-8-sig")
+            lower = markup.lower()
+            if "<!doctype html" not in lower and "<html" not in lower:
+                raise DocumentError(
+                    "HTML_INVALID", "The generated file is not an HTML document.", 500
+                )
+            parser = HTMLParser()
+            parser.feed(markup)
+            parser.close()
+        elif chosen == "JSON":
+            def _reject_constant(value: str) -> Any:
+                raise ValueError(f"Invalid JSON constant: {value}")
+
+            # Managed JSON templates may compile an object or an array. Any
+            # valid JSON value (without NaN/Infinity) is a valid .json file.
+            json.loads(raw.decode("utf-8-sig"), parse_constant=_reject_constant)
+        else:
+            raise DocumentError(
+                "UNSUPPORTED_DOCUMENT_FORMAT", f"Unsupported format: {chosen}"
+            )
+    except DocumentError:
+        raise
+    except Exception:
+        raise DocumentError(
+            "DOCUMENT_INVALID",
+            "The generated file does not match the requested format.",
+            500,
+        ) from None
+
+
 def validate_custom_payload(fmt: str, payload: Any) -> dict[str, Any]:
     """Validate one custom payload and return the normalised structure."""
     chosen = (fmt or "").upper()
@@ -2530,6 +2887,13 @@ def validate_custom_payload(fmt: str, payload: Any) -> dict[str, Any]:
             raise DocumentError(
                 "DOCUMENT_PAYLOAD_INVALID", "The JSON document content cannot be empty."
             )
+        try:
+            json.dumps(payload, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError):
+            raise DocumentError(
+                "DOCUMENT_PAYLOAD_INVALID",
+                "The JSON document payload must be valid JSON.",
+            ) from None
         return payload
     if chosen == "XLSX":
         return {"sheets": _normalise_sheets(payload)}

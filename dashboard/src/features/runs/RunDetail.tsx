@@ -197,6 +197,38 @@ function cleanRecipient(channel: string, value: string): string {
   return text;
 }
 
+const SENSITIVE_INPUT_TOKENS = new Set([
+  "prompt",
+  "instruction",
+  "message",
+  "body",
+  "text",
+  "content",
+  "extracted",
+  "summary",
+]);
+
+const SENSITIVE_INPUT_PARTS = [
+  "sender",
+  "recipient",
+  "requester",
+  "telegramchatid",
+  "chatid",
+  "email",
+  "requestfacts",
+];
+
+/** True for case fields whose value must not be rendered in run details. */
+function isSensitiveInputKey(key: string): boolean {
+  const spaced = key.trim().replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+  if (spaced.startsWith("intake.")) return true;
+  const compact = spaced.replace(/[^a-z0-9]/g, "");
+  if (SENSITIVE_INPUT_PARTS.some((part) => compact.includes(part))) return true;
+  return spaced
+    .split(/[^a-z0-9]+/)
+    .some((part) => SENSITIVE_INPUT_TOKENS.has(part));
+}
+
 /**
  * Gate 2 destinations the reviewer can pick. Exact whitelist entries come
  * first in list order, and the AI's suggestion is put before them so the top
@@ -801,6 +833,14 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         <div className="rounded-lg border border-danger/30 bg-danger/10 px-4 py-3 text-xs text-danger">
           {error}
         </div>
+        <button
+          type="button"
+          onClick={refresh}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-strong bg-surface px-3 py-2 text-xs font-medium text-secondary hover:bg-surface-hover"
+        >
+          <FiRefreshCw className="w-3.5 h-3.5" />
+          Try again
+        </button>
       </div>
     );
   }
@@ -821,16 +861,27 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       documentRun.stepId)
     : "";
   const isTerminal = TERMINAL.includes(instance.status);
-  // The friendly sender fields are shown beside `sender`, not as their own rows.
-  const FRIENDLY_SENDER_KEYS = new Set(["sender_name", "sender_username"]);
-  const inputEntries = Object.entries(instance.input).filter(
-    ([key]) => !FRIENDLY_SENDER_KEYS.has(key),
-  );
-  const inputText = (key: string): string =>
-    typeof instance.input[key] === "string" ? (instance.input[key] as string) : "";
-  const senderFriendly = [inputText("sender_username"), inputText("sender_name")]
-    .filter(Boolean)
-    .join(" · ");
+  // Sender aliases are not separate case rows; the sender value itself is redacted.
+  const SENDER_ALIAS_KEYS = new Set(["sender_name", "sender_username"]);
+  // Internal engine inputs (for example `_document_payload` and `_xlsx_payload`)
+  // are not case fields, and can be nested objects. Render only flat case fields,
+  // and hide sensitive values instead of sending them to React as children.
+  const instanceInput = instance.input ?? {};
+  const inputEntries = Object.entries(instanceInput)
+    .filter(
+      ([key, value]) =>
+        !SENDER_ALIAS_KEYS.has(key) &&
+        !key.startsWith("_") &&
+        !/^intake\./i.test(key) &&
+        (typeof value === "string" ||
+          typeof value === "number" ||
+          typeof value === "boolean"),
+    )
+    .map(([key, value]) => ({
+      key,
+      value: String(value),
+      hidden: isSensitiveInputKey(key),
+    }));
   const atGate1 =
     instance.status === "PAUSED" &&
     pendingApproval?.kind === "approval" &&
@@ -1458,15 +1509,14 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         <section className="rounded-xl border border-subtle bg-surface p-5 shadow-sm">
           <h2 className="text-sm font-semibold text-primary">Case input</h2>
           <dl className="mt-3 grid gap-x-6 gap-y-2 text-xs sm:grid-cols-2">
-            {inputEntries.map(([key, value]) => (
+            {inputEntries.map(({ key, value, hidden }) => (
               <div key={key} className="flex gap-2">
                 <dt className="w-36 shrink-0 text-muted">{key}</dt>
                 <dd className="min-w-0 flex-1 break-words text-secondary">
-                  {value}
-                  {key === "sender" && senderFriendly && (
-                    <span className="ml-2 text-[11px] text-muted" data-testid="sender-friendly">
-                      {senderFriendly}
-                    </span>
+                  {hidden ? (
+                    <span className="italic text-muted">Hidden for privacy</span>
+                  ) : (
+                    value
                   )}
                 </dd>
               </div>
@@ -1488,36 +1538,40 @@ export const RunDetail: React.FC<RunDetailProps> = ({
             const isCurrent = instance.status === "PAUSED" && instance.currentStep === step.id;
             const file = run?.result.file;
             const hasDocument = typeof file === "string" && file.length > 0;
-            // What the reader extracted from an intake upload, so the operator can
-            // see the evidence the run continued on.
-            const readText = typeof run?.result.text === "string" ? run.result.text : "";
+            // Only intake steps carry reading metadata. Never render the stored
+            // reading text: it can contain extracted document content, and AI steps
+            // also store their answer in `result.text`.
+            const intakeResult = step.type === "intake" ? run?.result : undefined;
             const readFileName =
-              typeof run?.result.fileName === "string" ? run.result.fileName : "the uploaded file";
+              typeof intakeResult?.fileName === "string"
+                ? intakeResult.fileName
+                : "the uploaded file";
             // How the file was read, and how much a person should trust it.
             // A confidence number is a hint, never proof the text is right.
             const readMethod =
-              typeof run?.result.method === "string" ? run.result.method : "";
+              typeof intakeResult?.method === "string" ? intakeResult.method : "";
             const readLanguage =
-              typeof run?.result.language === "string" ? run.result.language : "";
+              typeof intakeResult?.language === "string" ? intakeResult.language : "";
             const readRequested =
-              typeof run?.result.languagesRequested === "string"
-                ? run.result.languagesRequested
+              typeof intakeResult?.languagesRequested === "string"
+                ? intakeResult.languagesRequested
                 : "";
-            const readFallback = run?.result.languageFallback === true;
+            const readFallback = intakeResult?.languageFallback === true;
             const readConfidence =
-              typeof run?.result.confidence === "number" ? run.result.confidence : null;
-            const readLowConfidence = run?.result.lowConfidence === true;
-            const readTruncated = run?.result.truncated === true;
+              typeof intakeResult?.confidence === "number" ? intakeResult.confidence : null;
+            const readLowConfidence = intakeResult?.lowConfidence === true;
+            const readTruncated = intakeResult?.truncated === true;
             const readChars =
-              typeof run?.result.chars === "number" ? run.result.chars : null;
+              typeof intakeResult?.chars === "number" ? intakeResult.chars : null;
             const readTotalChars =
-              typeof run?.result.totalChars === "number" ? run.result.totalChars : null;
-            // The step result stores only the start of a long reading. Say so,
-            // so the operator never thinks the whole document is on screen.
-            const readingCap =
-              readChars !== null && readText.length < readChars
-                ? `Showing first ${readText.length.toLocaleString()} of ${readChars.toLocaleString()} characters.`
-                : null;
+              typeof intakeResult?.totalChars === "number" ? intakeResult.totalChars : null;
+            const showReading =
+              intakeResult !== undefined &&
+              (readMethod !== "" ||
+                readLanguage !== "" ||
+                readConfidence !== null ||
+                readChars !== null ||
+                readTotalChars !== null);
             const Icon = STEP_ICON[step.type] ?? FiFileText;
 
             return (
@@ -1566,22 +1620,17 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                     )}
                   </div>
                   <p className="mt-1 text-xs text-muted">{step.description}</p>
-                  {readText && (
+                  {showReading && (
                     <div className="mt-2 rounded-lg border border-subtle bg-surface-sunken/40 p-2.5">
                       <p className="text-[10px] uppercase tracking-wider text-faint">
                         Read from {readFileName}
                       </p>
-                      <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-relaxed text-secondary">
-                        {readText}
-                      </pre>
-                      {readingCap && (
-                        <p
-                          className="mt-1 text-[10px] text-warning"
-                          data-testid="reading-capped"
-                        >
-                          {readingCap}
-                        </p>
-                      )}
+                      <p
+                        className="mt-1 text-[10px] text-muted"
+                        data-testid="reading-hidden"
+                      >
+                        Extracted text is hidden from this view for privacy.
+                      </p>
                       <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-faint">
                         <span className="uppercase tracking-wider">
                           {readMethod === "ocr" ? "OCR" : readMethod || "Text"}
@@ -1595,12 +1644,12 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                         {readConfidence !== null ? (
                           <span className={readLowConfidence ? "text-warning" : ""}>
                             Confidence: {readConfidence.toFixed(1)}%
-                            {readLowConfidence ? " (low — check the text)" : ""}
+                            {readLowConfidence ? " (low — check the reading)" : ""}
                           </span>
                         ) : (
                           readMethod === "ocr" && (
                             <span className="text-warning">
-                              Confidence: not reported — check the text
+                              Confidence: not reported — check the reading
                             </span>
                           )
                         )}
@@ -1617,7 +1666,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                       </div>
                       {readMethod === "ocr" && (
                         <p className="mt-1 text-[10px] text-faint">
-                          OCR text can contain errors. Read it before you approve the run.
+                          OCR can contain errors. Check the original document before you approve the run.
                         </p>
                       )}
                     </div>

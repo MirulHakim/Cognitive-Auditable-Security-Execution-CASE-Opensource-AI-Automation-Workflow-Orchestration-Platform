@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
-from src.ai_intent.llm import LlmUnavailable
+from src.ai_intent.config import get_ai_settings
+from src.ai_intent.llm import LlmClient
 from src.ai_intent.untrusted import DELIMITER_CLOSE, DELIMITER_OPEN, UNTRUSTED_DATA_SYSTEM
 from src.audit.catalogue import AuditAction
 from src.workflow.errors import WorkflowError
@@ -252,22 +254,6 @@ class _JsonRecipientLlm:
         return {"reachable": True, "models": [self.model_name]}
 
 
-class _UnavailableLlm:
-    """An Ollama client whose text call fails as an unavailable model."""
-
-    model_name = "stub-model"
-
-    def __init__(self) -> None:
-        self.calls = 0
-
-    async def generate_text(self, *args: Any, **kwargs: Any) -> str:
-        self.calls += 1
-        raise LlmUnavailable("OLLAMA_UNAVAILABLE")
-
-    async def generate_json(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        return {}
-
-
 class _InjectionFollowingLlm:
     """A model that follows hostile case text and tries to pick a recipient."""
 
@@ -438,62 +424,80 @@ async def _start_at_gate2(
 async def test_failed_ollama_marks_ai_step_degraded_and_never_invents_a_send(
     custom_stack, user, audit_actions
 ) -> None:
-    llm = _UnavailableLlm()
-    stack = custom_stack(llm)
-    instance_id = await _start_at_gate2(
-        stack,
-        user,
-        [
-            WorkflowStep(id="review-1", name="Review the case", type="review"),
-            WorkflowStep(
-                id="ai-1",
-                name="Write the answer",
-                type="llm_agent",
-                config={"instruction": "Write the result."},
-            ),
-            WorkflowStep(
-                id="send-1",
-                name="Send the outcome",
-                type="gmail",
-                config={"recipientMode": "ai", "emailRecipient": ""},
-            ),
-        ],
+    # Use the real Ollama client against a local adapter that drops every
+    # connection. The model call fails before any text can be produced.
+    async def drop_connection(reader, writer) -> None:
+        writer.close()
+        await writer.wait_closed()
+
+    adapter = await asyncio.start_server(drop_connection, "127.0.0.1", 0)
+    port = adapter.sockets[0].getsockname()[1]
+    llm = LlmClient(
+        replace(
+            get_ai_settings(),
+            base_url=f"http://127.0.0.1:{port}",
+            model="unreachable-model",
+            timeout_seconds=2.0,
+        )
     )
+    try:
+        stack = custom_stack(llm)
+        instance_id = await _start_at_gate2(
+            stack,
+            user,
+            [
+                WorkflowStep(id="review-1", name="Review the case", type="review"),
+                WorkflowStep(
+                    id="ai-1",
+                    name="Write the answer",
+                    type="llm_agent",
+                    config={"instruction": "Write the result."},
+                ),
+                WorkflowStep(
+                    id="send-1",
+                    name="Send the outcome",
+                    type="gmail",
+                    config={"recipientMode": "ai", "emailRecipient": ""},
+                ),
+            ],
+        )
 
-    detail = await stack.instance_service.detail(instance_id, user=user)
-    ai_run = next(run for run in detail["stepRuns"] if run["stepId"] == "ai-1")
-    assert ai_run["status"] == "COMPLETED"
-    assert ai_run["result"]["usedAi"] is False
-    assert ai_run["result"]["degraded"] is True
-    assert ai_run["result"]["reason"] == "OLLAMA_UNAVAILABLE"
-    assert ai_run["result"]["text"] == ""
-    assert llm.calls == 1
+        detail = await stack.instance_service.detail(instance_id, user=user)
+        ai_run = next(run for run in detail["stepRuns"] if run["stepId"] == "ai-1")
+        assert ai_run["status"] == "COMPLETED"
+        assert ai_run["result"]["usedAi"] is False
+        assert ai_run["result"]["degraded"] is True
+        assert ai_run["result"]["reason"] == "OLLAMA_UNAVAILABLE"
+        assert ai_run["result"]["text"] == ""
 
-    preview = detail["pendingApproval"]["deliveries"][0]
-    assert preview["resolved"] is False
-    assert preview["reasonCode"] == "AI_RECIPIENT_MISSING"
+        preview = detail["pendingApproval"]["deliveries"][0]
+        assert preview["resolved"] is False
+        assert preview["reasonCode"] == "AI_RECIPIENT_MISSING"
 
-    failed = await stack.instance_service.respond(
-        instance_id, approved=True, comments="Try to send.", user=user
-    )
-    assert failed["instance"]["status"] == "FAILED"
-    assert failed["instance"]["failureCode"] == "AI_RECIPIENT_MISSING"
-    send_run = next(
-        run for run in failed["stepRuns"] if run["stepId"] == "send-1"
-    )
-    assert send_run["status"] == "FAILED"
-    assert send_run["result"]["reason"] == "AI_RECIPIENT_MISSING"
+        failed = await stack.instance_service.respond(
+            instance_id, approved=True, comments="Try to send.", user=user
+        )
+        assert failed["instance"]["status"] == "FAILED"
+        assert failed["instance"]["failureCode"] == "AI_RECIPIENT_MISSING"
+        send_run = next(
+            run for run in failed["stepRuns"] if run["stepId"] == "send-1"
+        )
+        assert send_run["status"] == "FAILED"
+        assert send_run["result"]["reason"] == "AI_RECIPIENT_MISSING"
 
-    actions = await audit_actions(instance_id)
-    assert A.AI_CONTENT_GENERATED.value not in actions
-    assert A.JOB_DELIVERED.value not in actions
-    async with stack.db.connection() as conn:
-        async with conn.cursor() as cur:
-            await cur.execute(
-                "SELECT count(*) FROM workflow_deliveries WHERE instance_id = %s",
-                (instance_id,),
-            )
-            assert (await cur.fetchone())[0] == 0
+        actions = await audit_actions(instance_id)
+        assert A.AI_CONTENT_GENERATED.value not in actions
+        assert A.JOB_DELIVERED.value not in actions
+        async with stack.db.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT count(*) FROM workflow_deliveries WHERE instance_id = %s",
+                    (instance_id,),
+                )
+                assert (await cur.fetchone())[0] == 0
+    finally:
+        adapter.close()
+        await adapter.wait_closed()
 
 
 @pytest.mark.anyio

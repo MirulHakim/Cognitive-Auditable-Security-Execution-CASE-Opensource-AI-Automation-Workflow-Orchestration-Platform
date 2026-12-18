@@ -33,10 +33,31 @@ from ..security.models import CurrentUser
 from ..standardization.schemas import StandardMessage
 from ..workflow.config import get_workflow_settings
 from ..workflow.errors import WorkflowError, conflict, not_found
+from .document_request import (
+    AMBIGUOUS_FORMAT_MESSAGE,
+    DocumentRequest,
+    SUPPORTED_DOCUMENT_FORMATS,
+    SUPPORTED_FORMATS_QUESTION,
+    UNSUPPORTED_FORMAT_MESSAGE,
+    build_document_draft,
+    document_source_attachment_names,
+    explicit_document_formats,
+    input_document_format,
+    parse_document_request,
+    parse_format_choice,
+    refers_to_source_document,
+    resolve_requested_format,
+)
 from .extraction import MIN_REQUEST_CHARS, ExtractionError, extract_request
 from .llm import LlmUnavailable
 from .matcher import EXPLANATION_LIMIT
 from .selection import audit_source, message_values
+from .spreadsheet import (
+    SpreadsheetRequest,
+    build_spreadsheet_draft,
+    parse_spreadsheet_request,
+    spreadsheet_source_attachment_names,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids an import cycle
     from ..storage.database import Database
@@ -114,13 +135,33 @@ def request_text(message: StandardMessage) -> str:
     return f"{main}\n\n{attachment_block}" if main else attachment_block
 
 
-def case_input(message: StandardMessage) -> dict[str, str]:
+def case_input(message: StandardMessage) -> dict[str, Any]:
     """The `input` a run is instantiated with (stored in our DB, never in audit)."""
-    return {
+    source = audit_source(message)
+    sender_obj = getattr(message, "sender", None)
+    sender = str(getattr(sender_obj, "id", "") or "")
+    display_name = str(getattr(sender_obj, "display_name", "") or "")
+    metadata = getattr(message, "metadata", None)
+    metadata = metadata if isinstance(metadata, dict) else {}
+    username = str(metadata.get("telegram_username") or "")
+    result: dict[str, Any] = {
         "subject": (message.subject or "")[:500],
         "message": (message.body_text or "")[:4000],
-        "source": audit_source(message),
+        "source": source,
     }
+    if sender:
+        result["sender"] = sender
+    if display_name:
+        result["sender_name"] = display_name
+    if username:
+        result["sender_username"] = username
+    if source == "TELEGRAM":
+        chat_id = str(metadata.get("telegram_chat_id") or "").strip()
+        if not chat_id and sender:
+            chat_id = sender[3:] if sender.lower().startswith("tg:") else sender
+        if chat_id:
+            result["telegram_chat_id"] = chat_id
+    return result
 
 
 def ai_decision_of(decision: Mapping[str, Any]) -> dict[str, Any]:
@@ -189,6 +230,11 @@ class AutoDraft(NamedTuple):
     # ask the sender. Shown at Gate 1; the approver decides what to do.
     missing: list[str]
     question: str | None
+    # Grounded structured payload for the existing custom document compiler.
+    payload: dict[str, Any] | None = None
+    # Reserved run-input key the payload is stored under. XLSX keeps its
+    # existing key; other formats use the generic custom-document key.
+    payload_key: str = "_xlsx_payload"
 
 
 def drafted_decision_of(
@@ -269,14 +315,86 @@ async def template_facts(
     return extraction.fields()
 
 
+async def _generate_grounded_draft(
+    templates: Any,
+    draft: dict[str, Any],
+    prompt: str,
+    user: CurrentUser,
+    execution_id: str,
+) -> dict[str, Any] | None:
+    """Save a grounded draft, with compatibility for the original service contract."""
+    try:
+        generate_grounded = getattr(templates, "generate_ai_draft", None)
+        if generate_grounded is not None:
+            return await generate_grounded(
+                draft, prompt, user, execution_id=execution_id
+            )
+        return await templates.generate(
+            prompt,
+            user,
+            execution_id=execution_id,
+            operator_requested=False,
+        )
+    except WorkflowError as exc:
+        logger.info("request.auto_draft.skipped reason=%s", exc.code)
+        return None
+
+
+def _document_owns_request(
+    document: DocumentRequest | None,
+    spreadsheet: SpreadsheetRequest,
+    document_source: bool = False,
+) -> bool:
+    """True when a document request outranks spreadsheet parsing."""
+    if document is None or not document.intent:
+        return False
+    if document_source and document.format in SUPPORTED_DOCUMENT_FORMATS:
+        return True
+    if not document.complete or document.payload is None:
+        return False
+    if document.format != "XLSX":
+        return True
+    return not (spreadsheet.intent and spreadsheet.complete)
+
+
+def _apply_resolved_format(
+    run_input: dict[str, Any],
+    document: DocumentRequest | None,
+    template_format: str | None = None,
+) -> None:
+    """Store the one resolved output format in the run input."""
+    if not (
+        (document is not None and (document.intent or document.format))
+        or template_format
+        or run_input.get("_document_format")
+    ):
+        return
+    resolution = resolve_requested_format(
+        current_formats=(
+            [document.format]
+            if document is not None and document.intent and document.format
+            else []
+        ),
+        confirmed_format=run_input.get("_document_format"),
+        template_format=template_format,
+    )
+    if resolution.format and not resolution.needs_clarification:
+        run_input["_document_format"] = resolution.format
+
+
 async def auto_draft(
     *,
     templates: "TemplateService",
-    llm: "LlmClient",
+    llm: "LlmClient | None",
     text: str,
     user: CurrentUser,
     execution_id: str,
     has_attachments: bool = False,
+    source: str | None = None,
+    spreadsheet: SpreadsheetRequest | None = None,
+    spreadsheet_attachment: bool = False,
+    document: DocumentRequest | None = None,
+    document_source: bool = False,
 ) -> AutoDraft | None:
     """Draft a PENDING template for one unmatched request, or None.
 
@@ -293,6 +411,109 @@ async def auto_draft(
         # Nothing to read (e.g. Telegram's "/start"): never draft from it.
         logger.info("request.auto_draft.skipped reason=TOO_SHORT")
         return None
+    if spreadsheet is None:
+        spreadsheet = parse_spreadsheet_request(text)
+    # A document parser may own a complete request that the older spreadsheet
+    # parser left incomplete (for example, named worksheets with no explicit
+    # columns). The document branch below then builds the grounded draft.
+    document_owns_request = _document_owns_request(
+        document, spreadsheet, document_source
+    )
+    if spreadsheet.intent and not document_owns_request:
+        if spreadsheet_attachment:
+            facts = {"spreadsheet_format": "XLSX"}
+            draft = build_spreadsheet_draft(
+                spreadsheet, source=source, from_attachment=True
+            )
+            payload = None
+        else:
+            if not spreadsheet.complete or spreadsheet.payload is None:
+                logger.info("request.auto_draft.skipped reason=NEEDS_CLARIFICATION")
+                return None
+            facts = {
+                "spreadsheet_format": "XLSX",
+                "spreadsheet_sheets": ", ".join(spreadsheet.sheet_names),
+            }
+            draft = build_spreadsheet_draft(spreadsheet, source=source)
+            payload = spreadsheet.payload
+        prompt = draft_prompt(text, facts)
+        generated = await _generate_grounded_draft(
+            templates, draft, prompt, user, execution_id
+        )
+        if generated is None:
+            return None
+        template = generated["template"]
+        if template.get("reviewStatus") != "PENDING" or template.get("isActive"):
+            logger.warning("request.auto_draft.refused reason=NOT_PENDING")
+            return None
+        return AutoDraft(
+            template=template,
+            facts=facts,
+            reason=generated.get("reason"),
+            missing=[],
+            question=None,
+            payload=payload,
+        )
+    if document is not None and document.intent:
+        if document_source:
+            if document.format not in SUPPORTED_DOCUMENT_FORMATS:
+                logger.info("request.auto_draft.skipped reason=NEEDS_CLARIFICATION")
+                return None
+            fmt = str(document.format or "")
+            facts = {
+                "document_format": fmt,
+                "document_title": str(document.title or ""),
+            }
+            draft = build_document_draft(
+                document, source=source, from_attachment=True
+            )
+            prompt = draft_prompt(text, facts)
+            generated = await _generate_grounded_draft(
+                templates, draft, prompt, user, execution_id
+            )
+            if generated is None:
+                return None
+            template = generated["template"]
+            if template.get("reviewStatus") != "PENDING" or template.get("isActive"):
+                logger.warning("request.auto_draft.refused reason=NOT_PENDING")
+                return None
+            return AutoDraft(
+                template=template,
+                facts=facts,
+                reason=generated.get("reason"),
+                missing=[],
+                question=None,
+                payload=None,
+                payload_key="_document_payload",
+            )
+        if not document.complete or document.payload is None:
+            logger.info("request.auto_draft.skipped reason=NEEDS_CLARIFICATION")
+            return None
+        fmt = str(document.format or "")
+        facts = {
+            "document_format": fmt,
+            "document_title": str(document.title or ""),
+        }
+        draft = build_document_draft(document, source=source)
+        prompt = draft_prompt(text, facts)
+        generated = await _generate_grounded_draft(
+            templates, draft, prompt, user, execution_id
+        )
+        if generated is None:
+            return None
+        template = generated["template"]
+        if template.get("reviewStatus") != "PENDING" or template.get("isActive"):
+            logger.warning("request.auto_draft.refused reason=NOT_PENDING")
+            return None
+        return AutoDraft(
+            template=template,
+            facts=facts,
+            reason=generated.get("reason"),
+            missing=[],
+            question=None,
+            payload=document.payload,
+            payload_key="_document_payload",
+        )
     try:
         extraction = await extract_request(text, llm)
     except ExtractionError as exc:
@@ -331,6 +552,42 @@ async def auto_draft(
         missing=list(extraction.missingFields),
         question=extraction.clarificationQuestion if extraction.needs_clarification else None,
     )
+
+
+async def _template_document_support(templates: Any, template_id: str) -> tuple[str, str | None]:
+    """Return (kind, format) for the first Document node in a matched template.
+
+    kind is "custom" (CUSTOM_FORMAT), "managed" (a stored template) or "legacy"
+    (the old inline builder), with None when the template has no Document node
+    at all.  A matched template without a generator must not be allowed to
+    complete an explicit document request without producing a file.
+    """
+    getter = getattr(templates, "get", None)
+    if getter is None:
+        return "none", None
+    try:
+        template = await getter(template_id)
+    except Exception:
+        return "none", None
+    if not isinstance(template, Mapping):
+        return "none", None
+    for step in template.get("steps") or []:
+        if isinstance(step, Mapping):
+            step_type = step.get("type")
+            config = step.get("config") or {}
+        else:
+            step_type = getattr(step, "type", None)
+            config = getattr(step, "config", None) or {}
+        if step_type != "document" or not isinstance(config, Mapping):
+            continue
+        reference = str(config.get("templateId") or "").strip()
+        if reference == "CUSTOM_FORMAT":
+            fmt = str(config.get("outputFormat") or "").strip().upper() or None
+            return "custom", fmt
+        if reference:
+            return "managed", None
+        return "legacy", str(config.get("templateFormat") or "PDF").strip().upper() or "PDF"
+    return "none", None
 
 
 async def start_request(
@@ -379,17 +636,261 @@ async def start_request(
     # carry only the message's own source, subject and body.
     text = request_text(message)
     has_attachments = bool(attachment_lines(message))
-    decision = await templates.select(
-        text,
-        user,
-        execution_id=run_id,
-        selection_values=message_values(message),
+    # A document request is read from the subject/body, never from attachment
+    # metadata: an attached "invoice.pdf" is a source file, not a request to
+    # generate a PDF.
+    document_text = "\n".join(
+        part
+        for part in ((message.subject or ""), (message.body_text or ""))
+        if part.strip()
     )
-    run_input = input_override or case_input(message)
+    attachment_items = list(attachments or []) or list(
+        getattr(message, "attachments", ()) or []
+    )
+    source_input_format = input_document_format(attachment_items)
+    metadata = getattr(message, "metadata", None)
+    metadata = dict(metadata) if isinstance(metadata, Mapping) else {}
+    document = parse_document_request(document_text)
+    form_output_raw = str(metadata.get("requested_output") or "").strip()[:100]
+    if form_output_raw:
+        form_status, form_format = parse_format_choice(form_output_raw)
+        body_explicit = explicit_document_formats(document_text)
+        if form_format:
+            if body_explicit and (
+                len(body_explicit) > 1 or form_format not in body_explicit
+            ):
+                question = AMBIGUOUS_FORMAT_MESSAGE
+                return {
+                    "status": "CLARIFICATION",
+                    "executionId": run_id,
+                    "reason": "DOCUMENT_FORMAT_AMBIGUOUS",
+                    "question": question,
+                    "error": {
+                        "code": "DOCUMENT_FORMAT_AMBIGUOUS",
+                        "message": question,
+                    },
+                }
+            if not body_explicit:
+                applied = (
+                    f"{document_text}\nGenerate a {form_format} document."
+                    if document_text
+                    else f"Generate a {form_format} document."
+                )
+                document = parse_document_request(applied)
+        elif form_status == "unsupported":
+            return {
+                "status": "UNSUPPORTED",
+                "executionId": run_id,
+                "reason": "UNSUPPORTED_DOCUMENT_FORMAT",
+                "error": {
+                    "code": "UNSUPPORTED_DOCUMENT_FORMAT",
+                    "message": UNSUPPORTED_FORMAT_MESSAGE,
+                },
+                "message": UNSUPPORTED_FORMAT_MESSAGE,
+            }
+        elif form_status == "ambiguous":
+            question = AMBIGUOUS_FORMAT_MESSAGE
+            return {
+                "status": "CLARIFICATION",
+                "executionId": run_id,
+                "reason": "DOCUMENT_FORMAT_AMBIGUOUS",
+                "question": question,
+                "error": {"code": "DOCUMENT_FORMAT_AMBIGUOUS", "message": question},
+            }
+        elif form_status == "invalid" and not body_explicit:
+            return {
+                "status": "CLARIFICATION",
+                "executionId": run_id,
+                "reason": "DOCUMENT_FORMAT_REQUIRED",
+                "question": SUPPORTED_FORMATS_QUESTION,
+                "error": {
+                    "code": "DOCUMENT_FORMAT_REQUIRED",
+                    "message": SUPPORTED_FORMATS_QUESTION,
+                },
+            }
+    spreadsheet = parse_spreadsheet_request(document_text)
+    source_files = spreadsheet_source_attachment_names(
+        getattr(message, "attachments", ())
+    )
+    document_source_files = document_source_attachment_names(attachment_items)
+    use_spreadsheet_attachment = (
+        bool(source_files)
+        and spreadsheet.intent
+        and not spreadsheet.complete
+        and (not document.intent or document.format == "XLSX")
+    )
+    allow_attachment_flow = bool(
+        use_spreadsheet_attachment
+        and document.intent
+        and document.format == "XLSX"
+        and not document.complete
+    )
+    source_document_request = bool(
+        document_source_files
+        and document.intent
+        and document.format in SUPPORTED_DOCUMENT_FORMATS
+        and refers_to_source_document(document_text)
+        and not allow_attachment_flow
+    )
+    if (
+        not document_text.strip()
+        and document_source_files
+        and not spreadsheet.intent
+        and not document.intent
+    ):
+        question = (
+            "What would you like me to do with the attached file? "
+            "Tell me the instruction and the output format."
+        )
+        return {
+            "status": "CLARIFICATION",
+            "executionId": run_id,
+            "reason": "CLARIFICATION_REQUIRED",
+            "question": question,
+        }
+    if (
+        not document.intent
+        and document_source_files
+        and refers_to_source_document(document_text)
+    ):
+        return {
+            "status": "CLARIFICATION",
+            "executionId": run_id,
+            "reason": "DOCUMENT_FORMAT_REQUIRED",
+            "question": SUPPORTED_FORMATS_QUESTION,
+            "error": {
+                "code": "DOCUMENT_FORMAT_REQUIRED",
+                "message": SUPPORTED_FORMATS_QUESTION,
+            },
+        }
+    # Explicit format detection runs before LLM template selection. A bare or
+    # missing-content request must ask for content, not be hijacked by a matched
+    # workflow that has no document generator.
+    if document.intent:
+        if document.error_code == "UNSUPPORTED_DOCUMENT_FORMAT":
+            message = document.question or UNSUPPORTED_FORMAT_MESSAGE
+            return {
+                "status": "UNSUPPORTED",
+                "executionId": run_id,
+                "reason": document.error_code,
+                "error": {"code": document.error_code, "message": message},
+                "message": message,
+            }
+        if (
+            (not document.complete or document.payload is None)
+            and not allow_attachment_flow
+            and not source_document_request
+        ):
+            question = document.question
+            if (
+                document.format == "XLSX"
+                and spreadsheet.intent
+                and spreadsheet.question
+            ):
+                question = spreadsheet.question
+            return {
+                "status": "CLARIFICATION",
+                "executionId": run_id,
+                "reason": "CLARIFICATION_REQUIRED",
+                "question": question,
+                "format": document.format,
+                "error": (
+                    {"code": document.error_code, "message": question}
+                    if document.error_code
+                    else None
+                ),
+            }
+    if (
+        spreadsheet.intent
+        and not spreadsheet.complete
+        and not use_spreadsheet_attachment
+        and not document.intent
+    ):
+        return {
+            "status": "CLARIFICATION",
+            "executionId": run_id,
+            "reason": "CLARIFICATION_REQUIRED",
+            "question": spreadsheet.question,
+            "format": "XLSX",
+        }
+    defer_selection_audit = False
+    if source_document_request:
+        # The request reads an attached source file. A template selected by
+        # text may not read that file or place intake before generation, so the
+        # source-aware draft owns this route.
+        decision = {
+            "matched": False,
+            "reason": "NO_SOURCE_DOCUMENT_TEMPLATE",
+            "explanation": "The request uses an attached source document.",
+            "confidence": "0.00",
+            "candidatesChecked": 0,
+        }
+    else:
+        defer_selection_audit = bool(document.intent and document.format)
+        select_kwargs: dict[str, Any] = {
+            "execution_id": run_id,
+            "selection_values": message_values(message),
+        }
+        # A format conflict or a missing Document step can refuse a matched
+        # template. Defer its success audit event until the caller accepts the
+        # match; otherwise the request carries AI_TEMPLATE_SELECTED and cannot
+        # be rejected or closed.
+        if defer_selection_audit:
+            select_kwargs["defer_selected_audit"] = True
+        decision = await templates.select(text, user, **select_kwargs)
+    run_input: dict[str, Any] = dict(input_override or case_input(message))
+    if source_input_format and "_input_document_format" not in run_input:
+        run_input["_input_document_format"] = source_input_format
     ai_decision: dict[str, Any] | None = None
     drafted = False
-    if not decision.get("matched"):
-        if draft_template_id is None and request_llm is not None:
+    matched = bool(decision.get("matched"))
+    matched_kind = "none"
+    matched_format: str | None = None
+    if matched:
+        matched_template_id = str(decision["templateId"])
+        if document.intent:
+            matched_kind, matched_format = await _template_document_support(
+                templates, matched_template_id
+            )
+            if matched_kind == "none":
+                # A template with no Document step cannot satisfy an explicit
+                # document request. Fall back to the grounded document draft
+                # instead of completing an LLM-only workflow without a file.
+                decision = {
+                    **decision,
+                    "matched": False,
+                    "templateId": None,
+                    "reason": "NO_DOCUMENT_STEP",
+                    "explanation": (
+                        "The matched template does not contain a document step."
+                    ),
+                }
+                matched = False
+                if defer_selection_audit:
+                    await templates.record_no_match(decision, execution_id=run_id)
+            elif (
+                document.format
+                and matched_format
+                and matched_format != document.format
+            ):
+                message = (
+                    f"The selected template produces {matched_format}, but the request "
+                    f"asked for {document.format}. Choose a {document.format} template "
+                    "or custom format."
+                )
+                return {
+                    "status": "UNSUPPORTED",
+                    "executionId": run_id,
+                    "reason": "DOCUMENT_FORMAT_CONFLICT",
+                    "error": {"code": "DOCUMENT_FORMAT_CONFLICT", "message": message},
+                    "message": message,
+                }
+    if matched and defer_selection_audit:
+        await templates.record_selected(decision, execution_id=run_id)
+    if not matched:
+        if draft_template_id is None and (
+            request_llm is not None or spreadsheet.intent or document.intent
+        ):
             made = await auto_draft(
                 templates=templates,
                 llm=request_llm,
@@ -397,6 +898,11 @@ async def start_request(
                 user=user,
                 execution_id=run_id,
                 has_attachments=has_attachments,
+                source=source,
+                spreadsheet=spreadsheet,
+                spreadsheet_attachment=use_spreadsheet_attachment,
+                document=document,
+                document_source=source_document_request,
             )
             if made is not None:
                 draft_template_id = str(made.template["templateId"])
@@ -405,6 +911,17 @@ async def start_request(
                 # The message's own subject, body and source always win over a
                 # fact the model named the same way.
                 run_input = {**made.facts, **run_input}
+                if made.payload is not None:
+                    run_input[made.payload_key] = made.payload
+                _apply_resolved_format(run_input, document)
+                if (
+                    document.intent
+                    and document.complete
+                    and document.format == "XLSX"
+                    and document.payload is not None
+                    and not source_document_request
+                ):
+                    run_input["_document_payload"] = document.payload
                 ai_decision = drafted_decision_of(
                     decision,
                     made.template,
@@ -427,6 +944,18 @@ async def start_request(
         template_id = str(decision["templateId"])
         run_once = False
         ai_decision = ai_decision_of(decision)
+        _apply_resolved_format(run_input, document, matched_format)
+        if document.intent and document.format:
+            if (
+                document.complete
+                and document.payload is not None
+                and matched_kind == "custom"
+                and (not matched_format or matched_format == document.format)
+                and not source_document_request
+            ):
+                run_input["_document_payload"] = document.payload
+        if spreadsheet.intent and spreadsheet.complete and spreadsheet.payload is not None:
+            run_input["_xlsx_payload"] = spreadsheet.payload
         if request_llm is not None and input_override is None:
             facts = await template_facts(
                 templates=templates,
@@ -454,7 +983,7 @@ async def start_request(
     if attachments:
         start_kwargs["attachments"] = attachments
     detail = await instances.start(**start_kwargs)
-    return {
+    response: dict[str, Any] = {
         "status": "STARTED",
         "executionId": run_id,
         "templateId": template_id,
@@ -462,6 +991,9 @@ async def start_request(
         "drafted": drafted,
         "instance": detail,
     }
+    if document.intent and document.format:
+        response["format"] = document.format
+    return response
 
 
 _REASON_CODE = re.compile(r"[^A-Z0-9_]")

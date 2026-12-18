@@ -340,6 +340,58 @@ async def test_a_prompt_that_cannot_fit_is_refused_before_sending(monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_a_call_may_raise_its_answer_bound_within_the_window(monkeypatch):
+    recorded: dict = {}
+
+    async def chat():
+        return _answer('{"ok": true}')
+
+    monkeypatch.setitem(sys.modules, "ollama", _fake_ollama(chat, recorded))
+    client = LlmClient(_settings(num_ctx=8192, num_predict=1024))
+
+    assert await client.generate_json("Short request", output_tokens=2048) == {
+        "ok": True
+    }
+    assert recorded["options"]["num_predict"] == 2048
+    assert recorded["options"]["num_ctx"] == 8192
+
+
+@pytest.mark.anyio
+async def test_an_explicit_answer_bound_reserves_its_room_in_the_prompt_budget(
+    monkeypatch,
+):
+    calls = {"n": 0}
+
+    async def chat():
+        calls["n"] += 1
+        return _answer('{"ok": true}')
+
+    monkeypatch.setitem(sys.modules, "ollama", _fake_ollama(chat))
+    client = LlmClient(_settings(num_ctx=4096, num_predict=512))
+    prompt = "x" * 4_000
+
+    assert await client.generate_json(prompt) == {"ok": True}
+    with pytest.raises(LlmUnavailable) as caught:
+        await client.generate_json(prompt, output_tokens=3072)
+    assert caught.value.reason_code == "OLLAMA_PROMPT_TOO_LARGE"
+    assert calls["n"] == 1
+
+
+@pytest.mark.anyio
+async def test_an_explicit_answer_bound_is_capped_to_the_window(monkeypatch):
+    recorded: dict = {}
+
+    async def chat():
+        return _answer('{"ok": true}')
+
+    monkeypatch.setitem(sys.modules, "ollama", _fake_ollama(chat, recorded))
+    client = LlmClient(_settings(num_ctx=2048, num_predict=512))
+
+    assert await client.generate_json("", output_tokens=999_999) == {"ok": True}
+    assert recorded["options"]["num_predict"] == 2048 - CONTEXT_SAFETY_TOKENS
+
+
+@pytest.mark.anyio
 async def test_a_prompt_inside_the_budget_is_sent(monkeypatch):
     calls = {"n": 0}
 
