@@ -9,6 +9,7 @@ their own audit helper for library actions.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 from functools import partial
@@ -371,6 +372,12 @@ class DocumentService:
                 ) from None
         finally:
             temporary.unlink(missing_ok=True)
+        if compiled.format != fmt or compiled.mime_type != MIME_BY_FORMAT[fmt]:
+            raise DocumentError(
+                "DOCUMENT_FORMAT_MISMATCH",
+                "The generated file does not match the requested format.",
+                500,
+            )
 
         storage_path = store_file(
             kind="generated",
@@ -445,6 +452,7 @@ class DocumentService:
         filename_pattern: str,
         instructions: str | None,
         fallback_name: str | None = None,
+        requested_format: str | None = None,
     ) -> dict[str, Any]:
         user_id = str(state.get("operatorId") or "")
         if not user_id:
@@ -468,6 +476,14 @@ class DocumentService:
             )
 
         fmt = str(row.get("format") or "").upper()
+        requested = str(requested_format or "").strip().upper()
+        if requested and requested != fmt:
+            raise DocumentError(
+                "DOCUMENT_FORMAT_CONFLICT",
+                f"The selected template produces {fmt}, but the request asked for "
+                f"{requested}. Choose a {requested} template or custom format.",
+                422,
+            )
         schema = _json(row.get("placeholders_json"), {})
         if isinstance(schema, list):
             schema = {"placeholders": schema, "loops": []}
@@ -540,18 +556,55 @@ class DocumentService:
                 "Only an admin can create workspace documents.",
                 403,
             )
-        fmt = (output_format or "DOCX").upper()
+        fmt = (output_format or "").strip().upper()
+        if not fmt:
+            raise DocumentError(
+                "DOCUMENT_FORMAT_REQUIRED",
+                "Choose DOCX, XLSX, PDF, JSON, HTML, CSV or PPTX.",
+                422,
+            )
         if fmt not in MIME_BY_FORMAT:
             raise DocumentError(
                 "UNSUPPORTED_DOCUMENT_FORMAT",
                 "Choose DOCX, XLSX, PDF, JSON, HTML, CSV or PPTX.",
             )
-        context = self._context(state)
-        payload, used_ai, model = await synthesize_custom_payload(
-            self._llm, fmt, context, instructions
-        )
-        suggested = take_suggested_filename(payload)
         case_input = dict(state.get("input") or {})
+        requested_format = str(case_input.get("_document_format") or "").strip().upper()
+        if requested_format and requested_format != fmt:
+            raise DocumentError(
+                "DOCUMENT_FORMAT_CONFLICT",
+                f"The request asked for {requested_format}, not {fmt}.",
+                422,
+            )
+        document_payload = case_input.get("_document_payload")
+        xlsx_payload = case_input.get("_xlsx_payload")
+        if isinstance(document_payload, dict):
+            structured = document_payload
+        elif fmt == "XLSX" and isinstance(xlsx_payload, dict):
+            # Backwards-compatible XLSX key used by the spreadsheet request
+            # path.
+            structured = xlsx_payload
+        else:
+            structured = None
+        if structured is not None:
+            # The request already carries grounded content; feed it straight to
+            # the compiler for this format instead of asking a model to invent
+            # content or substitute a different shape. Image requests are
+            # resolved here, after Gate 1, and the original metadata-only
+            # payload is never mutated with image bytes.
+            payload = copy.deepcopy(structured)
+            if fmt == "XLSX" and isinstance(payload.get("imageRequest"), dict):
+                from . import image_source
+
+                payload = await image_source.resolve_image_request(payload)
+            used_ai = False
+            model = None
+        else:
+            context = self._context(state)
+            payload, used_ai, model = await synthesize_custom_payload(
+                self._llm, fmt, context, instructions
+            )
+        suggested = take_suggested_filename(payload)
         naming = naming_mode(filename_pattern)
         if naming == NAMING_PATTERN:
             name = render_filename(
@@ -563,6 +616,13 @@ class DocumentService:
                 case_input=case_input,
                 template_name=str(fallback_name or "Document"),
                 suggested=suggested,
+            )
+        expected_extension = "." + EXTENSION_BY_FORMAT[fmt]
+        if not name.lower().endswith(expected_extension):
+            raise DocumentError(
+                "DOCUMENT_FORMAT_MISMATCH",
+                f"The generated file name does not have the {expected_extension} extension.",
+                500,
             )
         workspace_id = str(self.settings.workspace_id)
         folder = managed_root()
@@ -584,6 +644,12 @@ class DocumentService:
                 ) from None
         finally:
             temporary.unlink(missing_ok=True)
+        if compiled.format != fmt or compiled.mime_type != MIME_BY_FORMAT[fmt]:
+            raise DocumentError(
+                "DOCUMENT_FORMAT_MISMATCH",
+                "The generated file does not match the requested format.",
+                500,
+            )
         storage_path = store_file(
             kind="generated",
             workspace_id=workspace_id,

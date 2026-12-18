@@ -516,7 +516,18 @@ def validate_ai_draft(
         if step.type in {"gmail", "telegram"}:
             key = "emailRecipient" if step.type == "gmail" else "telegramChatId"
             destination = str(own.get(key) or "").strip()
-            if destination and _norm(destination) not in request:
+            # The inbound sender is a system-provided destination, not an
+            # invented address.  A draft may reference it by placeholder.
+            system_placeholders = {
+                "{{sender}}",
+                "{{telegram_chat_id}}",
+                "{{sender_username}}",
+            }
+            if (
+                destination
+                and _norm(destination) not in request
+                and destination.casefold() not in system_placeholders
+            ):
                 issues.append(
                     _violation(
                         "recipient-invented",

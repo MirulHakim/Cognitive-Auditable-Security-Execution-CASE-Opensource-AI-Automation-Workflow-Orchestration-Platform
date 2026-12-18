@@ -6,6 +6,9 @@ import os
 from dataclasses import dataclass
 from functools import lru_cache
 
+DEFAULT_CLARIFICATION_TTL_SECONDS = 1800
+DEFAULT_CLARIFICATION_MAX_ENTRIES = 1000
+
 
 def _int(name: str, default: int, *, minimum: int = 1, maximum: int = 86_400) -> int:
     try:
@@ -37,6 +40,10 @@ class IngressSettings:
     claim_stale_seconds: int = 600
     max_claim_attempts: int = 3
     gmail_auth_required: bool = False
+    # Pending clarification context (migration 024).  Expired rows are purged
+    # on write and each workspace keeps at most this many rows.
+    clarification_ttl_seconds: int = DEFAULT_CLARIFICATION_TTL_SECONDS
+    clarification_max_entries: int = DEFAULT_CLARIFICATION_MAX_ENTRIES
 
 
 @lru_cache(maxsize=1)
@@ -53,6 +60,18 @@ def get_ingress_settings() -> IngressSettings:
         claim_stale_seconds=_int("INGRESS_CLAIM_STALE_SECONDS", 600, minimum=30, maximum=86_400),
         max_claim_attempts=_int("INGRESS_MAX_CLAIM_ATTEMPTS", 3, minimum=1, maximum=20),
         gmail_auth_required=_bool("INGRESS_GMAIL_AUTH_REQUIRED", False),
+        clarification_ttl_seconds=_int(
+            "INGRESS_CLARIFICATION_TTL_SECONDS",
+            DEFAULT_CLARIFICATION_TTL_SECONDS,
+            minimum=1,
+            maximum=86_400,
+        ),
+        clarification_max_entries=_int(
+            "INGRESS_CLARIFICATION_MAX_ENTRIES",
+            DEFAULT_CLARIFICATION_MAX_ENTRIES,
+            minimum=1,
+            maximum=100_000,
+        ),
     )
 
 

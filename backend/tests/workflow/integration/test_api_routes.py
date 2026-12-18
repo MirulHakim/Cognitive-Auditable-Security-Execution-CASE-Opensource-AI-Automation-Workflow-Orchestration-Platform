@@ -230,6 +230,7 @@ async def draft_client(draft_app, user):
         ("GET", "/api/templates", None),
         ("POST", "/api/templates", _template_body()),
         ("GET", "/api/instances", None),
+        ("GET", "/api/instances/00000000-0000-0000-0000-000000000000", None),
         ("POST", "/api/instances", {"templateId": "tpl-x"}),
         ("GET", "/api/nodes", None),
         ("GET", "/api/documents", None),
@@ -279,6 +280,27 @@ async def test_auditor_can_still_read_workflow_resources(
         response = await auditor_client.get(path)
         assert response.status_code == 200, (path, response.text)
         assert response.headers["cache-control"] == "private, no-store"
+
+
+async def test_auditor_can_read_an_instance_detail(
+    api_app: FastAPI, auditor_client: httpx.AsyncClient, user: CurrentUser
+) -> None:
+    api_app.dependency_overrides[get_current_user] = lambda: user
+    template_id = await _active_template(auditor_client, "Auditor detail read")
+    started = await _start(auditor_client, template_id)
+    instance_id = started["instance"]["instanceId"]
+
+    auditor = CurrentUser(
+        user_id="u-auditor",
+        role=Role.AUDITOR,
+        workspace_id=user.workspace_id,
+        email="auditor@example.com",
+        display_name="Auditor",
+    )
+    api_app.dependency_overrides[get_current_user] = lambda: auditor
+    detail = await auditor_client.get(f"/api/instances/{instance_id}")
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["instance"]["instanceId"] == instance_id
 
 
 # ---------------------------------------------------------------------------
@@ -575,11 +597,73 @@ async def test_list_and_detail_instances(client: httpx.AsyncClient) -> None:
 
     detail = await client.get(f"/api/instances/{instance_id}")
     assert detail.status_code == 200
-    assert detail.json()["instance"]["instanceId"] == instance_id
+    assert detail.headers["cache-control"] == "private, no-store"
+    body = detail.json()
+    assert set(body) == {"instance", "stepRuns", "pendingApproval", "provenance"}
+    assert body["instance"]["instanceId"] == instance_id
+    assert body["instance"]["templateName"] == "Listed run"
+    assert body["instance"]["status"] == "PAUSED"
+    assert body["instance"]["input"]["subject"] == "Refund"
+    assert isinstance(body["stepRuns"], list)
+    assert body["pendingApproval"]["step"]["id"] == "gate_1"
+    assert body["provenance"]["status"] in {"UNKNOWN", "SEALED", "FAILED"}
 
     missing = await client.get("/api/instances/00000000-0000-0000-0000-000000000000")
     assert missing.status_code == 404
     assert missing.json()["error"]["code"] == "NOT_FOUND"
+    assert missing.json()["error"]["message"] == (
+        "Workflow instance 00000000-0000-0000-0000-000000000000 not found."
+    )
+
+
+async def test_instance_detail_preserves_mixed_input_and_execution_id(
+    client: httpx.AsyncClient, stack: Any
+) -> None:
+    template_id = await _active_template(client, "Structured input run")
+    execution_id = "11111111-1111-4111-8111-111111111111"
+    started = await client.post(
+        "/api/instances",
+        json={
+            "templateId": template_id,
+            "executionId": execution_id,
+            "input": {"subject": "Budget workbook", "message": "Create a workbook"},
+        },
+    )
+    assert started.status_code == 201, started.text
+    assert started.json()["instance"]["instanceId"] == execution_id
+
+    await stack.instances.update(
+        execution_id,
+        status="PAUSED",
+        current_step="gate_1",
+        cursor=0,
+        input_data={
+            "_document_format": "XLSX",
+            "_document_payload": {
+                "title": "Budget",
+                "sheets": [{"name": "Sheet1", "rows": [["Item", "Cost"]]}],
+            },
+            "_xlsx_payload": {"sheets": []},
+        },
+    )
+
+    detail = await client.get(f"/api/instances/{execution_id}")
+    assert detail.status_code == 200, detail.text
+    assert detail.headers["cache-control"] == "private, no-store"
+    body = detail.json()
+    assert set(body) == {"instance", "stepRuns", "pendingApproval", "provenance"}
+    assert body["instance"]["instanceId"] == execution_id
+    assert body["instance"]["templateName"] == "Structured input run"
+    assert body["instance"]["status"] == "PAUSED"
+    assert body["instance"]["currentStep"] == "gate_1"
+    assert body["instance"]["input"]["subject"] == "Budget workbook"
+    assert body["instance"]["input"]["_document_format"] == "XLSX"
+    assert body["instance"]["input"]["_document_payload"] == {
+        "title": "Budget",
+        "sheets": [{"name": "Sheet1", "rows": [["Item", "Cost"]]}],
+    }
+    assert body["instance"]["input"]["_xlsx_payload"] == {"sheets": []}
+    assert body["pendingApproval"]["step"]["id"] == "gate_1"
 
 
 async def test_gate_one_then_gate_two_then_the_run_is_closed(

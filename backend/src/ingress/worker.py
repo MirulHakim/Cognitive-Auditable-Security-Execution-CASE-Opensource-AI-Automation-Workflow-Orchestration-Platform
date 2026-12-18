@@ -47,8 +47,14 @@ from ..security.whitelist import IngressGate, WhitelistStore, log_pending_mappin
 from ..standardization.utils import sha256_hex
 from ..storage.database import Database
 from .attachments import has_telegram_attachments
+from .clarifications import DatabaseClarifications
 from .config import IngressSettings
-from .dispatcher import IngressDispatcher, IngressOutcome, TemplateProvider
+from .dispatcher import (
+    IngressDispatcher,
+    IngressOutcome,
+    TemplateProvider,
+    telegram_chat_id,
+)
 from .identity import account_key, message_identity
 from .sources import fetch_gmail_messages, fetch_telegram_updates, gmail_latest_uid
 from .state import (
@@ -135,6 +141,11 @@ def build_ingress_runtime(
         existing_workflow=existing_workflow,
         audit=audit,
         gmail_auth_required=settings.gmail_auth_required,
+        pending_clarifications=DatabaseClarifications(
+            database,
+            ttl_seconds=settings.clarification_ttl_seconds,
+            max_entries=settings.clarification_max_entries,
+        ),
     )
     return IngressRuntime(
         workspace_id=workspace_id,
@@ -343,6 +354,25 @@ async def _dispatch_claimed(
         ):
             dispatch_kwargs["telegram_token"] = telegram_token
         outcome = await runtime.dispatcher.handle(**dispatch_kwargs)
+        # A clarification question is a real Telegram reply. Send it before
+        # completing the claim; a provider failure leaves the claim retryable
+        # and the pending context intact.
+        if (
+            channel == "TELEGRAM"
+            and telegram_token
+            and outcome is not None
+            and outcome.clarification
+            and not outcome.replied
+        ):
+            reply_chat = outcome.reply_chat_id or telegram_chat_id(channel, raw)
+            if reply_chat:
+                from ..integrations.telegram import send_telegram
+
+                await send_telegram(
+                    secret=telegram_token,
+                    chat_id=str(reply_chat),
+                    text=outcome.clarification,
+                )
     except Exception:
         logger.warning("ingress message failed channel=%s", channel)
         if claim is not None and claim.claim_id:

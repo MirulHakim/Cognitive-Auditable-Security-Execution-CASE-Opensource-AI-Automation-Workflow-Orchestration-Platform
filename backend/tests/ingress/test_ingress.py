@@ -12,6 +12,7 @@ import base64
 import hashlib
 import io
 import json
+import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from email.message import EmailMessage
@@ -34,6 +35,7 @@ from src.security.models import CurrentUser, Role
 from src.security.tokens import sha256_hex
 from src.security.whitelist import IngressGate, entry_matches_sender
 from src.workflow.engine import WorkflowEngine
+from src.workflow.errors import not_found
 from src.workflow.instance_service import InstanceService
 from src.workflow import attachments as attachments_module
 from src.workflow import inbound_attachments as inbound_staging
@@ -241,6 +243,8 @@ def _dispatcher(
     rows: list[dict[str, Any]],
     templates: list[dict[str, Any]],
     audit: AuditService | None = None,
+    start_request: Any | None = None,
+    existing_workflow: Any | None = None,
 ) -> tuple[IngressDispatcher, Starter, AuditService]:
     service = audit or _audit()
     starter = Starter()
@@ -253,6 +257,8 @@ def _dispatcher(
         gate=IngressGate(FakeWhitelistStore(rows), audit=service, workspace_id=WS),
         templates=provider,
         start_workflow=starter,
+        start_request=start_request,
+        existing_workflow=existing_workflow,
         audit=service,
     )
     return dispatcher, starter, service
@@ -261,6 +267,46 @@ def _dispatcher(
 # ---------------------------------------------------------------------------
 # ANY_WHITELISTED
 # ---------------------------------------------------------------------------
+
+
+async def test_missing_existing_run_lookup_is_silent_and_real_errors_warn(caplog):
+    async def flow(**kwargs: Any) -> dict[str, Any]:
+        return {
+            "status": "STARTED",
+            "executionId": kwargs["execution_id"],
+            "templateId": "tpl-ai",
+        }
+
+    lookups: list[str] = []
+
+    async def lookup(instance_id: str):
+        lookups.append(instance_id)
+        if len(lookups) == 1:
+            raise not_found("Workflow instance not found.")
+        raise RuntimeError("lookup unavailable")
+
+    dispatcher, _, _ = _dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[],
+        start_request=flow,
+        existing_workflow=lookup,
+    )
+    with caplog.at_level(logging.WARNING, logger="src.ingress.dispatcher"):
+        first = await dispatcher.handle(
+            channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+        )
+    assert first.triggered == ["tpl-ai"]
+    assert len(lookups) == 1
+    assert "ingress existing instance lookup failed" not in caplog.text
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="src.ingress.dispatcher"):
+        second = await dispatcher.handle(
+            channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+        )
+    assert second.triggered == ["tpl-ai"]
+    assert len(lookups) == 2
+    assert "ingress existing instance lookup failed" in caplog.text
 
 
 async def test_telegram_any_whitelisted_sender_triggers_the_active_workflow():
@@ -416,6 +462,109 @@ async def test_telegram_document_is_downloaded_and_staged_only_after_whitelist(
     assert ref["fileHash"] == hashlib.sha256(content).hexdigest()
     assert "text" not in ref
     assert root.joinpath(ref["stagingId"]).read_bytes() == content
+
+
+async def test_bare_source_upload_skips_trigger_without_intake(
+    tmp_path, monkeypatch
+) -> None:
+    root = tmp_path / "inbound"
+    root.mkdir()
+    monkeypatch.setattr(inbound_staging, "inbound_root", lambda: root)
+    content = b"%PDF-1.4 source"
+
+    async def fake_fetch(token: str, file_id: str) -> bytes:
+        return content
+
+    monkeypatch.setattr("src.ingress.sources.fetch_telegram_file", fake_fetch)
+    raw = _telegram_document_update(555)
+    raw["message"].pop("caption")
+    raw["message"]["document"].update(
+        {
+            "file_name": "source.pdf",
+            "mime_type": "application/pdf",
+            "file_size": len(content),
+        }
+    )
+    flow_calls: list[dict[str, Any]] = []
+    replies: list[dict[str, Any]] = []
+
+    async def fake_send(**kwargs: Any) -> None:
+        replies.append(kwargs)
+
+    monkeypatch.setattr("src.integrations.telegram.send_telegram", fake_send)
+
+    async def flow(**kwargs: Any) -> dict[str, Any]:
+        flow_calls.append(kwargs)
+        return {
+            "status": "CLARIFICATION",
+            "question": "What would you like me to do with the attached file?",
+        }
+
+    dispatcher, starter, _ = _dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[_template()],
+        start_request=flow,
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM",
+        raw=raw,
+        operator=_operator(),
+        telegram_token="123:secret-token",
+    )
+    assert outcome.triggered == []
+    assert outcome.skipped == ["tpl-1"]
+    assert outcome.reason == "CLARIFICATION"
+    assert starter.calls == []
+    assert len(flow_calls) == 1
+    assert flow_calls[0]["attachments"][0]["fileName"] == "source.pdf"
+    assert replies[0]["text"] == outcome.clarification
+
+
+async def test_bare_source_upload_uses_trigger_with_intake(
+    tmp_path, monkeypatch
+) -> None:
+    root = tmp_path / "inbound"
+    root.mkdir()
+    monkeypatch.setattr(inbound_staging, "inbound_root", lambda: root)
+
+    async def fake_fetch(token: str, file_id: str) -> bytes:
+        return b"%PDF-1.4 source"
+
+    monkeypatch.setattr("src.ingress.sources.fetch_telegram_file", fake_fetch)
+    raw = _telegram_document_update(555)
+    raw["message"].pop("caption")
+    raw["message"]["document"].update(
+        {"file_name": "source.pdf", "mime_type": "application/pdf"}
+    )
+    template = _template()
+    template["steps"].insert(
+        1,
+        {
+            "id": "step-intake",
+            "name": "Intake",
+            "type": "intake",
+            "description": "",
+            "config": {},
+        },
+    )
+
+    async def flow(**kwargs: Any) -> dict[str, Any]:
+        raise AssertionError("an intake trigger workflow owns this upload")
+
+    dispatcher, starter, _ = _dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[template],
+        start_request=flow,
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM",
+        raw=raw,
+        operator=_operator(),
+        telegram_token="123:secret-token",
+    )
+    assert outcome.triggered == ["tpl-1"]
+    assert outcome.skipped == []
+    assert len(starter.calls) == 1
 
 
 # ---------------------------------------------------------------------------

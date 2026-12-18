@@ -67,6 +67,9 @@ class _FakeTemplates:
     async def get(self, template_id):
         return next((row for row in self.rows if row["templateId"] == template_id), None)
 
+    async def reviews(self, template_id):
+        return []
+
 
 class _FakeInstances:
     def __init__(self) -> None:
@@ -817,3 +820,125 @@ async def test_a_repeated_rejection_completes_a_missing_seal_without_new_events(
         "EXECUTION_CLOSED",
         "PROVENANCE_RECORDED",
     ]
+
+
+@pytest.mark.anyio
+async def test_format_conflict_audit_lineage_can_be_rejected_and_closed():
+    """A format conflict must not record a successful selection before refusal."""
+    repository = InMemoryAuditRepository()
+    audit = AuditService(repository)
+    template = {
+        **_template("t-doc", "Report generation"),
+        "steps": [
+            {
+                "id": "doc-1",
+                "name": "Generate report",
+                "type": "document",
+                "description": "Make the report.",
+                "config": {
+                    "templateId": "CUSTOM_FORMAT",
+                    "outputFormat": "DOCX",
+                    "outputScope": "PERSONAL",
+                },
+            }
+        ],
+    }
+    service = _service(
+        [template],
+        _StubLlm(json_value={"templateId": "t-doc", "confidence": 0.9}),
+        audit,
+    )
+    instances = _FakeInstances()
+    run_id = str(uuid4())
+    await _received(audit, run_id)
+
+    result = await start_request(
+        templates=service,
+        instances=instances,
+        message=SimpleNamespace(
+            source=MessageSource.WEB_FORM,
+            subject="",
+            body_text="Generate a PDF report containing a title and summary.",
+        ),
+        user=_user(),
+        execution_id=run_id,
+    )
+
+    assert result["status"] == "UNSUPPORTED"
+    assert result["reason"] == "DOCUMENT_FORMAT_CONFLICT"
+    assert result["error"]["code"] == "DOCUMENT_FORMAT_CONFLICT"
+    assert instances.calls == []
+    assert [event.action for event in await repository.list_events(WS)] == [
+        "JOB_RECEIVED"
+    ]
+
+    rejected = await _reject(
+        audit, repository, run_id, reason_code="DOCUMENT_FORMAT_CONFLICT"
+    )
+
+    assert rejected["status"] == "UNSUPPORTED"
+    assert rejected["executionId"] == run_id
+    assert rejected["sealed"] is True
+    events = await repository.list_events(WS)
+    assert [event.action for event in events] == [
+        "JOB_RECEIVED",
+        "REQUEST_UNSUPPORTED",
+        "EXECUTION_CLOSED",
+        "PROVENANCE_RECORDED",
+    ]
+    assert events[2].details["final_status"] == "UNSUPPORTED"
+
+    repeated = await _reject(
+        audit, repository, run_id, reason_code="DOCUMENT_FORMAT_CONFLICT"
+    )
+    assert repeated == rejected
+    assert len(await repository.list_events(WS)) == 4
+
+
+@pytest.mark.anyio
+async def test_matched_document_template_records_selection_after_format_check():
+    repository = InMemoryAuditRepository()
+    audit = AuditService(repository)
+    template = {
+        **_template("t-doc", "Report generation"),
+        "steps": [
+            {
+                "id": "doc-1",
+                "name": "Generate report",
+                "type": "document",
+                "description": "Make the report.",
+                "config": {
+                    "templateId": "CUSTOM_FORMAT",
+                    "outputFormat": "PDF",
+                    "outputScope": "PERSONAL",
+                },
+            }
+        ],
+    }
+    service = _service(
+        [template],
+        _StubLlm(json_value={"templateId": "t-doc", "confidence": 0.9}),
+        audit,
+    )
+    instances = _FakeInstances()
+    run_id = str(uuid4())
+
+    result = await start_request(
+        templates=service,
+        instances=instances,
+        message=SimpleNamespace(
+            source=MessageSource.WEB_FORM,
+            subject="",
+            body_text="Generate a PDF report containing a title and summary.",
+        ),
+        user=_user(),
+        execution_id=run_id,
+    )
+
+    assert result["status"] == "STARTED"
+    assert instances.calls
+    events = await repository.list_events(WS)
+    assert [event.action for event in events] == ["AI_TEMPLATE_SELECTED"]
+    assert events[0].execution_id == run_id
+    assert events[0].details["template_id"] == "t-doc"
+    assert events[0].details["source_template_hash"] == HASH

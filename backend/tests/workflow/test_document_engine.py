@@ -23,11 +23,15 @@ from reportlab.pdfgen import canvas
 
 from langgraph.checkpoint.memory import MemorySaver
 
+from src.ai_intent.budget import estimate_tokens
+from src.ai_intent.config import CONTEXT_SAFETY_TOKENS, DEFAULT_NUM_CTX
 from src.ai_intent.llm import LlmUnavailable
+from src.ai_intent.untrusted import UNTRUSTED_DATA_SYSTEM
 from src.audit.catalogue import find_forbidden_keys
 from src.security.models import CurrentUser, Role
 from src.standardization.utils import sha256_hex
 from src.workflow.document_engine import (
+    SYNTHESIS_OUTPUT_TOKENS,
     DocumentError,
     compile_custom_document,
     compile_document,
@@ -37,6 +41,7 @@ from src.workflow.document_engine import (
     preview_document,
     store_file,
     synthesize_custom_payload,
+    synthesize_payload,
 )
 from src.workflow.document_routes import _audit
 from src.workflow.document_service import DocumentService
@@ -94,6 +99,13 @@ def _pdf_template() -> bytes:
 def _json_template() -> bytes:
     return json.dumps(
         {"customer": "{{customer_name}}", "items": [{"name": "{{item_name}}"}]}
+    ).encode()
+
+
+def _html_template() -> bytes:
+    return (
+        "<!doctype html><html><body><h1>Invoice {{customer_name}}</h1>"
+        "<p>Total {{total}}</p></body></html>"
     ).encode()
 
 
@@ -280,10 +292,11 @@ async def test_pdf_and_json_compilation(tmp_path: Path) -> None:
         ("invoice.xlsx", _xlsx_template(), "XLSX"),
         ("invoice.pdf", _pdf_template(), "PDF"),
         ("invoice.json", _json_template(), "JSON"),
+        ("invoice.html", _html_template(), "HTML"),
     ],
     # Short ids: the default id embeds the file bytes, which exceeds Windows'
     # environment-variable limit when pytest sets PYTEST_CURRENT_TEST.
-    ids=["docx", "xlsx", "pdf", "json"],
+    ids=["docx", "xlsx", "pdf", "json", "html"],
 )
 async def test_upload_detects_placeholders_for_every_format(
     managed: Path, filename: str, data: bytes, fmt: str
@@ -597,6 +610,23 @@ class _PayloadLlm:
         return self.payload
 
 
+class _SequenceLlm:
+    """Returns one chosen answer per call, so a repair retry can be checked."""
+
+    model_name = "payload-model"
+
+    def __init__(self, payloads: list[Any]) -> None:
+        self.payloads = list(payloads)
+        self.prompts: list[str] = []
+
+    async def generate_json(self, prompt: str, **_kwargs: Any) -> Any:
+        self.prompts.append(prompt)
+        index = len(self.prompts) - 1
+        if index >= len(self.payloads):
+            raise AssertionError("The model was called more times than expected.")
+        return self.payloads[index]
+
+
 @pytest.mark.anyio
 async def test_the_custom_xlsx_prompt_asks_for_real_values() -> None:
     payload = {"title": "Complaint summary", "headers": ["Complainant"], "rows": [["A. Rahman"]]}
@@ -681,6 +711,116 @@ async def test_a_multisheet_xlsx_answer_that_copies_the_example_falls_back() -> 
     assert model is None
     assert answer["headers"] == list(CASE.keys())
     assert answer["rows"] == [list(CASE.values())]
+
+
+@pytest.mark.anyio
+async def test_a_missing_requested_worksheet_is_repaired_once() -> None:
+    instructions = "Create three worksheets named Employees, Expenses, and Summary."
+    employees = {"name": "Employees", "headers": ["Name"], "rows": [["A. Rahman"]]}
+    expenses = {
+        "name": "Expenses",
+        "headers": ["Item", "Amount"],
+        "rows": [["Travel", "50"]],
+    }
+    summary = {
+        "name": "Summary",
+        "headers": ["Label", "Value"],
+        "rows": [["Total", "50"]],
+    }
+    first = {"title": "Report", "sheets": [employees, expenses]}
+    repaired = {"title": "Report", "sheets": [employees, expenses, summary]}
+    llm = _SequenceLlm([first, repaired])
+
+    answer, used_ai, model = await synthesize_custom_payload(
+        llm, "XLSX", {"case": CASE}, instructions
+    )
+
+    assert answer == repaired
+    assert used_ai is True
+    assert model == "payload-model"
+    assert len(llm.prompts) == 2
+    assert "Repair the answer" in llm.prompts[1]
+    assert "Missing requested worksheet(s): Summary." in llm.prompts[1]
+
+
+@pytest.mark.anyio
+async def test_the_multisheet_xlsx_repair_is_bounded_before_the_fallback() -> None:
+    instructions = "Create two worksheets: Employees and Summary."
+    incomplete = {
+        "title": "Report",
+        "sheets": [{"name": "Employees", "headers": ["Name"], "rows": [["A. Rahman"]]}],
+    }
+    llm = _SequenceLlm([incomplete, incomplete])
+
+    answer, used_ai, model = await synthesize_custom_payload(
+        llm, "XLSX", {"case": CASE}, instructions
+    )
+
+    assert len(llm.prompts) == 2
+    assert used_ai is False
+    assert model is None
+    assert answer["headers"] == list(CASE.keys())
+    assert answer["rows"] == [list(CASE.values())]
+
+
+@pytest.mark.anyio
+async def test_bad_requested_sheet_headers_are_repaired_once() -> None:
+    instructions = "Create two worksheets: Employees and Summary."
+    bad = {
+        "title": "Report",
+        "sheets": [
+            {"name": "Employees", "headers": "not a list", "rows": []},
+            {"name": "Summary", "headers": ["Label"], "rows": [["Total"]]},
+        ],
+    }
+    repaired = {
+        "title": "Report",
+        "sheets": [
+            {"name": "Employees", "headers": ["Name"], "rows": [["A. Rahman"]]},
+            {"name": "Summary", "headers": ["Label"], "rows": [["Total"]]},
+        ],
+    }
+    llm = _SequenceLlm([bad, repaired])
+
+    answer, used_ai, model = await synthesize_custom_payload(
+        llm, "XLSX", {"case": CASE}, instructions
+    )
+
+    assert answer == repaired
+    assert used_ai is True
+    assert model == "payload-model"
+    assert len(llm.prompts) == 2
+    assert "Worksheet 'Employees' headers must be a list." in llm.prompts[1]
+
+
+@pytest.mark.anyio
+async def test_invalid_requested_sheet_row_shape_is_repaired_once() -> None:
+    instructions = "Create two worksheets: Employees and Summary."
+    bad = {
+        "title": "Report",
+        "sheets": [
+            {"name": "Employees", "headers": ["Name"], "rows": ["not a row"]},
+            {"name": "Summary", "headers": ["Label"], "rows": [["Total"]]},
+        ],
+    }
+    repaired = {
+        "title": "Report",
+        "sheets": [
+            {"name": "Employees", "headers": ["Name"], "rows": [["A. Rahman"]]},
+            {"name": "Summary", "headers": ["Label"], "rows": [["Total"]]},
+        ],
+    }
+    llm = _SequenceLlm([bad, repaired])
+
+    answer, used_ai, model = await synthesize_custom_payload(
+        llm, "XLSX", {"case": CASE}, instructions
+    )
+
+    assert answer == repaired
+    assert used_ai is True
+    assert model == "payload-model"
+    assert len(llm.prompts) == 2
+    assert "Worksheet 'Employees' row 1 must be a list of cells." in llm.prompts[1]
 
 
 @pytest.mark.anyio
@@ -815,6 +955,144 @@ def test_custom_pdf_fallback_keeps_title_when_weasyprint_is_unavailable(
     text = preview_document("PDF", data)["text"]
     assert "Complaint report" in text
     assert "A. Rahman reported a blocked drain." in text
+
+
+@pytest.mark.anyio
+async def test_document_synthesis_uses_the_bounded_answer_and_fits_the_window() -> None:
+    class _RecordingLlm:
+        model_name = "recording-model"
+
+        def __init__(self) -> None:
+            self.prompts: list[str] = []
+            self.options: list[dict[str, Any]] = []
+
+        async def generate_json(self, prompt: str, **kwargs: Any) -> Any:
+            self.prompts.append(prompt)
+            self.options.append(kwargs)
+            if "Required shape" in prompt:
+                return {
+                    "title": "IndAss summary",
+                    "content": [{"type": "paragraph", "text": "Short summary."}],
+                }
+            return {"summary": "Short summary.", "_suggested_filename": "IndAss_Summary"}
+
+    long_text = "IndAss Ethics covers academic integrity and assessment rules. " * 400
+    context = {
+        "case": {"course": "SSE4202-2", "intake.intake-1": long_text},
+    }
+    llm = _RecordingLlm()
+
+    payload, used_ai, model = await synthesize_custom_payload(
+        llm, "PDF", context, "Summarise the attached file into PDF"
+    )
+
+    assert used_ai is True
+    assert model == "recording-model"
+    assert payload["title"] == "IndAss summary"
+    assert llm.options[0]["output_tokens"] == SYNTHESIS_OUTPUT_TOKENS
+    prompt_tokens = estimate_tokens(UNTRUSTED_DATA_SYSTEM) + estimate_tokens(
+        llm.prompts[0]
+    )
+    assert (
+        prompt_tokens + SYNTHESIS_OUTPUT_TOKENS + CONTEXT_SAFETY_TOKENS
+        <= DEFAULT_NUM_CTX
+    )
+    assert "SSE4202-2" in llm.prompts[0]
+
+    schema = {"placeholders": [{"key": "summary"}], "loops": [], "format": "PDF"}
+    llm = _RecordingLlm()
+    payload, used_ai, _ = await synthesize_payload(
+        llm, schema, context, "Summarise the attached file into PDF"
+    )
+
+    assert used_ai is True
+    assert payload["summary"] == "Short summary."
+    assert llm.options[0]["output_tokens"] == SYNTHESIS_OUTPUT_TOKENS
+    prompt_tokens = estimate_tokens(UNTRUSTED_DATA_SYSTEM) + estimate_tokens(
+        llm.prompts[0]
+    )
+    assert (
+        prompt_tokens + SYNTHESIS_OUTPUT_TOKENS + CONTEXT_SAFETY_TOKENS
+        <= DEFAULT_NUM_CTX
+    )
+
+
+@pytest.mark.anyio
+async def test_long_intake_fallback_compiles_to_a_valid_pdf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _UnavailableHtml:
+        def __init__(self, *args, **kwargs) -> None:
+            raise RuntimeError("WeasyPrint is unavailable")
+
+    monkeypatch.setitem(
+        sys.modules, "weasyprint", types.SimpleNamespace(HTML=_UnavailableHtml)
+    )
+    long_text = (
+        "IndAss Ethics covers academic integrity and assessment rules. " * 60
+    )[:3900].rstrip() + " END-MARKER"
+    llm = _PayloadLlm(unavailable=True)
+
+    payload, used_ai, model = await synthesize_custom_payload(
+        llm,
+        "PDF",
+        {"case": {"intake.intake-1": long_text}},
+        "Summarise the attached file into PDF",
+    )
+
+    assert used_ai is False
+    assert model is None
+    assert all(
+        block.get("type") != "table"
+        or all(len(cell) <= 400 for row in block.get("rows") or [] for cell in row)
+        for block in payload["content"]
+    )
+    target = tmp_path / "long-intake.pdf"
+    compiled = compile_custom_document(fmt="PDF", payload=payload, target=target)
+    data = target.read_bytes()
+    assert data.startswith(b"%PDF")
+    assert compiled.size == len(data)
+    preview = preview_document("PDF", data)
+    assert preview["format"] == "PDF"
+    assert "Case summary" in preview["text"]
+    assert "IndAss Ethics" in preview["text"]
+    assert "END-MARKER" in preview["text"]
+
+
+def test_custom_pdf_fallback_splits_a_long_table_cell_across_pages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _UnavailableHtml:
+        def __init__(self, *args, **kwargs) -> None:
+            raise RuntimeError("WeasyPrint is unavailable")
+
+    monkeypatch.setitem(
+        sys.modules, "weasyprint", types.SimpleNamespace(HTML=_UnavailableHtml)
+    )
+    long_text = (
+        "IndAss Ethics covers academic integrity and assessment rules. " * 60
+    )[:3900].rstrip() + " END-MARKER"
+    payload = {
+        "title": "Case document",
+        "content": [
+            {"type": "heading", "level": 2, "text": "Case summary"},
+            {
+                "type": "table",
+                "headers": ["Field", "Value"],
+                "rows": [["intake.intake-1", long_text]],
+            },
+        ],
+    }
+    target = tmp_path / "long-cell.pdf"
+
+    compiled = compile_custom_document(fmt="PDF", payload=payload, target=target)
+
+    data = target.read_bytes()
+    assert data.startswith(b"%PDF")
+    assert compiled.size == len(data)
+    preview = preview_document("PDF", data)
+    assert "Case summary" in preview["text"]
+    assert "END-MARKER" in preview["text"]
 
 
 def test_a_custom_json_compiles_structured_content(tmp_path: Path) -> None:

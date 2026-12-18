@@ -220,6 +220,55 @@ async def test_engine_discards_staged_file_when_gate1_is_rejected(staging_root):
 
 
 @pytest.mark.anyio
+async def test_engine_source_intake_rejects_invalid_file_after_gate1(staging_root):
+    ref = stage_attachments(
+        [RawAttachment(file_name="sales.csv", mime_type="text/csv", data=b"\x00\x01binary")]
+    )[0]
+    staged_path = staging_root / ref["stagingId"]
+    state = _state("run-source-invalid", [ref])
+    state["steps"][0]["config"] = {
+        "acceptedFileTypes": ["csv", "xlsx"],
+        "spreadsheetSource": True,
+    }
+    engine = WorkflowEngine(checkpointer=MemorySaver(), llm=_StubLlm(), vault=None)
+
+    started = await engine.start(state)
+    assert engine.interrupt_of(started)["gate"] == 1
+    assert staged_path.exists()
+
+    result = await engine.resume(
+        "run-source-invalid", {"approved": True, "by": "u-1", "comments": None}
+    )
+    assert result["finalStatus"] == "FAILED"
+    assert result["failureCode"] == "FILE_SIGNATURE_MISMATCH"
+    assert result["inboundAttachments"] == []
+    assert not staged_path.exists()
+
+
+@pytest.mark.anyio
+async def test_engine_source_intake_rejects_unsupported_file_type_after_gate1(staging_root):
+    ref = stage_attachments(
+        [RawAttachment(file_name="notes.pdf", mime_type="application/pdf", data=b"%PDF-1.4")]
+    )[0]
+    staged_path = staging_root / ref["stagingId"]
+    state = _state("run-source-wrong-type", [ref])
+    state["steps"][0]["config"] = {
+        "acceptedFileTypes": ["csv", "xlsx"],
+        "spreadsheetSource": True,
+    }
+    engine = WorkflowEngine(checkpointer=MemorySaver(), llm=_StubLlm(), vault=None)
+
+    await engine.start(state)
+    result = await engine.resume(
+        "run-source-wrong-type", {"approved": True, "by": "u-1", "comments": None}
+    )
+    assert result["finalStatus"] == "FAILED"
+    assert result["failureCode"] == "FILE_TYPE_NOT_ALLOWED"
+    assert result["inboundAttachments"] == []
+    assert not staged_path.exists()
+
+
+@pytest.mark.anyio
 async def test_engine_discards_staged_file_when_no_intake_step_exists(staging_root):
     ref = stage_attachments(
         [RawAttachment(file_name="letter.txt", mime_type="text/plain", data=b"no intake")]

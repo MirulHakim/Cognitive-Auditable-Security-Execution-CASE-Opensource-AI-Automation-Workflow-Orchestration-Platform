@@ -29,6 +29,12 @@ from typing import Any
 from uuid import uuid4
 from xml.etree import ElementTree
 
+from ..ai_intent.budget import tokens_to_chars
+from ..ai_intent.config import (
+    CONTEXT_SAFETY_TOKENS,
+    DEFAULT_NUM_CTX,
+    MIN_NUM_PREDICT,
+)
 from ..ai_intent.llm import LlmClient, LlmUnavailable
 from ..ai_intent.untrusted import UNTRUSTED_DATA_SYSTEM, wrap_document
 from ..standardization.utils import sha256_hex
@@ -48,6 +54,7 @@ from .document_formats import (
     render_html_template,
     render_pdf_layout_reportlab,
     validate_custom_payload,
+    validate_generated_document,
     validate_html_template,
     write_xlsx_cell,
 )
@@ -1369,7 +1376,58 @@ def extract_template_schema(fmt: str, data: bytes, filename: str | None = None) 
 # ---------------------------------------------------------------------------
 
 
-def schema_prompt(schema: dict[str, Any], context: dict[str, Any], instructions: str | None) -> str:
+# Document synthesis writes a structured answer (headings, paragraphs, tables),
+# which needs more room than the global 1024-token answer cap. A live IndAss
+# summary was cut at 1024 tokens and finished at 1619 tokens; 2048 finishes it
+# inside the default 8192 window while keeping room for the prompt.
+SYNTHESIS_OUTPUT_TOKENS = 2048
+SYNTHESIS_CONTEXT_MAX_CHARS = 24_000
+# Headroom for the prompt wrappers and the XLSX repair note.
+_SYNTHESIS_PROMPT_MARGIN_CHARS = 512
+
+
+def _synthesis_output_tokens(llm: Any) -> int:
+    """The answer bound for one document synthesis call, bounded to its window."""
+    settings = getattr(llm, "settings", None)
+    try:
+        num_ctx = int(getattr(settings, "num_ctx", 0) or 0)
+    except (TypeError, ValueError):
+        num_ctx = 0
+    if num_ctx <= 0:
+        num_ctx = DEFAULT_NUM_CTX
+    # Leave at least half the window for the prompt on small configurations.
+    window_room = max(MIN_NUM_PREDICT, (num_ctx - CONTEXT_SAFETY_TOKENS) // 2)
+    return min(SYNTHESIS_OUTPUT_TOKENS, window_room)
+
+
+def _synthesis_context_chars(
+    llm: Any, prompt_without_context_chars: int, output_tokens: int
+) -> int:
+    """Context characters that keep the whole request inside the prompt budget."""
+    settings = getattr(llm, "settings", None)
+    try:
+        num_ctx = int(getattr(settings, "num_ctx", 0) or 0)
+    except (TypeError, ValueError):
+        num_ctx = 0
+    if num_ctx <= 0:
+        num_ctx = DEFAULT_NUM_CTX
+    budget_tokens = max(0, num_ctx - output_tokens - CONTEXT_SAFETY_TOKENS)
+    budget_chars = tokens_to_chars(budget_tokens)
+    fixed_chars = (
+        len(UNTRUSTED_DATA_SYSTEM)
+        + prompt_without_context_chars
+        + _SYNTHESIS_PROMPT_MARGIN_CHARS
+    )
+    return max(0, min(SYNTHESIS_CONTEXT_MAX_CHARS, budget_chars - fixed_chars))
+
+
+def schema_prompt(
+    schema: dict[str, Any],
+    context: dict[str, Any],
+    instructions: str | None,
+    *,
+    context_chars: int = SYNTHESIS_CONTEXT_MAX_CHARS,
+) -> str:
     placeholders = schema.get("placeholders") or []
     loops = schema.get("loops") or []
     fields = [str(item.get("key")) for item in placeholders if item.get("key")]
@@ -1398,7 +1456,9 @@ def schema_prompt(schema: dict[str, Any], context: dict[str, Any], instructions:
         + (("Repeating blocks:\n" + "\n".join(loop_lines) + "\n") if loop_lines else "")
         + (f"Instructions: {instructions.strip()}\n" if instructions and instructions.strip() else "")
         + "\nWorkflow data (JSON):\n"
-        + wrap_document(json.dumps(context, ensure_ascii=False, default=str)[:24000])
+        + wrap_document(
+            json.dumps(context, ensure_ascii=False, default=str)[: max(0, context_chars)]
+        )
         + "\n\nReturn the JSON object now:"
     )
 
@@ -1488,10 +1548,17 @@ async def synthesize_payload(
     instructions: str | None,
 ) -> tuple[dict[str, Any], bool, str | None]:
     try:
+        output_tokens = _synthesis_output_tokens(llm)
+        context_chars = _synthesis_context_chars(
+            llm,
+            len(schema_prompt(schema, {}, instructions, context_chars=0)),
+            output_tokens,
+        )
         payload = await llm.generate_json(
-            schema_prompt(schema, context, instructions),
+            schema_prompt(schema, context, instructions, context_chars=context_chars),
             system=UNTRUSTED_DATA_SYSTEM,
             temperature=0.1,
+            output_tokens=output_tokens,
         )
         return _normalise_payload(schema, payload), True, llm.model_name
     except LlmUnavailable:
@@ -1858,6 +1925,162 @@ def echoes_the_shape(payload: dict[str, Any]) -> bool:
     return bool(words) and words <= EXAMPLE_HEADERS
 
 
+_XLSX_NUMBER_WORDS = {"two": 2, "three": 3, "four": 4, "five": 5}
+_XLSX_GENERIC_SHEET_NAMES = frozenset(
+    {"table", "tables", "worksheet", "worksheets", "sheet", "sheets", "tab", "tabs"}
+)
+_XLSX_GENERIC_SHEET_PREFIX = re.compile(
+    r"^(?:each|every|all|one|a|an|the|per|separate|multiple|different|requested|other|any)\b",
+    re.I,
+)
+
+
+def _requested_xlsx_worksheets(
+    instructions: str | None,
+) -> tuple[list[str], int]:
+    """Read explicit worksheet names and count from the Document instructions."""
+    if not isinstance(instructions, str) or not instructions.strip():
+        return [], 0
+    text = instructions.strip()
+    count_match = re.search(
+        r"\b(\d{1,2}|" + "|".join(_XLSX_NUMBER_WORDS) + r")\s+"
+        r"(?:separate\s+|different\s+)?(?:worksheets?|sheets?|tabs?)\b",
+        text,
+        re.I,
+    )
+    requested_count = 0
+    if count_match:
+        raw_count = count_match.group(1).lower()
+        requested_count = int(raw_count) if raw_count.isdigit() else _XLSX_NUMBER_WORDS[raw_count]
+
+    patterns = (
+        r"(?:worksheets?|sheets?|tabs?)\s*(?:named|called|titled|with\s+names?)\s*(.+?)(?=\.(?:\s|$)|\n|;|$)",
+        r"(?:worksheets?|sheets?|tabs?)\s*[:\-–—]\s*(.+?)(?=\.(?:\s|$)|\n|;|$)",
+        r"(?:worksheets?|sheets?|tabs?)\s+for\s+(.+?)(?=\.(?:\s|$)|\n|;|$)",
+    )
+    raw_names = ""
+    for pattern in patterns:
+        match = re.search(pattern, text, re.I)
+        if match:
+            raw_names = match.group(1)
+            break
+    if not raw_names:
+        return [], requested_count
+
+    raw_names = re.sub(r"[\r\n]+", " ", raw_names)
+    raw_names = re.sub(r",\s*(?:and|&)\s+", ", ", raw_names, flags=re.I)
+    tokens: list[str] = []
+    for chunk in raw_names.split(","):
+        tokens.extend(re.split(r"\s+(?:and|&)\s+", chunk.strip(), flags=re.I))
+    names: list[str] = []
+    seen: set[str] = set()
+    for token in tokens:
+        name = token.strip().strip("`'\"“”‘’").strip(" .")
+        name = re.sub(r"^(?:and|&)\s+", "", name, flags=re.I).strip()
+        lowered = name.casefold()
+        if (
+            not name
+            or len(name) > 31
+            or lowered in _XLSX_GENERIC_SHEET_NAMES
+            or _XLSX_GENERIC_SHEET_PREFIX.match(name)
+            or re.search(r"[\[\]:*?/\\]", name)
+            or lowered in seen
+        ):
+            continue
+        seen.add(lowered)
+        names.append(name)
+    if requested_count and len(names) > requested_count:
+        names = names[:requested_count]
+    return names, requested_count
+
+
+def _xlsx_answer_problem(
+    payload: dict[str, Any],
+    requested_names: list[str],
+    requested_count: int,
+) -> str | None:
+    """Return a repair reason, or None when the XLSX answer is usable."""
+    if echoes_the_shape(payload):
+        return "The headers copied the prompt's example words instead of the real case headers."
+    try:
+        validate_custom_payload("XLSX", payload)
+    except DocumentError as exc:
+        return f"{exc.code}: {exc.message}"
+    if len(requested_names) < 2 and requested_count < 2:
+        return None
+    sheets = payload.get("sheets")
+    if not isinstance(sheets, list):
+        expected = ", ".join(requested_names) if requested_names else f"{requested_count} worksheets"
+        return (
+            f"Missing requested worksheets: {expected}. "
+            "Return a non-empty 'sheets' list with one object per worksheet."
+        )
+    returned = [
+        str(sheet.get("name", sheet.get("sheetName"))).strip()
+        for sheet in sheets
+        if isinstance(sheet, dict)
+        and sheet.get("name", sheet.get("sheetName")) is not None
+    ]
+    returned_folded = {name.casefold() for name in returned}
+    missing = [name for name in requested_names if name.casefold() not in returned_folded]
+    if missing:
+        detail = f"Missing requested worksheet(s): {', '.join(missing)}."
+        if returned:
+            detail += f" Returned worksheet(s): {', '.join(returned)}."
+        return detail
+    if requested_count >= 2 and len(sheets) < requested_count:
+        return (
+            f"Expected {requested_count} worksheets, but the answer has {len(sheets)}."
+        )
+    return None
+
+
+def _xlsx_repair_prompt(
+    prompt: str,
+    problem: str,
+    requested_names: list[str],
+    requested_count: int,
+) -> str:
+    lines = [prompt.rstrip(), "", "Your previous answer was rejected before compilation.", f"Problem: {problem}"]
+    if requested_names:
+        lines.append("Requested worksheets: " + ", ".join(requested_names) + ".")
+    elif requested_count >= 2:
+        lines.append(f"Return all {requested_count} requested worksheets.")
+    lines.append(
+        "Repair the answer and return the complete corrected JSON object only. "
+        "Use headers as a list of column names and rows as a list of cell lists. "
+        'Include every requested worksheet as its own object in "sheets".'
+    )
+    return "\n".join(lines)
+
+
+_FALLBACK_TEXT_LIMIT = 400
+_FALLBACK_PARAGRAPH_CHARS = 1200
+
+
+def _fallback_text_chunks(
+    text: str, limit: int = _FALLBACK_PARAGRAPH_CHARS
+) -> list[str]:
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return []
+    chunks: list[str] = []
+    remaining = cleaned
+    while len(remaining) > limit:
+        cut = remaining.rfind("\n", 0, limit + 1)
+        if cut < limit // 2:
+            cut = remaining.rfind(" ", 0, limit + 1)
+        if cut < limit // 2:
+            cut = limit
+        piece = remaining[:cut].strip()
+        if piece:
+            chunks.append(piece)
+        remaining = remaining[cut:].strip()
+    if remaining:
+        chunks.append(remaining)
+    return chunks
+
+
 async def synthesize_custom_payload(
     llm: LlmClient,
     fmt: str,
@@ -1868,8 +2091,18 @@ async def synthesize_custom_payload(
     if chosen in {"DOCX", "PDF", "HTML"}:
         shape = (
             '{"title": "<short document title>", "subtitle": "<one line, optional>", '
-            '"content": "<the document body, as plain text paragraphs>"}'
+            '"content": ['
+            '{"type": "heading", "level": 2, "text": "<section heading>"}, '
+            '{"type": "paragraph", "text": "<paragraph>"}, '
+            '{"type": "list", "ordered": false, "items": ["<point>"]}, '
+            '{"type": "table", "headers": ["<column name>"], '
+            '"rows": [["<real value>"]]}, '
+            '{"type": "image", "src": "data:image/png;base64,<only if supplied>", '
+            '"width": 4, "alt": "<description>"}'
+            ']}'
         )
+        if chosen == "HTML":
+            shape = shape[:-1] + ', "css": "<safe CSS styling>"}'
     elif chosen == "XLSX":
         shape = (
             '{"title": "<short workbook title>", "sheets": [{"name": "<worksheet name>", '
@@ -1882,93 +2115,288 @@ async def synthesize_custom_payload(
         )
     elif chosen == "PPTX":
         shape = (
-            '{"title": "<short presentation title>", "slides": [{"title": "<slide title>", '
-            '"items": ["<point>", ...]}]}'
+            '{"title": "<short presentation title>", "slides": ['
+            '{"title": "<slide title>", "subtitle": "<optional>", '
+            '"items": ["<point>"], '
+            '"table": {"headers": ["<column name>"], "rows": [["<real value>"]]}, '
+            '"image": {"src": "data:image/png;base64,<only if supplied>", "width": 4}, '
+            '"content": [{"type": "paragraph", "text": "<paragraph>"}]}'
+            ']}'
         )
     else:
-        shape = '{"title": "<short title>", "content": <structured JSON value>}'
-    prompt = (
-        "Create the data for a document from the workflow facts below. Return ONE "
-        "JSON object only. Do not invent facts.\n"
-        "Fill that shape with the real values from the workflow data: each header "
-        "is a real column name for this case and each row holds that case's real "
-        "values. Never copy the field names or the example wording.\n\n"
-        f"Output format: {chosen}\nRequired shape: {shape}\n"
-        + (
-            'Use one object in "sheets" for each worksheet requested in the '
-            "Instructions or present in the workflow data, in the same order. Give "
-            "each worksheet a different name. Put only that worksheet's own headers "
-            "and rows in its object. Do not return only the first worksheet. If three "
-            "worksheets are requested, return three objects in \"sheets\". Never "
-            "merge separate tables into one worksheet.\n"
-            if chosen == "XLSX"
-            else ""
+        shape = (
+            '{"title": "<short title>", "content": <nested JSON object with '
+            'the real records, arrays and child objects>}'
         )
-        + (
-            'Also add exactly one extra top-level key "'
-            f'{SUGGESTED_FILENAME_KEY}": a short, specific 2-6 word title for this '
-            "document for this request, taken from its subject or entity. Use no "
-            "ids, serial numbers or file extensions.\n"
+    raw_context = json.dumps(context, ensure_ascii=False, default=str)
+
+    def build_prompt(context_chars: int) -> str:
+        return (
+            "Create the data for a document from the workflow facts below. Return ONE "
+            "JSON object only. Do not invent facts.\n"
+            "Fill that shape with the real values from the workflow data: each header "
+            "is a real column name for this case and each row holds that case's real "
+            "values. Never copy the field names or the example wording.\n"
+            "Preserve requested structure: use headings, paragraphs, lists, tables and "
+            "nested JSON objects instead of flattening everything into one string. "
+            "Include an image block only when the workflow data supplies a valid "
+            "embedded base64 image; never invent image bytes or remote URLs. "
+            "Do not change or substitute the requested output format.\n"
+            + (
+                "Keep the answer concise so the JSON finishes within the token limit. "
+                "Summarise long source text instead of copying all of it.\n"
+                if chosen in {"DOCX", "PDF", "HTML"}
+                else ""
+            )
+            + "\n"
+            + f"Output format: {chosen}\nRequired shape: {shape}\n"
+            + (
+                'Use one object in "sheets" for each worksheet requested in the '
+                "Instructions or present in the workflow data, in the same order. Give "
+                "each worksheet a different name. Put only that worksheet's own headers "
+                "and rows in its object. Do not return only the first worksheet. If three "
+                "worksheets are requested, return three objects in \"sheets\". Never "
+                "merge separate tables into one worksheet.\n"
+                if chosen == "XLSX"
+                else ""
+            )
+            + (
+                'Also add exactly one extra top-level key "'
+                f'{SUGGESTED_FILENAME_KEY}": a short, specific 2-6 word title for this '
+                "document for this request, taken from its subject or entity. Use no "
+                "ids, serial numbers or file extensions.\n"
+            )
+            + (
+                f"Instructions: {instructions.strip()}\n"
+                if instructions and instructions.strip()
+                else ""
+            )
+            + "Workflow data (JSON):\n"
+            + wrap_document(raw_context[: max(0, context_chars)])
+            + "\n"
+            + (
+                'Reminder: list every requested worksheet as its own object in "sheets". '
+                "Do not return only the first worksheet.\n"
+                if chosen == "XLSX"
+                else ""
+            )
         )
-        + (f"Instructions: {instructions.strip()}\n" if instructions and instructions.strip() else "")
-        + "Workflow data (JSON):\n"
-        + wrap_document(json.dumps(context, ensure_ascii=False, default=str)[:24000])
-        + "\n"
-        + (
-            'Reminder: list every requested worksheet as its own object in "sheets". '
-            "Do not return only the first worksheet.\n"
-            if chosen == "XLSX"
-            else ""
-        )
+
+    requested_names, requested_count = (
+        _requested_xlsx_worksheets(instructions) if chosen == "XLSX" else ([], 0)
     )
+    requested_multi = len(requested_names) >= 2 or requested_count >= 2
+    output_tokens = _synthesis_output_tokens(llm)
+    context_chars = _synthesis_context_chars(
+        llm, len(build_prompt(0)), output_tokens
+    )
+    prompt = build_prompt(context_chars)
+    current_prompt = prompt
     try:
-        payload = await llm.generate_json(
-            prompt, system=UNTRUSTED_DATA_SYSTEM, temperature=0.1
-        )
-        if not isinstance(payload, dict):
-            raise DocumentError("DOCUMENT_PAYLOAD_INVALID", "The AI returned an invalid payload.")
-        if chosen == "XLSX" and echoes_the_shape(payload):
-            # The answer is the prompt's example, not this case's data: compile
-            # the grounded fallback below instead of an empty table.
-            raise LlmUnavailable("OLLAMA_PLACEHOLDER_ANSWER")
-        # Validate deterministically before any compiler sees the answer.
-        validate_custom_payload(chosen, payload)
-        return payload, True, llm.model_name
+        for attempt in range(2):
+            payload = await llm.generate_json(
+                current_prompt,
+                system=UNTRUSTED_DATA_SYSTEM,
+                temperature=0.1,
+                output_tokens=output_tokens,
+            )
+            if not isinstance(payload, dict):
+                if not requested_multi:
+                    raise DocumentError(
+                        "DOCUMENT_PAYLOAD_INVALID", "The AI returned an invalid payload."
+                    )
+                if attempt:
+                    raise LlmUnavailable("OLLAMA_XLSX_REPAIR_FAILED")
+                current_prompt = _xlsx_repair_prompt(
+                    prompt,
+                    "DOCUMENT_PAYLOAD_INVALID: The AI returned an invalid payload.",
+                    requested_names,
+                    requested_count,
+                )
+                continue
+            if chosen != "XLSX":
+                validate_custom_payload(chosen, payload)
+                return payload, True, llm.model_name
+            problem = _xlsx_answer_problem(payload, requested_names, requested_count)
+            if problem is None:
+                return payload, True, llm.model_name
+            if not (requested_multi or "sheets" in payload):
+                # Single-sheet answers fall back only for the example shape;
+                # other schema errors stay explicit errors.
+                if echoes_the_shape(payload):
+                    raise LlmUnavailable("OLLAMA_PLACEHOLDER_ANSWER")
+                validate_custom_payload(chosen, payload)
+            if attempt:
+                if echoes_the_shape(payload):
+                    raise LlmUnavailable("OLLAMA_PLACEHOLDER_ANSWER")
+                raise LlmUnavailable("OLLAMA_XLSX_REPAIR_FAILED")
+            current_prompt = _xlsx_repair_prompt(
+                prompt, problem, requested_names, requested_count
+            )
     except LlmUnavailable:
         case = context.get("case") if isinstance(context.get("case"), dict) else {}
-        content = "\n\n".join(f"{key}: {value}" for key, value in case.items())
-        fallback: dict[str, Any] = {"title": "Case document", "content": content}
-        if chosen in {"XLSX", "CSV"}:
-            headers = list(case.keys())[:50]
-            rows = [list(case.values())[:50]]
+        visible = {
+            str(key): value
+            for key, value in case.items()
+            if not str(key).startswith("_")
+        }
+        rows = [[key, str(value)] for key, value in visible.items()][:50]
+        if chosen in {"DOCX", "PDF", "HTML"}:
+            blocks: list[dict[str, Any]] = [
+                {"type": "heading", "level": 2, "text": "Case summary"}
+            ]
+            if visible:
+                blocks.append(
+                    {
+                        "type": "paragraph",
+                        "text": "Details extracted from the workflow data.",
+                    }
+                )
+                short_rows: list[list[str]] = []
+                long_blocks: list[dict[str, Any]] = []
+                for key, value in visible.items():
+                    text = str(value)
+                    if len(text) > _FALLBACK_TEXT_LIMIT or "\n" in text:
+                        # Long source text stays in paragraphs so it can flow
+                        # across pages. A table row cannot split, and ReportLab
+                        # rejects a row taller than the page.
+                        chunks = _fallback_text_chunks(text)
+                        if chunks:
+                            long_blocks.append(
+                                {"type": "heading", "level": 3, "text": key}
+                            )
+                            long_blocks.extend(
+                                {"type": "paragraph", "text": chunk}
+                                for chunk in chunks
+                            )
+                            continue
+                    short_rows.append([key, text])
+                if short_rows:
+                    blocks.append(
+                        {
+                            "type": "table",
+                            "headers": ["Field", "Value"],
+                            "rows": short_rows[:50],
+                        }
+                    )
+                blocks.extend(long_blocks)
+            else:
+                blocks.append({"type": "paragraph", "text": "No case data supplied"})
+            fallback = {"title": "Case document", "content": blocks}
+            if chosen == "HTML":
+                fallback["css"] = "body{color:#1f2937;font-family:Arial,sans-serif}"
+        elif chosen in {"XLSX", "CSV"}:
+            headers = list(visible.keys())[:50]
+            values = [list(visible.values())[:50]]
             if not headers:
                 headers = ["Note"]
-                rows = [["No case data supplied"]]
-            fallback = {"title": "Case data", "headers": headers, "rows": rows}
+                values = [["No case data supplied"]]
+            fallback = {"title": "Case data", "headers": headers, "rows": values}
         elif chosen == "PPTX":
-            items = [f"{key}: {value}" for key, value in case.items()]
-            fallback = {
-                "title": "Case document",
-                "slides": [
-                    {"title": "Case summary", "items": items or ["No case data supplied"]}
-                ],
-            }
+            items = [f"{key}: {value}" for key, value in visible.items()]
+            slides: list[dict[str, Any]] = [
+                {"title": "Case summary", "items": items or ["No case data supplied"]}
+            ]
+            if visible:
+                slides.append(
+                    {
+                        "title": "Case data",
+                        "items": [],
+                        "table": {
+                            "headers": ["Field", "Value"],
+                            "rows": rows,
+                        },
+                    }
+                )
+            fallback = {"title": "Case document", "slides": slides}
         elif chosen == "JSON":
             fallback = {
                 "title": "Case document",
-                "content": case if case else {"note": "No case data supplied"},
+                "content": visible if visible else {"note": "No case data supplied"},
             }
+        else:
+            fallback = {"title": "Case document", "content": "No case data supplied"}
         return fallback, False, None
+
+
+def _xlsx_package_images(data: bytes) -> tuple[int, bool]:
+    """Count embedded media files and check for an image relationship."""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        names = archive.namelist()
+        media = [
+            name
+            for name in names
+            if name.startswith("xl/media/") and not name.endswith("/")
+        ]
+        has_image_relationship = False
+        for name in names:
+            if not (name.startswith("xl/drawings/_rels/") and name.endswith(".rels")):
+                continue
+            try:
+                root = ElementTree.fromstring(archive.read(name))
+            except Exception:
+                continue
+            for relationship in root:
+                if str(relationship.attrib.get("Type") or "").endswith("/image"):
+                    has_image_relationship = True
+                    break
+            if has_image_relationship:
+                break
+        return len(media), has_image_relationship
+
+
+def validate_xlsx_workbook(data: bytes, *, expected_images: int | None = None) -> None:
+    """Check that generated bytes are a real, openable Excel workbook.
+
+    When ``expected_images`` is given, also confirm that the XLSX package has
+    embedded media and a drawing image relationship for every expected image.
+    """
+    try:
+        from openpyxl import load_workbook
+
+        workbook = load_workbook(io.BytesIO(bytes(data)), read_only=True)
+        try:
+            if not workbook.sheetnames:
+                raise DocumentError(
+                    "XLSX_INVALID", "The generated Excel workbook has no worksheets.", 500
+                )
+        finally:
+            workbook.close()
+        if expected_images is not None and expected_images > 0:
+            media_count, has_image_relationship = _xlsx_package_images(bytes(data))
+            if media_count < expected_images or not has_image_relationship:
+                raise DocumentError(
+                    "XLSX_INVALID",
+                    "The generated Excel workbook is missing embedded images.",
+                    500,
+                )
+    except DocumentError:
+        raise
+    except Exception:
+        raise DocumentError(
+            "XLSX_INVALID", "The generated Excel workbook could not be opened.", 500
+        ) from None
 
 
 def compile_custom_document(
     *, fmt: str, payload: dict[str, Any], target: Path
 ) -> CompiledDocument:
     """Compile a document when no uploaded template was selected."""
-    chosen = (fmt or "DOCX").upper()
+    chosen = (fmt or "").strip().upper()
+    if not chosen:
+        raise DocumentError(
+            "DOCUMENT_FORMAT_REQUIRED",
+            "Choose DOCX, XLSX, PDF, JSON, HTML, CSV or PPTX.",
+        )
     if chosen not in DOCUMENT_FORMATS:
         raise DocumentError("UNSUPPORTED_DOCUMENT_FORMAT", f"Unsupported format: {chosen}")
-    validate_custom_payload(chosen, payload)
+    expected_suffix = "." + EXTENSION_BY_FORMAT[chosen]
+    if target.suffix.lower() != expected_suffix:
+        raise DocumentError(
+            "DOCUMENT_FORMAT_MISMATCH",
+            f"The target file name must end with {expected_suffix}.",
+        )
+    normalised = validate_custom_payload(chosen, payload)
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
         if chosen == "DOCX":
@@ -1994,6 +2422,14 @@ def compile_custom_document(
     if not target.is_file() or target.stat().st_size == 0:
         raise DocumentError("DOCUMENT_COMPILE_FAILED", "The compiler produced an empty file.", 500)
     data = target.read_bytes()
+    if chosen == "XLSX":
+        expected_images = sum(
+            len(sheet.get("images") or [])
+            for sheet in normalised.get("sheets") or []
+        )
+        validate_xlsx_workbook(data, expected_images=expected_images)
+    else:
+        validate_generated_document(chosen, data)
     return CompiledDocument(
         path=target,
         file_name=target.name,
@@ -2026,7 +2462,17 @@ def compile_document(
         elif chosen == "HTML":
             normalised = _normalise_payload(schema, payload)
             template_html = validate_html_template(template_data)
-            target.write_text(render_html_template(template_html, normalised), encoding="utf-8")
+            rendered = render_html_template(template_html, normalised)
+            lowered = rendered.lower()
+            if "<html" not in lowered and "<!doctype html" not in lowered:
+                # A template fragment is still a requested HTML output. Wrap it
+                # in a complete document so the artifact is a real .html file.
+                rendered = (
+                    "<!doctype html><html lang=\"en\"><head>"
+                    "<meta charset=\"utf-8\" /></head><body>"
+                    f"{rendered}</body></html>"
+                )
+            target.write_text(rendered, encoding="utf-8")
         else:
             _json_compile(template_data, schema, payload, target)
     except DocumentError:
@@ -2040,6 +2486,9 @@ def compile_document(
     if not target.is_file() or target.stat().st_size == 0:
         raise DocumentError("DOCUMENT_COMPILE_FAILED", "The compiler produced an empty file.", 500)
     data = target.read_bytes()
+    # Validate the actual bytes of every generated artifact, not only the
+    # requested format value or file name.
+    validate_generated_document(chosen, data)
     return CompiledDocument(
         path=target,
         file_name=target.name,
@@ -2188,5 +2637,6 @@ __all__ = [
     "synthesize_custom_payload",
     "synthesize_payload",
     "take_suggested_filename",
+    "validate_xlsx_workbook",
     "with_extension",
 ]

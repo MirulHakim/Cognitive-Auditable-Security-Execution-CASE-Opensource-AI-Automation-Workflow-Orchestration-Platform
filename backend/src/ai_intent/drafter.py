@@ -35,6 +35,7 @@ def _draft_timeout(llm: Any) -> float:
         return float(value)
     return DEFAULT_DRAFT_TIMEOUT_SECONDS
 
+
 # C4.2: a drafted purpose must come from the user's own words. These words are
 # too generic to prove that: any workflow description contains them.
 _PURPOSE_GENERIC = {
@@ -186,7 +187,7 @@ async def draft_template(
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Return (draft, question). Exactly one is None.
 
-    Raises LlmUnavailable when the model could not be reached.
+    Raises LlmUnavailable when the model could not be reached or is busy.
     """
     raw = await llm.generate_json(
         build_prompt(prompt, catalogue),

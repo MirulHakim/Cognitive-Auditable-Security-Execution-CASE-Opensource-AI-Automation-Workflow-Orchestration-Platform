@@ -84,6 +84,21 @@ class ExecutionState(TypedDict, total=False):
     inboundAttachments: list[dict[str, Any]]
 
 
+def _missing_requested_document(state: ExecutionState) -> str | None:
+    """Return the requested format when no matching file was actually generated."""
+    requested = str((state.get("input") or {}).get("_document_format") or "").strip().upper()
+    if not requested:
+        return None
+    for event in state.get("events") or []:
+        if event.get("stepType") != "document" or event.get("status") != "COMPLETED":
+            continue
+        result = event.get("result") or {}
+        fmt = str(result.get("format") or "").strip().upper()
+        if fmt == requested and str(result.get("file") or "").strip():
+            return None
+    return requested
+
+
 def _gate_payload(state: ExecutionState, gate: int) -> dict[str, Any]:
     # The two gates count in the run's step positions: gate 1 is step 1, then
     # each template step, then gate 2 after the steps that already ran. Gate 2
@@ -124,6 +139,9 @@ def _gate_event(gate: int, approved: bool, decision: dict[str, Any]) -> dict[str
 
 async def _read_inbound_attachments(
     refs: list[dict[str, Any]],
+    *,
+    accepted: list[str] | tuple[str, ...] | None = None,
+    include_spreadsheet: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, str] | None]:
     """Read staged Gmail/Telegram files after Gate 1 with the shared reader.
 
@@ -160,6 +178,8 @@ async def _read_inbound_attachments(
                     file_name=str(ref.get("fileName") or "attachment"),
                     mime_type=str(ref.get("mimeType") or "application/octet-stream"),
                     data=data,
+                    accepted=accepted,
+                    include_spreadsheet=include_spreadsheet,
                 )
             except FileReadError as exc:
                 failed = {"errorCode": exc.code, "error": exc.message}
@@ -170,6 +190,42 @@ async def _read_inbound_attachments(
     finally:
         await asyncio.to_thread(discard_staged_attachments, refs)
     return readings, failed
+
+
+def _combine_spreadsheet_payloads(readings: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Combine structured CSV/XLSX readings into one bounded XLSX payload."""
+    sheets: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    title = "Excel workbook"
+    for reading in readings:
+        payload = reading.get("spreadsheet")
+        if not isinstance(payload, dict):
+            continue
+        if not title or title == "Excel workbook":
+            candidate = str(payload.get("title") or "").strip()
+            if candidate:
+                title = candidate
+        for raw_sheet in payload.get("sheets") or []:
+            if not isinstance(raw_sheet, dict):
+                continue
+            base = str(raw_sheet.get("name") or "Sheet").strip()[:31] or "Sheet"
+            name = base
+            suffix = 2
+            while name.casefold() in seen:
+                tail = f"_{suffix}"
+                name = (base[: 31 - len(tail)] + tail) or f"Sheet{suffix}"
+                suffix += 1
+            seen.add(name.casefold())
+            sheets.append(
+                {
+                    **raw_sheet,
+                    "name": name,
+                    "title": raw_sheet.get("title") or title,
+                }
+            )
+    if not sheets:
+        return None
+    return {"title": title, "sheets": sheets}
 
 
 def build_execution_graph(
@@ -290,13 +346,24 @@ def build_execution_graph(
             }
 
         if step["type"] == "intake":
+            step_config = dict(step.get("config") or {})
+            source_mode = bool(step_config.get("spreadsheetSource"))
+            accepted = (
+                step.get("acceptedFileTypes") or step_config.get("acceptedFileTypes")
+                if source_mode
+                else None
+            )
             inbound = [
                 item
                 for item in (state.get("inboundAttachments") or [])
                 if isinstance(item, dict)
             ]
             if inbound:
-                readings, failed = await _read_inbound_attachments(inbound)
+                readings, failed = await _read_inbound_attachments(
+                    inbound,
+                    accepted=accepted,
+                    include_spreadsheet=source_mode,
+                )
                 if failed is not None:
                     code = str(failed.get("errorCode") or "ATTACHMENT_READ_FAILED")
                     return {
@@ -318,6 +385,28 @@ def build_execution_graph(
                         ],
                     }
                 inbound = readings
+                spreadsheet_payload = (
+                    _combine_spreadsheet_payloads(inbound) if source_mode else None
+                )
+                if source_mode and spreadsheet_payload is None:
+                    return {
+                        "outcome": "FAILED",
+                        "finalStatus": "FAILED",
+                        "failureCode": "XLSX_SOURCE_INVALID",
+                        "inboundAttachments": [],
+                        "events": [
+                            {
+                                "stepId": step["id"],
+                                "stepType": "intake",
+                                "status": "FAILED",
+                                "performedBy": None,
+                                "result": {
+                                    "reason": "XLSX_SOURCE_INVALID",
+                                    "message": "The attached file has no usable spreadsheet data.",
+                                },
+                            }
+                        ],
+                    }
                 combined_text = "\n\n".join(
                     str(item.get("text") or "").strip()
                     for item in inbound
@@ -352,14 +441,15 @@ def build_execution_graph(
                             wanted.append(name)
                 facts: dict[str, str] = {}
                 extraction_status = "SKIPPED"
-                try:
-                    extracted = await extract_request(
-                        combined_text, llm, wanted_fields=wanted or None
-                    )
-                    facts = {fact.field: fact.value for fact in extracted.facts}
-                    extraction_status = "EXTRACTED" if facts else "NO_FACTS"
-                except (ExtractionError, LlmUnavailable):
-                    extraction_status = "FAILED"
+                if not source_mode:
+                    try:
+                        extracted = await extract_request(
+                            combined_text, llm, wanted_fields=wanted or None
+                        )
+                        facts = {fact.field: fact.value for fact in extracted.facts}
+                        extraction_status = "EXTRACTED" if facts else "NO_FACTS"
+                    except (ExtractionError, LlmUnavailable):
+                        extraction_status = "FAILED"
                 file_hashes = [
                     str(item.get("fileHash"))
                     for item in inbound
@@ -402,6 +492,8 @@ def build_execution_graph(
                     if not str(updated_input.get(key) or "").strip():
                         updated_input[key] = value
                 updated_input[f"intake.{step['id']}"] = combined_text
+                if spreadsheet_payload is not None:
+                    updated_input["_xlsx_payload"] = spreadsheet_payload
                 return {
                     "cursor": plan.next_after(cursor),
                     "input": updated_input,
@@ -535,6 +627,26 @@ def build_execution_graph(
     async def deliver(state: ExecutionState) -> dict[str, Any]:
         steps = state.get("steps") or []
         cursor = int(state.get("cursor") or 0)
+        missing_format = _missing_requested_document(state)
+        if missing_format is not None:
+            target = steps[cursor] if cursor < len(steps) else None
+            return {
+                "outcome": "FAILED",
+                "finalStatus": "FAILED",
+                "failureCode": "DOCUMENT_GENERATION_REQUIRED",
+                "events": [
+                    {
+                        "stepId": str((target or {}).get("id") or "document"),
+                        "stepType": str((target or {}).get("type") or "document"),
+                        "status": "FAILED",
+                        "performedBy": None,
+                        "result": {
+                            "reason": "DOCUMENT_GENERATION_REQUIRED",
+                            "format": missing_format,
+                        },
+                    }
+                ],
+            }
         events: list[dict[str, Any]] = []
         for step in steps[cursor:]:
             if step["type"] not in TERMINAL_TYPES:
