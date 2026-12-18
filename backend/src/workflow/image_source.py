@@ -80,6 +80,14 @@ def _header(headers: Any, name: str) -> str:
 
 def _validate_image_url(url: str) -> None:
     """Allow only an HTTPS URL on an approved Wikimedia host."""
+    if not isinstance(url, str) or any(
+        char.isspace() or ord(char) < 32 or ord(char) == 127 or char == "\\"
+        for char in url
+    ):
+        raise DocumentError(
+            "DOCUMENT_IMAGE_INVALID",
+            "The image URL is not from the permitted image source.",
+        )
     parsed = urllib.parse.urlparse(url)
     try:
         hostname = parsed.hostname
@@ -114,23 +122,21 @@ async def _read_bounded_body(response: Any) -> bytes:
     streamer = getattr(response, "aiter_bytes", None)
     if not callable(streamer):
         streamer = getattr(response, "aiter_raw", None)
-    if callable(streamer):
-        data = bytearray()
-        async for chunk in streamer():
-            raw = chunk.encode() if isinstance(chunk, str) else bytes(chunk)
-            if len(data) + len(raw) > MAX_IMAGE_BYTES:
-                raise DocumentError(
-                    "DOCUMENT_IMAGE_TOO_LARGE", _IMAGE_TOO_LARGE_MESSAGE, 413
-                )
-            data.extend(raw)
-        return bytes(data)
-
-    # Fallback for simple test doubles that do not implement streaming.
-    raw_content = getattr(response, "content", b"")
-    data = raw_content.encode() if isinstance(raw_content, str) else bytes(raw_content)
-    if len(data) > MAX_IMAGE_BYTES:
-        raise DocumentError("DOCUMENT_IMAGE_TOO_LARGE", _IMAGE_TOO_LARGE_MESSAGE, 413)
-    return data
+    if not callable(streamer):
+        raise DocumentError(
+            "IMAGE_SOURCE_UNAVAILABLE",
+            "The image source could not be streamed.",
+            503,
+        )
+    data = bytearray()
+    async for chunk in streamer():
+        raw = chunk.encode() if isinstance(chunk, str) else bytes(chunk)
+        if len(data) + len(raw) > MAX_IMAGE_BYTES:
+            raise DocumentError(
+                "DOCUMENT_IMAGE_TOO_LARGE", _IMAGE_TOO_LARGE_MESSAGE, 413
+            )
+        data.extend(raw)
+    return bytes(data)
 
 
 def _plain_text(value: Any, *, limit: int = 300) -> str:
@@ -163,6 +169,9 @@ def _license_info(imageinfo: dict[str, Any]) -> dict[str, str] | None:
 
 async def search_image_candidates(query: str, limit: int) -> list[dict[str, str]]:
     """Find bitmap images with license metadata on Wikimedia Commons."""
+    limit = min(int(limit), MAX_CANDIDATES)
+    if limit <= 0:
+        return []
     params = {
         "action": "query",
         "format": "json",
@@ -170,7 +179,7 @@ async def search_image_candidates(query: str, limit: int) -> list[dict[str, str]
         "generator": "search",
         "gsrsearch": f"filetype:bitmap {query}",
         "gsrnamespace": "6",
-        "gsrlimit": str(max(limit, 1)),
+        "gsrlimit": str(limit),
         "prop": "imageinfo",
         "iiprop": "url|mime|extmetadata",
         "iiurlwidth": "480",

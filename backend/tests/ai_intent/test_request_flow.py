@@ -942,3 +942,44 @@ async def test_matched_document_template_records_selection_after_format_check():
     assert events[0].execution_id == run_id
     assert events[0].details["template_id"] == "t-doc"
     assert events[0].details["source_template_hash"] == HASH
+
+
+@pytest.mark.anyio
+async def test_deferred_match_without_document_step_records_no_match(
+    monkeypatch,
+) -> None:
+    repository = InMemoryAuditRepository()
+    audit = AuditService(repository)
+    template = _template("t-chat", "Report generation")
+    service = _service(
+        [template],
+        _StubLlm(json_value={"templateId": "t-chat", "confidence": 0.9}),
+        audit,
+    )
+    instances = _FakeInstances()
+    run_id = str(uuid4())
+
+    async def no_draft(**kwargs):
+        return None
+
+    monkeypatch.setattr("src.ai_intent.request_flow.auto_draft", no_draft)
+    result = await start_request(
+        templates=service,
+        instances=instances,
+        message=SimpleNamespace(
+            source=MessageSource.WEB_FORM,
+            subject="",
+            body_text="Generate a PDF report containing a title and summary.",
+        ),
+        user=_user(),
+        execution_id=run_id,
+    )
+
+    assert result["status"] == "NO_MATCH"
+    assert result["reason"] == "NO_DOCUMENT_STEP"
+    assert instances.calls == []
+    events = await repository.list_events(WS)
+    assert [event.action for event in events] == ["AI_TEMPLATE_NO_MATCH"]
+    assert events[0].execution_id == run_id
+    assert events[0].details["reason_code"] == "NO_DOCUMENT_STEP"
+    assert events[0].details["candidates_checked"] == 1

@@ -202,6 +202,16 @@ class _Templates:
             None,
         )
 
+    async def record_selected(
+        self, decision: dict[str, Any], *, execution_id: str | None = None
+    ) -> None:
+        return None
+
+    async def record_no_match(
+        self, decision: dict[str, Any], *, execution_id: str | None = None
+    ) -> None:
+        return None
+
     async def generate_ai_draft(
         self,
         draft: dict[str, Any],

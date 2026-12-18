@@ -813,6 +813,7 @@ async def start_request(
             "question": spreadsheet.question,
             "format": "XLSX",
         }
+    defer_selection_audit = False
     if source_document_request:
         # The request reads an attached source file. A template selected by
         # text may not read that file or place intake before generation, so the
@@ -825,14 +826,16 @@ async def start_request(
             "candidatesChecked": 0,
         }
     else:
+        defer_selection_audit = bool(document.intent and document.format)
         select_kwargs: dict[str, Any] = {
             "execution_id": run_id,
             "selection_values": message_values(message),
         }
-        # A format conflict can refuse a matched template. Defer its success
-        # audit event until the format check accepts the match; otherwise the
-        # request carries AI_TEMPLATE_SELECTED and cannot be rejected or closed.
-        if document.intent and document.format:
+        # A format conflict or a missing Document step can refuse a matched
+        # template. Defer its success audit event until the caller accepts the
+        # match; otherwise the request carries AI_TEMPLATE_SELECTED and cannot
+        # be rejected or closed.
+        if defer_selection_audit:
             select_kwargs["defer_selected_audit"] = True
         decision = await templates.select(text, user, **select_kwargs)
     run_input: dict[str, Any] = dict(input_override or case_input(message))
@@ -863,6 +866,8 @@ async def start_request(
                     ),
                 }
                 matched = False
+                if defer_selection_audit:
+                    await templates.record_no_match(decision, execution_id=run_id)
             elif (
                 document.format
                 and matched_format
@@ -880,7 +885,7 @@ async def start_request(
                     "error": {"code": "DOCUMENT_FORMAT_CONFLICT", "message": message},
                     "message": message,
                 }
-    if matched and document.intent and document.format:
+    if matched and defer_selection_audit:
         await templates.record_selected(decision, execution_id=run_id)
     if not matched:
         if draft_template_id is None and (

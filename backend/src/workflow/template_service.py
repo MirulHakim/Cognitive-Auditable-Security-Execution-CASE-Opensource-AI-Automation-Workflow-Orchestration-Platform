@@ -489,6 +489,20 @@ class TemplateService:
 
         # The engine reads the stored config, so the model's own settings were
         # validated above; nothing is filled in on its behalf.
+        return await self._persist_ai_draft(
+            request, prompt, user, run_id=run_id, reason=reason
+        )
+
+    async def _persist_ai_draft(
+        self,
+        request: CreateTemplateRequest,
+        prompt: str,
+        user: CurrentUser,
+        *,
+        run_id: str | None,
+        reason: Any,
+    ) -> dict[str, Any]:
+        """Save one validated AI draft and write its shared audit events."""
         self.assert_valid(request.name, request.steps)
         normalised = normalise_steps(request.steps)
         template_hash = compute_template_hash(normalised, request.purpose)
@@ -603,53 +617,9 @@ class TemplateService:
                 "The AI draft did not contain executable step configurations.",
                 {"structural": [], "businessRules": issues},
             )
-        self.assert_valid(request.name, request.steps)
-        normalised = normalise_steps(request.steps)
-        template_hash = compute_template_hash(normalised, request.purpose)
-        prompt_hash = sha256_hex(prompt.strip())
-        review_status, review_comments = initial_review("AI_DRAFTED")
-        async with self._db.transaction() as tx:
-            template = await self._templates.create(
-                name=request.name.strip(),
-                steps=normalised,
-                purpose=request.purpose,
-                origin="AI_DRAFTED",
-                created_by=user.user_id,
-                review_status=review_status,
-                review_comments=review_comments,
-                template_hash=template_hash,
-                session=tx,
-            )
-            await self._log(
-                user=user,
-                action=AuditAction.TEMPLATE_CREATED,
-                target=f"template:{template['templateId']}",
-                details={
-                    "template_id": template["templateId"],
-                    "template_version": template["version"],
-                    "template_hash": template_hash,
-                    "origin": "AI_DRAFTED",
-                },
-                session=tx,
-                execution_id=run_id,
-            )
-            await self._log(
-                user=user,
-                action=AuditAction.AI_TEMPLATE_DRAFTED,
-                target=f"template:{template['templateId']}",
-                details={
-                    "template_id": template["templateId"],
-                    "template_version": template["version"],
-                    "template_hash": template_hash,
-                    "prompt_hash": prompt_hash,
-                },
-                session=tx,
-                actor=self._llm.model_name,
-                role="AI",
-                source="SYSTEM",
-                execution_id=run_id,
-            )
-        return {"template": template, "reason": reason}
+        return await self._persist_ai_draft(
+            request, prompt, user, run_id=run_id, reason=reason
+        )
 
     # -- reads ---------------------------------------------------------
 
@@ -792,23 +762,10 @@ class TemplateService:
         """
         match = await self._match_for_selection(request_text, selection_values)
         if not match.matched:
-            details: dict[str, Any] = {
-                "candidates_checked": max(0, int(match.candidates_checked)),
-                "reason_code": match.reason_code or "NO_CONFIDENT_MATCH",
-            }
-            # Optional classification objective (docs/audit README §7): a label,
-            # never the request text. Omitted when the model gave none.
-            if match.intent_label:
-                details["intent_label"] = match.intent_label
-            await self._audit.log_event(
-                workspace_id=str(self.settings.workspace_id),
-                actor=self._llm.model_name,
-                role="AI",
-                action=AuditAction.AI_TEMPLATE_NO_MATCH.value,
-                target="template:none",
-                source="SYSTEM",
-                outcome="FAILURE",
-                details=details,
+            await self._audit_no_match(
+                candidates_checked=match.candidates_checked,
+                reason_code=match.reason_code or "NO_CONFIDENT_MATCH",
+                intent_label=match.intent_label,
                 execution_id=execution_id,
             )
             return self._no_match_payload(match)
@@ -827,6 +784,34 @@ class TemplateService:
         template = await self._templates.get(template_id)
         return (template or {}).get("templateHash") or compute_template_hash(
             (template or {}).get("steps") or []
+        )
+
+    async def _audit_no_match(
+        self,
+        *,
+        candidates_checked: Any,
+        reason_code: str,
+        intent_label: str | None,
+        execution_id: str | None,
+    ) -> None:
+        details: dict[str, Any] = {
+            "candidates_checked": max(0, int(candidates_checked or 0)),
+            "reason_code": str(reason_code or "NO_CONFIDENT_MATCH"),
+        }
+        # Optional classification objective (docs/audit README §7): a label,
+        # never the request text. Omitted when the model gave none.
+        if intent_label:
+            details["intent_label"] = intent_label
+        await self._audit.log_event(
+            workspace_id=str(self.settings.workspace_id),
+            actor=self._llm.model_name,
+            role="AI",
+            action=AuditAction.AI_TEMPLATE_NO_MATCH.value,
+            target="template:none",
+            source="SYSTEM",
+            outcome="FAILURE",
+            details=details,
+            execution_id=execution_id,
         )
 
     async def _audit_selected(
@@ -879,6 +864,27 @@ class TemplateService:
             template_id=template_id,
             template_version=decision.get("templateVersion"),
             confidence=str(decision.get("confidence") or "0.00"),
+            intent_label=decision.get("intentLabel"),
+            execution_id=execution_id,
+        )
+
+    async def record_no_match(
+        self,
+        decision: Mapping[str, Any],
+        *,
+        execution_id: str | None = None,
+    ) -> None:
+        """Record AI_TEMPLATE_NO_MATCH for a deferred match the caller rejected.
+
+        Used when a semantic match cannot satisfy the request (for example a
+        matched template without a document step). A match decision is ignored
+        because `record_selected` owns that case.
+        """
+        if decision.get("matched"):
+            return
+        await self._audit_no_match(
+            candidates_checked=decision.get("candidatesChecked"),
+            reason_code=str(decision.get("reason") or "NO_DOCUMENT_STEP"),
             intent_label=decision.get("intentLabel"),
             execution_id=execution_id,
         )

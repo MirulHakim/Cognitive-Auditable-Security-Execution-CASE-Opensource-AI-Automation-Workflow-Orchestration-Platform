@@ -232,6 +232,20 @@ def test_read_upload_returns_structured_csv_and_xlsx_source() -> None:
     assert mismatch.value.code == "FILE_SIGNATURE_MISMATCH"
 
 
+def test_csv_source_keeps_oversized_numbers_as_text() -> None:
+    huge = "9" * 5000
+    decimal_inf = "1" * 400 + ".5"
+    reading = read_upload(
+        file_name="numbers.csv",
+        mime_type="text/csv",
+        data=f"Value\n{huge}\n{decimal_inf}\n".encode("utf-8"),
+        accepted=["csv", "xlsx"],
+        include_spreadsheet=True,
+    )
+    sheet = reading["spreadsheet"]["sheets"][0]
+    assert sheet["rows"] == [[huge], [decimal_inf]]
+
+
 def test_spreadsheet_draft_passes_real_template_validation() -> None:
     parsed = parse_spreadsheet_request(
         "Create an Excel sheet with columns Name, Age and rows: Ali, 30; Siti, 25"

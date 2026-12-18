@@ -887,8 +887,10 @@ def _source_cell(value: Any) -> Any:
         return ""
     if isinstance(value, bool):
         return value
-    if isinstance(value, (int, float)):
+    if isinstance(value, int):
         return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else _cell_text(value)
     return _cell_text(value)
 
 
@@ -897,7 +899,13 @@ def _csv_source_cell(value: str) -> Any:
     if not text:
         return ""
     if _NUMERIC_CELL.match(text):
-        return float(text) if "." in text else int(text)
+        try:
+            number = float(text) if "." in text else int(text)
+        except (ValueError, OverflowError):
+            return _cell_text(value)
+        if isinstance(number, float) and not math.isfinite(number):
+            return _cell_text(value)
+        return number
     if text.lower() in {"true", "false"}:
         return text.lower() == "true"
     return _cell_text(value)
