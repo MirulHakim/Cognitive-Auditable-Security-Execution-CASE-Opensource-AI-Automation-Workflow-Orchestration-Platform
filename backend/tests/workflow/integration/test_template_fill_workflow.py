@@ -451,6 +451,44 @@ async def test_referenced_runtime_copy_is_removed_on_cancel(
 
 
 @pytest.mark.anyio
+async def test_referenced_runtime_copy_is_removed_when_engine_fails(
+    document_stack, user, tmp_path, monkeypatch
+) -> None:
+    managed = (tmp_path / "managed").resolve()
+    managed.mkdir()
+    inbound = (tmp_path / "inbound").resolve()
+    inbound.mkdir()
+    monkeypatch.setattr("src.workflow.document_engine.managed_root", lambda: managed)
+    monkeypatch.setattr("src.workflow.document_service.managed_root", lambda: managed)
+    monkeypatch.setattr(inbound_staging, "inbound_root", lambda: inbound)
+    llm = _FillLlm()
+    stack = document_stack(llm)
+
+    async def fail_resume(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("engine failed")
+
+    monkeypatch.setattr(stack.instance_service._engine, "resume", fail_resume)
+    try:
+        instance_id, runtime, source_row = await _start_referenced_fill(
+            stack, user, llm
+        )
+        runtime_path = managed / runtime["storagePath"]
+        source_path = managed / source_row["storage_path"]
+        assert runtime_path.is_file()
+        assert source_path.is_file()
+
+        failed = await stack.instance_service.respond(
+            instance_id, approved=True, comments="Run it.", user=user
+        )
+        assert failed["instance"]["status"] == "FAILED"
+        assert failed["instance"]["failureCode"] == "ENGINE_RESUME_FAILED"
+        assert not runtime_path.exists()
+        assert source_path.is_file()
+    finally:
+        _cleanup(managed, inbound)
+
+
+@pytest.mark.anyio
 async def test_runtime_template_copy_is_removed_when_compilation_fails(
     document_stack, db, user, tmp_path, monkeypatch
 ) -> None:

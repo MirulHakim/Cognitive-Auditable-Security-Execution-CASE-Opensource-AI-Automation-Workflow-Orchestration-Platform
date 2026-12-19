@@ -1608,8 +1608,10 @@ class InstanceService:
                         instance_id, token, final_status, session=tx
                     )
 
+        if modified or not approved:
+            await self._discard_runtime_template_copy(instance)
+
         if modified:
-            await self._discard_runtime_template_copy(instance.get("input"))
             await self._seal(instance_id)
             raise conflict(
                 "The working copy changed after approval; execution was refused.",
@@ -1629,7 +1631,6 @@ class InstanceService:
             decision["deliverySnapshots"] = dict(snapshots)
 
         if not approved:
-            await self._discard_runtime_template_copy(instance.get("input"))
             await self._seal(instance_id)
             return await self.detail(instance_id)
 
@@ -1813,8 +1814,11 @@ class InstanceService:
     # Cancel / document / failures
     # ------------------------------------------------------------------
 
-    async def _discard_runtime_template_copy(self, input_data: Any) -> None:
+    async def _discard_runtime_template_copy(
+        self, instance: dict[str, Any] | None
+    ) -> None:
         """Remove the private managed copy created for a referenced template."""
+        input_data = (instance or {}).get("input")
         if not isinstance(input_data, dict):
             return
         runtime = input_data.get("_runtime_template")
@@ -1864,7 +1868,7 @@ class InstanceService:
             # worker is executing, so this does not check the generation.
             if self._fence and self._leases is not None:
                 await self._leases.revoke(instance_id, "CANCELLED", session=tx)
-        await self._discard_runtime_template_copy(instance.get("input"))
+        await self._discard_runtime_template_copy(instance)
         await self._seal(instance_id)
         return await self.detail(instance_id)
 
@@ -1934,6 +1938,7 @@ class InstanceService:
                 outcome="FAILURE",
                 session=tx,
             )
+        await self._discard_runtime_template_copy(instance)
         await self._seal(instance_id)
 
     # ------------------------------------------------------------------
@@ -2076,7 +2081,7 @@ class InstanceService:
             ]
             if staged:
                 await asyncio.to_thread(discard_staged_attachments, staged)
-            await self._discard_runtime_template_copy((live or {}).get("input"))
+            await self._discard_runtime_template_copy(live)
             await self._seal(instance_id)
         return await self.detail(instance_id, user=user)
 
