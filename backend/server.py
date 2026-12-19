@@ -179,11 +179,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         start_request=lambda **kwargs: start_request(
                             templates=workflow.template_service,
                             instances=workflow.instance_service,
+                            documents=workflow.document_service,
                             request_llm=workflow.llm,
                             **kwargs,
                         ),
                         workspace_id=str(settings.workspace_id),
                         settings=get_ingress_settings(),
+                        documents=workflow.document_service,
                     )
                     ingress_tasks = start_ingress_workers(runtime)
                     app.state.ingress_tasks = ingress_tasks

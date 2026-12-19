@@ -41,6 +41,9 @@ class DocumentError(Exception):
 
 CUSTOM_FORMATS = ("DOCX", "XLSX", "PDF", "JSON", "HTML", "CSV", "PPTX")
 TEMPLATE_FORMATS = ("DOCX", "XLSX", "PDF", "JSON", "HTML")
+# Formats fillable from a request-supplied attachment. CSV and PPTX are handled
+# as runtime templates without changing the managed library schema/migration.
+ATTACHED_TEMPLATE_FORMATS = TEMPLATE_FORMATS + ("CSV", "PPTX")
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_IMAGE_PIXELS = 40_000_000
@@ -1003,8 +1006,15 @@ def validate_html_template(data: bytes) -> str:
     return text
 
 
-def render_html_template(template_html: str, payload: dict[str, Any]) -> str:
+def render_html_template(
+    template_html: str,
+    payload: dict[str, Any],
+    *,
+    schema: dict[str, Any] | None = None,
+) -> str:
     """Fill a validated HTML template without allowing values to inject markup."""
+    from .template_fields import render_text as render_universal
+
     placeholder = re.compile(r"{{\s*([^{}]+?)\s*}}")
 
     def render_text(value: str, scope: dict[str, Any]) -> str:
@@ -1059,6 +1069,11 @@ def render_html_template(template_html: str, payload: dict[str, Any]) -> str:
     output = expand(template_html, payload)
     if re.search(r"{%", output):
         raise DocumentError("HTML_LOOP_UNSUPPORTED", "The HTML template has an unmatched template tag.")
+    # Fill ${}, bracketed, labelled-blank and blank conventions through the
+    # shared field renderer. Values are HTML-escaped, never injected as markup.
+    output = render_universal(
+        output, payload, schema=schema, escape=lambda value: html.escape(value, quote=True)
+    )
     return sanitize_html_fragment(output)
 
 
@@ -1869,6 +1884,8 @@ def render_pdf_layout_reportlab(schema: dict[str, Any], payload: dict[str, Any],
 
 
 def _render_placeholder_text(text: str, payload: dict[str, Any]) -> str:
+    from .template_fields import render_text as render_universal
+
     placeholder = re.compile(r"{{\s*([^{}]+?)\s*}}")
 
     def lookup(key: str) -> Any:
@@ -1892,7 +1909,7 @@ def _render_placeholder_text(text: str, payload: dict[str, Any]) -> str:
             return "true" if value else "false"
         return str(value)
 
-    return placeholder.sub(replace, text)
+    return render_universal(placeholder.sub(replace, text), payload)
 
 
 def _render_layout_payload(blocks: list[dict[str, Any]], payload: dict[str, Any]) -> list[dict[str, Any]]:

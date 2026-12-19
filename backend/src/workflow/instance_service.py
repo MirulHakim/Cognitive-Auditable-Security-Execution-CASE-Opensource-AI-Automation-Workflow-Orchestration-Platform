@@ -40,6 +40,7 @@ from .documents import resolve_document
 from .engine import WorkflowEngine
 from .errors import OwnershipLost, WorkflowError, conflict, not_found, unprocessable
 from .fenced_saver import is_fence_error, lease_token
+from .inbound_attachments import discard_staged_attachments
 from .instance_repo import InstanceRepo, instance_to_json
 from .lease_repo import LeaseHeartbeat, LeaseRepo, LeaseToken
 from .outbound import (
@@ -2049,8 +2050,17 @@ class InstanceService:
                             outcome="SUCCESS" if status == "COMPLETED" else "FAILURE",
                             session=tx,
                         )
-        # Committed. Sealing is Audit's own transaction and needs no lease.
+        # Committed. Only now is a terminal run safe to drop leftover staged
+        # files: if the engine or reconciliation fails or is retried before
+        # this commit, the checkpoint replay still needs them.
         if terminal:
+            staged = [
+                item
+                for item in (state.get("inboundAttachments") or [])
+                if isinstance(item, dict)
+            ]
+            if staged:
+                await asyncio.to_thread(discard_staged_attachments, staged)
             await self._seal(instance_id)
         return await self.detail(instance_id, user=user)
 
@@ -2115,6 +2125,26 @@ class InstanceService:
                         },
                         session=tx,
                     )
+            document_payload = dict(event.get("result") or {})
+            if (
+                event.get("stepType") == "document"
+                and event.get("status") == "COMPLETED"
+                and document_payload.get("attachedTemplate")
+                and document_payload.get("attachedTemplateHash")
+            ):
+                await self._log(
+                    user=user,
+                    action=AuditAction.ATTACHMENT_EXTRACTED,
+                    instance_id=instance_id,
+                    details={
+                        "attachment_count": 1,
+                        "file_hashes": [str(document_payload["attachedTemplateHash"])],
+                        "extracted_chars": int(
+                            document_payload.get("attachedTemplateChars") or 0
+                        ),
+                    },
+                    session=tx,
+                )
             ai_details = ai_content_details(event)
             if ai_details is not None:
                 # Rule 5: the text itself never reaches Audit, only its hash.

@@ -24,14 +24,18 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 from uuid import UUID, uuid4
+
+import anyio
 
 from ..audit.catalogue import AuditAction
 from ..audit.port import AuditLogger, NullAuditLogger, ProvenanceSealer
 from ..security.models import CurrentUser
 from ..standardization.schemas import StandardMessage
 from ..workflow.config import get_workflow_settings
+from ..workflow.document_engine import DocumentError, remove_stored_file, store_file
 from ..workflow.errors import WorkflowError, conflict, not_found
 from .document_request import (
     AMBIGUOUS_FORMAT_MESSAGE,
@@ -52,6 +56,15 @@ from .extraction import MIN_REQUEST_CHARS, ExtractionError, extract_request
 from .llm import LlmUnavailable
 from .matcher import EXPLANATION_LIMIT
 from .selection import audit_source, message_values
+from .template_fill import (
+    TemplateFillError,
+    inspect_template_bytes,
+    looks_like_referenced_template_fill,
+    looks_like_template_fill,
+    missing_question,
+    resolve_referenced_template,
+    validate_attached_template_metadata,
+)
 from .spreadsheet import (
     SpreadsheetRequest,
     build_spreadsheet_draft,
@@ -590,6 +603,189 @@ async def _template_document_support(templates: Any, template_id: str) -> tuple[
     return "none", None
 
 
+async def _start_template_fill_workflow(
+    *,
+    filled: dict[str, Any],
+    templates: Any,
+    instances: Any,
+    message: StandardMessage,
+    user: CurrentUser,
+    run_id: str,
+    source: str,
+    text: str,
+    request_ref: str | None,
+    std_message_output_hash: str | None,
+    input_override: dict[str, str] | None,
+    attachments: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """Store a private fill copy when allowed and start the PENDING draft flow.
+
+    An attached template stays in the opaque staging store until the document
+    step after Gate 1 reads it. Only a referenced managed-library template is
+    copied here, because its bytes are library data, not request attachments.
+    """
+    fill_format = str(filled["format"])
+    source_kind = str(filled.get("source") or "ATTACHED_TEMPLATE")
+    file_name = str(filled["fileName"])
+    deferred_attachment = bool(filled.get("deferred"))
+    storage_path = ""
+    if not deferred_attachment:
+        try:
+            storage_path = await anyio.to_thread.run_sync(
+                lambda: store_file(
+                    kind="templates",
+                    workspace_id=str(user.workspace_id),
+                    fmt=fill_format,
+                    data=filled["data"],
+                )
+            )
+        except DocumentError as exc:
+            return {
+                "status": "UNSUPPORTED",
+                "executionId": run_id,
+                "reason": exc.code,
+                "message": exc.message,
+                "error": {"code": exc.code, "message": exc.message},
+            }
+
+    def _fail(reason: str, message: str) -> dict[str, Any]:
+        if storage_path:
+            remove_stored_file(storage_path)
+        return {
+            "status": "UNSUPPORTED",
+            "executionId": run_id,
+            "reason": reason,
+            "message": message,
+            "error": {"code": reason, "message": message},
+        }
+
+    stem = Path(file_name).stem
+    fill_request = DocumentRequest(
+        intent=True,
+        complete=True,
+        format=fill_format,
+        title=stem[:80],
+    )
+    draft = build_document_draft(fill_request, source=source)
+    draft["name"] = f"Fill {stem}"[:120]
+    mode_text = (
+        "referenced" if source_kind != "ATTACHED_TEMPLATE" else "supplied"
+    )
+    draft["purpose"] = (
+        f"Fill the {mode_text} {fill_format} template with the user's confirmed "
+        "details and return the completed document."
+    )
+    try:
+        generated = await _generate_grounded_draft(
+            templates,
+            draft,
+            draft_prompt(text, {"document_format": fill_format}),
+            user,
+            run_id,
+        )
+    except Exception:
+        if storage_path:
+            remove_stored_file(storage_path)
+        raise
+    if generated is None:
+        return _fail(
+            "TEMPLATE_FILL_FAILED",
+            "I could not prepare the template filling workflow. Please try again.",
+        )
+    template = generated["template"]
+    if template.get("reviewStatus") != "PENDING" or template.get("isActive"):
+        return _fail(
+            "TEMPLATE_FILL_FAILED",
+            "The template filling workflow could not be prepared safely.",
+        )
+    run_input = dict(input_override or case_input(message))
+    run_input["_document_format"] = fill_format
+    if deferred_attachment:
+        run_input["_runtime_template"] = {
+            "format": fill_format,
+            "originalFilename": file_name,
+            "deferred": True,
+            "stagingRef": filled["stagingRef"],
+            "requestText": filled.get("text") or "",
+            "source": source_kind,
+            "sourceTemplateId": filled.get("sourceTemplateId"),
+            "workflowTemplateId": filled.get("workflowTemplateId"),
+        }
+    else:
+        run_input["_runtime_template"] = {
+            "format": fill_format,
+            "storagePath": storage_path,
+            "originalFilename": file_name,
+            "schema": filled["schema"],
+            "payload": filled["payload"],
+            "usedAi": bool(filled.get("usedAi")),
+            "model": filled.get("model"),
+            "purpose": filled.get("purpose") or "",
+            "fileHash": filled.get("fileHash"),
+            "extractedChars": filled.get("extractedChars"),
+            "managedRuntimeCopy": True,
+            "source": source_kind,
+            "sourceTemplateId": filled.get("sourceTemplateId"),
+            "workflowTemplateId": filled.get("workflowTemplateId"),
+        }
+    template_id = str(template["templateId"])
+    ai_decision = drafted_decision_of(
+        {
+            "matched": False,
+            "reason": "NO_MATCH",
+            "explanation": f"The request fills a {mode_text} template.",
+            "confidence": "0.00",
+        },
+        template,
+        generated.get("reason"),
+    )
+    start_kwargs: dict[str, Any] = {
+        "template_id": template_id,
+        "case_input": run_input,
+        "user": user,
+        "run_once": True,
+        "source": source,
+        "ai_template_id": None,
+        "instance_id": run_id,
+        "request_ref": request_ref,
+        "std_message_output_hash": std_message_output_hash,
+        "ai_decision": ai_decision,
+    }
+    if attachments:
+        start_kwargs["attachments"] = attachments
+    try:
+        detail = await instances.start(**start_kwargs)
+    except BaseException:
+        if storage_path:
+            remove_stored_file(storage_path)
+        raise
+    return {
+        "status": "STARTED",
+        "executionId": run_id,
+        "templateId": template_id,
+        "runOnce": True,
+        "drafted": True,
+        "fillMode": (
+            "REFERENCED_TEMPLATE"
+            if source_kind != "ATTACHED_TEMPLATE"
+            else "ATTACHED_TEMPLATE"
+        ),
+        "format": fill_format,
+        "sourceTemplateId": filled.get("sourceTemplateId"),
+        "instance": detail,
+    }
+
+
+def _template_fill_error(run_id: str, exc: TemplateFillError) -> dict[str, Any]:
+    return {
+        "status": "UNSUPPORTED",
+        "executionId": run_id,
+        "reason": exc.code,
+        "message": exc.message,
+        "error": {"code": exc.code, "message": exc.message},
+    }
+
+
 async def start_request(
     *,
     templates: "TemplateService",
@@ -603,6 +799,7 @@ async def start_request(
     std_message_output_hash: str | None = None,
     request_llm: "LlmClient | None" = None,
     attachments: list[dict[str, Any]] | None = None,
+    documents: Any | None = None,
 ) -> dict[str, Any]:
     """Classify the request, then start the matching (or drafted) template.
 
@@ -651,6 +848,111 @@ async def start_request(
     metadata = getattr(message, "metadata", None)
     metadata = dict(metadata) if isinstance(metadata, Mapping) else {}
     document = parse_document_request(document_text)
+    # Universal template filling: a supplied attachment or an existing
+    # accessible template reference is validated and understood with the shared
+    # document engine and AI client. Missing fields stay in the normal ingress
+    # clarification loop; once complete, a private runtime copy travels into a
+    # run-once PENDING workflow and is filled only after Gate 1.
+    filled: dict[str, Any] | None = None
+    if (
+        request_llm is not None
+        and attachments
+        and looks_like_template_fill(document_text, attachments)
+    ):
+        try:
+            metadata = validate_attached_template_metadata(attachments)
+        except TemplateFillError as exc:
+            return _template_fill_error(run_id, exc)
+        if metadata is not None:
+            # Keep the request attachment behind Gate 1. The approved workflow's
+            # document step loads, analyses and fills it after approval.
+            filled = {**metadata, "deferred": True, "text": text}
+    elif (
+        request_llm is not None
+        and not attachments
+        and documents is not None
+        and looks_like_referenced_template_fill(document_text)
+    ):
+        reference: dict[str, Any] | None = None
+        try:
+            reference = await resolve_referenced_template(
+                text=text,
+                documents=documents,
+                templates=templates,
+                llm=request_llm,
+                user=user,
+            )
+        except Exception:
+            logger.info("request.template_fill.reference_lookup_failed")
+            reference = None
+        if reference is not None:
+            template_id_ref = str(reference.get("templateId") or "")
+            try:
+                reader = getattr(documents, "read_template_bytes", None)
+                if not callable(reader):
+                    raise DocumentError(
+                        "TEMPLATE_SOURCE_UNAVAILABLE",
+                        "The referenced template is not available.",
+                        404,
+                    )
+                _row, data = await reader(template_id_ref, user)
+            except DocumentError as exc:
+                return {
+                    "status": "UNSUPPORTED",
+                    "executionId": run_id,
+                    "reason": exc.code,
+                    "message": exc.message,
+                    "error": {"code": exc.code, "message": exc.message},
+                }
+            except Exception:
+                message = "The referenced template is no longer available."
+                return {
+                    "status": "UNSUPPORTED",
+                    "executionId": run_id,
+                    "reason": "TEMPLATE_SOURCE_UNAVAILABLE",
+                    "message": message,
+                    "error": {
+                        "code": "TEMPLATE_SOURCE_UNAVAILABLE",
+                        "message": message,
+                    },
+                }
+            try:
+                filled = await inspect_template_bytes(
+                    fmt=str(reference.get("format") or ""),
+                    file_name=str(reference.get("fileName") or "template"),
+                    data=data,
+                    text=text,
+                    llm=request_llm,
+                    source=str(reference.get("source") or "MANAGED_TEMPLATE"),
+                    source_template_id=template_id_ref,
+                    workflow_template_id=reference.get("workflowTemplateId"),
+                )
+            except TemplateFillError as exc:
+                return _template_fill_error(run_id, exc)
+    if filled:
+        if filled.get("missing"):
+            question = missing_question(filled["missing"])
+            return {
+                "status": "CLARIFICATION",
+                "executionId": run_id,
+                "reason": "TEMPLATE_FILL_CLARIFICATION",
+                "question": question,
+                "format": filled.get("format"),
+            }
+        return await _start_template_fill_workflow(
+            filled=filled,
+            templates=templates,
+            instances=instances,
+            message=message,
+            user=user,
+            run_id=run_id,
+            source=source,
+            text=text,
+            request_ref=request_ref,
+            std_message_output_hash=std_message_output_hash,
+            input_override=input_override,
+            attachments=attachments,
+        )
     form_output_raw = str(metadata.get("requested_output") or "").strip()[:100]
     if form_output_raw:
         form_status, form_format = parse_format_choice(form_output_raw)

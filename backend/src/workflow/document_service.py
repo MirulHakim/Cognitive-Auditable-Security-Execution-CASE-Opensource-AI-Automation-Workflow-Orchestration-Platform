@@ -241,6 +241,52 @@ class DocumentService:
     async def get_template_row(self, template_id: str, user: CurrentUser) -> dict[str, Any]:
         return await self._accessible_template(template_id, user)
 
+    async def list_accessible_template_rows(
+        self, user: CurrentUser
+    ) -> list[dict[str, Any]]:
+        """Accessible managed template rows, including Personal and Workspace.
+
+        Matching keeps the same scope check as download/generation: another
+        operator's Personal template is never returned.
+        """
+        items = await self._repo.list_templates(
+            workspace_id=str(user.workspace_id), operator_id=str(user.user_id)
+        )
+        rows: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in items:
+            template_id = str(
+                item.get("id")
+                or item.get("templateId")
+                or item.get("template_id")
+                or ""
+            ).strip()
+            if not template_id or template_id in seen:
+                continue
+            row = await self._repo.template_row(template_id)
+            if row is None or not self._template_allowed(row, user):
+                continue
+            normalized = dict(row)
+            if not normalized.get("template_id"):
+                normalized["template_id"] = template_id
+            if not normalized.get("name"):
+                normalized["name"] = item.get("name")
+            if not normalized.get("format"):
+                normalized["format"] = item.get("format")
+            rows.append(normalized)
+            seen.add(template_id)
+        return rows
+
+    async def read_template_bytes(
+        self, template_id: str, user: CurrentUser
+    ) -> tuple[dict[str, Any], bytes]:
+        """Read one accessible managed template without exposing its path."""
+        row = await self._accessible_template(template_id, user)
+        data = await _read_stored_bytes(
+            str(row.get("storage_path") or ""), label="template"
+        )
+        return row, data
+
     async def preview_template(self, template_id: str, user: CurrentUser) -> dict[str, Any]:
         """Readable text of one uploaded template, with its placeholders visible."""
         row = await self._accessible_template(template_id, user)
@@ -390,7 +436,11 @@ class DocumentService:
                 workspace_id=workspace_id,
                 scope=scope,
                 operator_id=user_id,
-                template_id=str(template_row["template_id"]),
+                template_id=(
+                    str(template_row["template_id"])
+                    if template_row.get("template_id")
+                    else None
+                ),
                 workflow_instance_id=workflow_instance_id,
                 name=name[:200],
                 fmt=fmt,
@@ -533,6 +583,163 @@ class DocumentService:
             document["payloadHash"], document["payloadChars"] = _payload_digest(payload)
         return document
 
+    async def _materialize_deferred_runtime(
+        self, runtime: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Read an attached template after Gate 1 and store its runtime copy."""
+        from ..ai_intent.template_fill import (
+            TemplateFillError,
+            materialize_attached_template,
+        )
+
+        try:
+            filled = await materialize_attached_template(runtime=runtime, llm=self._llm)
+        except TemplateFillError as exc:
+            raise DocumentError(exc.code, exc.message, 422) from None
+        try:
+            storage_path = await anyio.to_thread.run_sync(
+                lambda: store_file(
+                    kind="templates",
+                    workspace_id=str(self.settings.workspace_id),
+                    fmt=str(filled["format"]),
+                    data=filled["data"],
+                )
+            )
+        except DocumentError:
+            raise
+        except OSError:
+            raise DocumentError(
+                "DOCUMENT_STORAGE_FAILED", "The template could not be stored.", 500
+            ) from None
+        return {
+            "format": filled["format"],
+            "storagePath": storage_path,
+            "originalFilename": filled["fileName"],
+            "schema": filled["schema"],
+            "payload": filled["payload"],
+            "usedAi": bool(filled.get("usedAi")),
+            "model": filled.get("model"),
+            "purpose": filled.get("purpose") or "",
+            "fileHash": filled.get("fileHash"),
+            "extractedChars": filled.get("extractedChars"),
+            "managedRuntimeCopy": True,
+            "requestAttachment": True,
+            "source": filled.get("source") or "ATTACHED_TEMPLATE",
+            "sourceTemplateId": filled.get("sourceTemplateId"),
+            "workflowTemplateId": filled.get("workflowTemplateId"),
+        }
+
+    async def generate_runtime_for_workflow(
+        self,
+        *,
+        state: dict[str, Any],
+        runtime: dict[str, Any],
+        output_scope: str,
+        filename_pattern: str,
+        fallback_name: str | None,
+        requested_format: str,
+    ) -> dict[str, Any]:
+        """Fill a template attached to this request, using its original bytes.
+
+        An attached template stays in the opaque staging store until this
+        method runs after Gate 1 approval. It is then read, analysed, copied to
+        managed storage and filled only for this run. Referenced library
+        templates arrive with their private runtime copy already prepared.
+        """
+        user_id = str(state.get("operatorId") or "")
+        if not user_id:
+            raise DocumentError("DOCUMENT_OPERATOR_MISSING", "This step has no operator.", 422)
+        scope = (output_scope or "PERSONAL").strip().upper()
+        if scope not in {"PERSONAL", "WORKSPACE"}:
+            raise DocumentError("DOCUMENT_SCOPE_INVALID", "Choose Personal or Workspace.", 422)
+        role = str(state.get("operatorRole") or "").upper()
+        if scope == "WORKSPACE" and role != "ADMIN":
+            raise DocumentError(
+                "DOCUMENT_SCOPE_FORBIDDEN",
+                "Only an admin can create workspace documents.",
+                403,
+            )
+        fmt = str(runtime.get("format") or "").upper()
+        if not fmt or fmt not in MIME_BY_FORMAT:
+            raise DocumentError("UNSUPPORTED_DOCUMENT_FORMAT", "Unsupported template format.")
+        if requested_format and requested_format != fmt:
+            raise DocumentError(
+                "DOCUMENT_FORMAT_CONFLICT",
+                f"The request asked for {requested_format}, not {fmt}.",
+                422,
+            )
+        if runtime.get("deferred"):
+            runtime = await self._materialize_deferred_runtime(runtime)
+            fmt = str(runtime.get("format") or "").upper()
+        storage_path = str(runtime.get("storagePath") or "")
+        managed_copy = bool(runtime.get("managedRuntimeCopy"))
+        try:
+            if fmt not in MIME_BY_FORMAT:
+                raise DocumentError(
+                    "UNSUPPORTED_DOCUMENT_FORMAT", "Unsupported template format."
+                )
+            schema = runtime.get("schema")
+            payload = runtime.get("payload")
+            if not isinstance(schema, dict) or not isinstance(payload, dict):
+                raise DocumentError(
+                    "DOCUMENT_TEMPLATE_INVALID",
+                    "The attached template was not analysed for this run.",
+                )
+            if not storage_path:
+                raise DocumentError(
+                    "DOCUMENT_STORAGE_FAILED", "The template file is missing.", 500
+                )
+            template_row = {
+                "template_id": None,
+                "name": Path(str(runtime.get("originalFilename") or "template")).stem,
+                "format": fmt,
+                "placeholders_json": schema,
+                "storage_path": storage_path,
+            }
+            original = Path(str(runtime.get("originalFilename") or "template")).stem
+            name = auto_document_name(
+                fmt=fmt,
+                case_input=dict(state.get("input") or {}),
+                template_name=original,
+                suggested=str(runtime.get("suggestedFilename") or ""),
+            )
+            document = await self._generate(
+                user_id=user_id,
+                workspace_id=str(self.settings.workspace_id),
+                scope=scope,
+                template_row=template_row,
+                payload=payload,
+                name=name,
+                workflow_instance_id=str(state.get("instanceId") or "") or None,
+            )
+            used_ai = bool(runtime.get("usedAi"))
+            document.update(
+                {
+                    "usedAi": used_ai,
+                    "model": runtime.get("model"),
+                    "templateId": None,
+                    "namingMode": "AUTO",
+                    "attachedTemplate": True,
+                    "attachedTemplateHash": (
+                        runtime.get("fileHash")
+                        if runtime.get("requestAttachment")
+                        else None
+                    ),
+                    "attachedTemplateChars": (
+                        int(runtime.get("extractedChars") or 0)
+                        if runtime.get("requestAttachment")
+                        else 0
+                    ),
+                }
+            )
+            if used_ai:
+                document["payloadHash"], document["payloadChars"] = _payload_digest(payload)
+            return document
+        finally:
+            # Remove the private runtime copy on success and on any failure.
+            if managed_copy:
+                remove_stored_file(storage_path)
+
     async def generate_custom_for_workflow(
         self,
         *,
@@ -575,6 +782,16 @@ class DocumentService:
                 "DOCUMENT_FORMAT_CONFLICT",
                 f"The request asked for {requested_format}, not {fmt}.",
                 422,
+            )
+        runtime = case_input.get("_runtime_template")
+        if isinstance(runtime, dict):
+            return await self.generate_runtime_for_workflow(
+                state=state,
+                runtime=runtime,
+                output_scope=output_scope,
+                filename_pattern=filename_pattern,
+                fallback_name=fallback_name,
+                requested_format=fmt,
             )
         document_payload = case_input.get("_document_payload")
         xlsx_payload = case_input.get("_xlsx_payload")
