@@ -608,6 +608,15 @@ const AiDecisionCard: React.FC<{ decision: AiDecision; templateName: string }> =
   );
 };
 
+/** Identifies the Gate 2 destination list currently shown in the run detail. */
+function approvalPreviewKey(detail: InstanceDetail | null): string {
+  return detail?.pendingApproval && detail.pendingApproval.kind === "approval"
+    ? (detail.pendingApproval.deliveries ?? [])
+        .map((item) => item.stepId ?? item.channel)
+        .join("|")
+    : "";
+}
+
 export const RunDetail: React.FC<RunDetailProps> = ({
   instanceId,
   canRespond,
@@ -615,8 +624,20 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   onBack,
   onNotice,
 }) => {
-  const [detail, setDetail] = useState<InstanceDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [detailState, setDetailState] = useState<{
+    instanceId: string;
+    detail: InstanceDetail | null;
+  }>({ instanceId, detail: null });
+  const detail = detailState.instanceId === instanceId ? detailState.detail : null;
+  const [errorState, setErrorState] = useState<{
+    instanceId: string;
+    error: string | null;
+  }>({ instanceId, error: null });
+  const error = errorState.instanceId === instanceId ? errorState.error : null;
+  const setError = useCallback(
+    (next: string | null) => setErrorState({ instanceId, error: next }),
+    [instanceId],
+  );
   const [docError, setDocError] = useState<string | null>(null);
   // Which document step is downloading now, so only its button shows progress.
   const [downloadingStep, setDownloadingStep] = useState<string | null>(null);
@@ -629,32 +650,51 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [editingSteps, setEditingSteps] = useState(false);
   // Gate 2 only: the whitelist the dropdown offers, and the reviewer's choice
   // per terminal step. No choice means the AI or configured destination.
-  const [whitelist, setWhitelist] = useState<WhitelistEntry[]>([]);
+  const [whitelistState, setWhitelistState] = useState<{
+    instanceId: string;
+    entries: WhitelistEntry[];
+  }>({ instanceId, entries: [] });
   const [choices, setChoices] = useState<
     Record<string, { mode: "ai" | "manual"; value?: string }>
   >({});
 
+  const applyDetail = useCallback(
+    (next: InstanceDetail) => {
+      setDetailState({ instanceId, detail: next });
+      if (!approvalPreviewKey(next)) {
+        setWhitelistState({ instanceId, entries: [] });
+      }
+    },
+    [instanceId],
+  );
+
+  const fetchDetail = useCallback(() => {
+    getInstance(instanceId)
+      .then((next) => {
+        applyDetail(next);
+        setError(null);
+      })
+      .catch((caught) => setError(errorMessage(caught)));
+  }, [instanceId, setError, applyDetail]);
+
   const refresh = useCallback(() => {
     setError(null);
-    getInstance(instanceId)
-      .then(setDetail)
-      .catch((caught) => setError(errorMessage(caught)));
-  }, [instanceId]);
+    fetchDetail();
+  }, [fetchDetail, setError]);
 
   useEffect(() => {
-    setDetail(null);
-    refresh();
-  }, [refresh]);
+    fetchDetail();
+  }, [fetchDetail]);
 
   const pollRefresh = useCallback(async () => {
     try {
       const next = await getInstance(instanceId);
-      setDetail(next);
+      applyDetail(next);
       setError(null);
     } catch {
       // Keep what is on screen; the next tick tries again.
     }
-  }, [instanceId]);
+  }, [instanceId, applyDetail, setError]);
 
   // A running run moves on its own. Poll while it can still change, and stop
   // once it is finished so a closed run costs nothing.
@@ -670,32 +710,33 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     enabled: detail !== null,
   });
 
-  const previewKey =
-    detail?.pendingApproval && detail.pendingApproval.kind === "approval"
-      ? (detail.pendingApproval.deliveries ?? [])
-          .map((item) => item.stepId ?? item.channel)
-          .join("|")
-      : "";
+  const previewKey = approvalPreviewKey(detail);
+  const whitelist =
+    previewKey && whitelistState.instanceId === instanceId
+      ? whitelistState.entries
+      : [];
 
   useEffect(() => {
-    if (!previewKey) {
-      setWhitelist([]);
-      return;
-    }
+    if (!previewKey) return;
     let cancelled = false;
     listWhitelist()
       .then((result) => {
         if (!cancelled) {
-          setWhitelist([...result.workspaceEntries, ...result.personalEntries]);
+          setWhitelistState({
+            instanceId,
+            entries: [...result.workspaceEntries, ...result.personalEntries],
+          });
         }
       })
       .catch(() => {
-        if (!cancelled) setWhitelist([]);
+        if (!cancelled) {
+          setWhitelistState({ instanceId, entries: [] });
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [previewKey]);
+  }, [previewKey, instanceId]);
 
   /** Only the steps the reviewer switched to a manual destination. */
   const chosenDeliveries = (): Record<string, string> => {
@@ -737,7 +778,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         comments: comments.trim() || undefined,
         ...(Object.keys(deliveries).length > 0 ? { deliveries } : {}),
       });
-      setDetail(updated);
+      applyDetail(updated);
       setComments("");
       // The bell and the runs list show the new status now, not on the next tick.
       notifyWorkspaceChanged();
@@ -764,7 +805,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     setDocError(null);
     try {
       const updated = await uploadIntake(instanceId, intakeFile);
-      setDetail(updated);
+      applyDetail(updated);
       setIntakeFile(null);
       notifyWorkspaceChanged();
       onNotice?.(
@@ -783,7 +824,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     setError(null);
     try {
       const updated = await cancelInstance(instanceId);
-      setDetail(updated);
+      applyDetail(updated);
       notifyWorkspaceChanged();
       onNotice?.("Run cancelled; its history was kept.");
     } catch (caught) {
@@ -901,7 +942,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
           }}
           onBack={() => setEditingSteps(false)}
           onWorkingCopySaved={(updated) => {
-            setDetail(updated);
+            applyDetail(updated);
             setEditingSteps(false);
             const saved = updated.instance.workingCopyRevision ?? 0;
             onNotice?.(

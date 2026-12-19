@@ -40,7 +40,7 @@ export interface NodeDefinition {
   hidden?: boolean;
   /** Shown in the palette as a disabled card with this label (e.g. "Not available yet"). */
   unavailable?: string;
-  defaultConfig?: Record<string, any>;
+  defaultConfig?: Record<string, unknown>;
 }
 
 /* -----------------------------------------------------------------------

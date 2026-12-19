@@ -145,6 +145,8 @@ const UI_TYPE_BY_API: Partial<Record<StepType, string>> = {
 };
 
 /** Every capability is off until the server says otherwise (older servers omit it). */
+// Helpers below are exported for direct unit tests.
+/* eslint-disable react-refresh/only-export-components */
 export const NO_NODE_CAPABILITIES: NodeCapabilities = {
   selectionConditions: false,
   selectionConditionsConfigured: false,
@@ -205,12 +207,12 @@ const MANUAL_UI_TYPES = new Set([
 ]);
 
 /** True for the synthetic canvas entry point, never a stored step. */
-export function isStartNode(node: CanvasNodeData): boolean {
+function isStartNode(node: CanvasNodeData): boolean {
   return node.id === START_NODE_ID || node.type === START_NODE_TYPE;
 }
 
 /** Real workflow steps only: Start is a canvas element, not a step. */
-export function realNodes(nodes: CanvasNodeData[]): CanvasNodeData[] {
+function realNodes(nodes: CanvasNodeData[]): CanvasNodeData[] {
   return nodes.filter((node) => !isStartNode(node));
 }
 
@@ -220,7 +222,7 @@ function isStarterNode(node: CanvasNodeData): boolean {
 }
 
 /** A fresh Start card for a new or empty canvas. */
-export function newStartNode(): CanvasNodeData {
+function newStartNode(): CanvasNodeData {
   return {
     id: START_NODE_ID,
     type: START_NODE_TYPE,
@@ -831,6 +833,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [isPanelOpen, setIsPanelOpen] = useState(false);
   const isCompact = useCompactViewport();
+  const panelOpen = isCompact && isPanelOpen;
   // Node drags and canvas pans must not be read as a click on empty space.
   const suppressCanvasClick = useRef(false);
   const pointerDownAt = useRef<{ x: number; y: number } | null>(null);
@@ -852,7 +855,8 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     isNew || editingRun ? null : (workflowId ?? null),
   );
   const [template, setTemplate] = useState<Template | null>(null);
-  const [loading, setLoading] = useState(!isNew && !editingRun);
+  const [loadedTemplateId, setLoadedTemplateId] = useState<string | null>(null);
+  const loading = templateId !== null && loadedTemplateId !== templateId;
   const [busy, setBusy] = useState(false);
   const [issues, setIssues] = useState<string[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
@@ -888,11 +892,10 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   useEffect(() => {
     if (!templateId) return;
     let cancelled = false;
-    setLoading(true);
-    setIssues([]);
     getTemplate(templateId)
       .then((loaded) => {
         if (cancelled) return;
+        setIssues([]);
         const graph = graphFromTemplate(loaded);
         setTemplate(loaded);
         setWorkflowName(loaded.name);
@@ -906,7 +909,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
         if (!cancelled) setIssues(issuesFrom(caught));
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setLoadedTemplateId(templateId);
       });
     return () => {
       cancelled = true;
@@ -1762,19 +1765,20 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   // A viewport that grows past the mobile breakpoint must not leave the
   // slide-over open over the docked panel.
   useEffect(() => {
-    if (!isCompact) setIsPanelOpen(false);
-  }, [isCompact]);
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const media = window.matchMedia("(max-width: 767px)");
+    const onChange = () => {
+      if (!media.matches) setIsPanelOpen(false);
+    };
+    media.addEventListener?.("change", onChange);
+    return () => media.removeEventListener?.("change", onChange);
+  }, []);
 
   const selectedNode = selectedNodeId
     ? nodes.find((n) => n.id === selectedNodeId) ?? null
     : null;
-
-  // A deleted node can no longer be shown in the panel.
-  useEffect(() => {
-    if (selectedNodeId && !nodes.some((n) => n.id === selectedNodeId)) {
-      setSelectedNodeId(null);
-    }
-  }, [nodes, selectedNodeId]);
 
   const handleUpdateNodeConfig = (
     id: string,
@@ -2061,7 +2065,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
             type="button"
             onClick={() => setIsPanelOpen((open) => !open)}
             aria-label="Toggle workflow panel"
-            aria-expanded={isPanelOpen}
+            aria-expanded={panelOpen}
             className="md:hidden inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-strong bg-surface-hover/60 text-secondary hover:bg-surface-hover"
             title="Workflow panel"
           >
@@ -2509,7 +2513,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
       <aside
         data-testid="workflow-sidebar"
         className={`${
-          isPanelOpen ? "flex" : "hidden"
+          panelOpen ? "flex" : "hidden"
         } absolute inset-y-0 right-0 z-40 w-[min(20rem,100vw)] flex-col border-l border-subtle bg-surface shadow-2xl md:static md:z-auto md:flex md:w-72 md:shadow-none lg:w-80`}
       >
         {selectedNode ? (

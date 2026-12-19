@@ -35,6 +35,15 @@ def _violation(rule: str, message: str, step_id: str | None = None) -> dict[str,
     return payload
 
 
+# Destinations supplied by the inbound system at run time. A grounded draft
+# may reference the sender instead of inventing an address.
+SYSTEM_RECIPIENT_PLACEHOLDERS = {
+    "{{sender}}",
+    "{{telegram_chat_id}}",
+    "{{sender_username}}",
+}
+
+
 # Selection grammar: the same safe DSL, but stricter than the legacy reader.
 # The legacy parser reads `subject === 'x'` as `==` with the value `= 'x'`, which
 # is never true. The engine must keep that behaviour, but a selection condition
@@ -337,7 +346,7 @@ def validate_business_rules(
                         step_id(step),
                     )
                 )
-            else:
+            elif recipient.casefold() not in SYSTEM_RECIPIENT_PLACEHOLDERS:
                 try:
                     normalize_identifier("GMAIL", "EXACT", recipient)
                 except WhitelistValidationError:
@@ -518,15 +527,10 @@ def validate_ai_draft(
             destination = str(own.get(key) or "").strip()
             # The inbound sender is a system-provided destination, not an
             # invented address.  A draft may reference it by placeholder.
-            system_placeholders = {
-                "{{sender}}",
-                "{{telegram_chat_id}}",
-                "{{sender_username}}",
-            }
             if (
                 destination
                 and _norm(destination) not in request
-                and destination.casefold() not in system_placeholders
+                and destination.casefold() not in SYSTEM_RECIPIENT_PLACEHOLDERS
             ):
                 issues.append(
                     _violation(

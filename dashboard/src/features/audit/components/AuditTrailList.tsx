@@ -74,8 +74,7 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
   const canExport = can("audit:export");
   const canVerify = can("audit:verify");
 
-  const load = useCallback(() => {
-    setLoading(true);
+  const fetchAudit = useCallback(() => {
     Promise.all([
       // 500 is the audit API's page limit; the grouped view needs the single
       // events (no execution_id) from this page.
@@ -94,9 +93,14 @@ export const AuditTrailList: React.FC<AuditTrailListProps> = ({ onSelectRecord }
       .finally(() => setLoading(false));
   }, []);
 
+  const load = useCallback(() => {
+    setLoading(true);
+    fetchAudit();
+  }, [fetchAudit]);
+
   useEffect(() => {
-    load();
-  }, [load]);
+    fetchAudit();
+  }, [fetchAudit]);
 
   const verify = async () => {
     setVerifying(true);

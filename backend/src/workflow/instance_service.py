@@ -36,10 +36,12 @@ from ..security.whitelist import IngressDecision, WhitelistStore, evaluate_ingre
 from ..standardization.utils import sha256_hex
 from ..storage.database import Database
 from .config import get_workflow_settings
+from .document_engine import remove_stored_file
 from .documents import resolve_document
 from .engine import WorkflowEngine
 from .errors import OwnershipLost, WorkflowError, conflict, not_found, unprocessable
 from .fenced_saver import is_fence_error, lease_token
+from .inbound_attachments import discard_staged_attachments
 from .instance_repo import InstanceRepo, instance_to_json
 from .lease_repo import LeaseHeartbeat, LeaseRepo, LeaseToken
 from .outbound import (
@@ -1606,6 +1608,9 @@ class InstanceService:
                         instance_id, token, final_status, session=tx
                     )
 
+        if modified or not approved:
+            await self._discard_runtime_template_copy(instance)
+
         if modified:
             await self._seal(instance_id)
             raise conflict(
@@ -1809,6 +1814,20 @@ class InstanceService:
     # Cancel / document / failures
     # ------------------------------------------------------------------
 
+    async def _discard_runtime_template_copy(
+        self, instance: dict[str, Any] | None
+    ) -> None:
+        """Remove the private managed copy created for a referenced template."""
+        input_data = (instance or {}).get("input")
+        if not isinstance(input_data, dict):
+            return
+        runtime = input_data.get("_runtime_template")
+        if not isinstance(runtime, dict) or not runtime.get("managedRuntimeCopy"):
+            return
+        storage_path = str(runtime.get("storagePath") or "")
+        if storage_path:
+            await asyncio.to_thread(remove_stored_file, storage_path)
+
     async def cancel(self, instance_id: str, user: CurrentUser) -> dict[str, Any]:
         # Lock the row for the whole status change: a cancel that lands while an
         # approval is being claimed must win or lose as a whole, never half.
@@ -1849,6 +1868,7 @@ class InstanceService:
             # worker is executing, so this does not check the generation.
             if self._fence and self._leases is not None:
                 await self._leases.revoke(instance_id, "CANCELLED", session=tx)
+        await self._discard_runtime_template_copy(instance)
         await self._seal(instance_id)
         return await self.detail(instance_id)
 
@@ -1918,6 +1938,7 @@ class InstanceService:
                 outcome="FAILURE",
                 session=tx,
             )
+        await self._discard_runtime_template_copy(instance)
         await self._seal(instance_id)
 
     # ------------------------------------------------------------------
@@ -2049,8 +2070,18 @@ class InstanceService:
                             outcome="SUCCESS" if status == "COMPLETED" else "FAILURE",
                             session=tx,
                         )
-        # Committed. Sealing is Audit's own transaction and needs no lease.
+        # Committed. Only now is a terminal run safe to drop leftover staged
+        # files: if the engine or reconciliation fails or is retried before
+        # this commit, the checkpoint replay still needs them.
         if terminal:
+            staged = [
+                item
+                for item in (state.get("inboundAttachments") or [])
+                if isinstance(item, dict)
+            ]
+            if staged:
+                await asyncio.to_thread(discard_staged_attachments, staged)
+            await self._discard_runtime_template_copy(live)
             await self._seal(instance_id)
         return await self.detail(instance_id, user=user)
 
@@ -2115,6 +2146,26 @@ class InstanceService:
                         },
                         session=tx,
                     )
+            document_payload = dict(event.get("result") or {})
+            if (
+                event.get("stepType") == "document"
+                and event.get("status") == "COMPLETED"
+                and document_payload.get("attachedTemplate")
+                and document_payload.get("attachedTemplateHash")
+            ):
+                await self._log(
+                    user=user,
+                    action=AuditAction.ATTACHMENT_EXTRACTED,
+                    instance_id=instance_id,
+                    details={
+                        "attachment_count": 1,
+                        "file_hashes": [str(document_payload["attachedTemplateHash"])],
+                        "extracted_chars": int(
+                            document_payload.get("attachedTemplateChars") or 0
+                        ),
+                    },
+                    session=tx,
+                )
             ai_details = ai_content_details(event)
             if ai_details is not None:
                 # Rule 5: the text itself never reaches Audit, only its hash.

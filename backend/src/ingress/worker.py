@@ -130,6 +130,7 @@ def build_ingress_runtime(
     existing_workflow: Callable[[str], Any] | None = None,
     workspace_id: str,
     settings: IngressSettings,
+    documents: Any | None = None,
 ) -> IngressRuntime:
     gate = IngressGate(WhitelistStore(database), audit=audit, workspace_id=workspace_id)
     dispatcher = IngressDispatcher(
@@ -141,6 +142,7 @@ def build_ingress_runtime(
         existing_workflow=existing_workflow,
         audit=audit,
         gmail_auth_required=settings.gmail_auth_required,
+        documents=documents,
         pending_clarifications=DatabaseClarifications(
             database,
             ttl_seconds=settings.clarification_ttl_seconds,
@@ -373,6 +375,31 @@ async def _dispatch_claimed(
                     chat_id=str(reply_chat),
                     text=outcome.clarification,
                 )
+        # Gmail clarification replies go only to the verified whitelisted sender
+        # of this message, through the shared SMTP provider and vault.
+        elif (
+            channel == "GMAIL"
+            and outcome is not None
+            and outcome.clarification
+            and outcome.reply_email
+            and not outcome.replied
+        ):
+            from ..integrations.gmail import send_gmail
+
+            try:
+                gmail_secret = await runtime.vault.decrypt_secret(
+                    str(operator.get("operator_id") or ""), "gmail"
+                )
+            except Exception:
+                gmail_secret = None
+            if not gmail_secret:
+                raise RuntimeError("GMAIL_REPLY_CREDENTIAL_MISSING")
+            await send_gmail(
+                secret=gmail_secret,
+                recipient=str(outcome.reply_email),
+                subject="CASE needs a few details",
+                body=str(outcome.clarification),
+            )
     except Exception:
         logger.warning("ingress message failed channel=%s", channel)
         if claim is not None and claim.claim_id:

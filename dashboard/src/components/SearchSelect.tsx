@@ -77,6 +77,11 @@ export const SearchSelect: React.FC<SearchSelectProps> = ({
     );
   }, [options, query]);
 
+  const highlightedIndex = Math.min(
+    activeIndex,
+    Math.max(0, filtered.length - 1),
+  );
+
   const closeMenu = useCallback((restoreFocus = false) => {
     setOpen(false);
     setQuery("");
@@ -116,18 +121,13 @@ export const SearchSelect: React.FC<SearchSelectProps> = ({
     if (open) place();
   }, [open, place]);
 
-  // Keep the highlighted row inside the filtered list as the query narrows it.
-  useEffect(() => {
-    setActiveIndex((index) => Math.min(index, Math.max(0, filtered.length - 1)));
-  }, [filtered.length]);
-
   useEffect(() => {
     if (!open) return;
     const item = menuRef.current?.querySelector<HTMLElement>(
-      `[data-index="${activeIndex}"]`,
+      `[data-index="${highlightedIndex}"]`,
     );
     item?.scrollIntoView({ block: "nearest" });
-  }, [open, activeIndex]);
+  }, [open, highlightedIndex]);
 
   useEffect(() => {
     if (!open) return;
@@ -169,7 +169,7 @@ export const SearchSelect: React.FC<SearchSelectProps> = ({
         if (!open) {
           openMenu();
         } else if (filtered.length) {
-          setActiveIndex((index) => (index + 1) % filtered.length);
+          setActiveIndex((index) => (Math.min(index, filtered.length - 1) + 1) % filtered.length);
         }
         break;
       case "ArrowUp":
@@ -178,7 +178,7 @@ export const SearchSelect: React.FC<SearchSelectProps> = ({
           openMenu();
         } else if (filtered.length) {
           setActiveIndex(
-            (index) => (index - 1 + filtered.length) % filtered.length,
+            (index) => (Math.min(index, filtered.length - 1) - 1 + filtered.length) % filtered.length,
           );
         }
         break;
@@ -194,7 +194,7 @@ export const SearchSelect: React.FC<SearchSelectProps> = ({
         break;
       case "Enter":
         event.preventDefault();
-        if (open && filtered[activeIndex]) choose(filtered[activeIndex]);
+        if (open && filtered[highlightedIndex]) choose(filtered[highlightedIndex]);
         break;
       case "Tab":
         if (open) closeMenu();
@@ -217,8 +217,8 @@ export const SearchSelect: React.FC<SearchSelectProps> = ({
           aria-controls={listboxId}
           aria-autocomplete="list"
           aria-activedescendant={
-            open && filtered[activeIndex]
-              ? `${listboxId}-option-${activeIndex}`
+            open && filtered[highlightedIndex]
+              ? `${listboxId}-option-${highlightedIndex}`
               : undefined
           }
           aria-label={ariaLabel}
@@ -285,7 +285,7 @@ export const SearchSelect: React.FC<SearchSelectProps> = ({
                       className={`flex min-h-11 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
                         isSelected
                           ? "bg-accent-primary/10 text-accent-primary"
-                          : index === activeIndex
+                          : index === highlightedIndex
                             ? "bg-surface-hover text-primary"
                             : "text-secondary"
                       }`}

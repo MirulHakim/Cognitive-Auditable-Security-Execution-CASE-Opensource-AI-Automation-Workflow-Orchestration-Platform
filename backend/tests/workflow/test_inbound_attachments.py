@@ -15,6 +15,7 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from src.ingress.attachments import RawAttachment, stage_attachments
 from src.workflow import inbound_attachments as staging
+from src.workflow.document_engine import DocumentError
 from src.workflow.engine import WorkflowEngine
 
 
@@ -284,3 +285,47 @@ async def test_engine_discards_staged_file_when_no_intake_step_exists(staging_ro
     assert engine.interrupt_of(resumed)["gate"] == 2
     assert not any(event["stepType"] == "intake" for event in resumed["events"])
     assert not staged_path.exists()
+
+
+class _FailingDocumentService:
+    async def generate_for_workflow(self, **kwargs):
+        raise DocumentError(
+            "DOCUMENT_RENDER_FAILED", "The template could not be rendered.", 500
+        )
+
+
+@pytest.mark.anyio
+async def test_engine_keeps_staged_file_when_document_step_fails_before_gate2(
+    staging_root,
+):
+    ref = stage_attachments(
+        [RawAttachment(file_name="template.docx", mime_type="text/plain", data=b"bytes")]
+    )[0]
+    staged_path = staging_root / ref["stagingId"]
+    state = _state("run-document-failure", [ref], with_intake=False)
+    state["steps"] = [
+        {
+            "id": "doc-1",
+            "name": "Document",
+            "type": "document",
+            "description": "",
+            "config": {"templateId": "template-1"},
+        }
+    ]
+    engine = WorkflowEngine(
+        checkpointer=MemorySaver(),
+        llm=_StubLlm(),
+        vault=None,
+        document_service=_FailingDocumentService(),
+    )
+
+    await engine.start(state)
+    failed = await engine.resume(
+        "run-document-failure", {"approved": True, "by": "u-1", "comments": None}
+    )
+
+    assert failed["finalStatus"] == "FAILED"
+    assert failed["failureCode"] == "DOCUMENT_RENDER_FAILED"
+    assert failed["inboundAttachments"] == [ref]
+    assert staged_path.exists()
+    assert staging.load_staged_attachment(ref) == b"bytes"

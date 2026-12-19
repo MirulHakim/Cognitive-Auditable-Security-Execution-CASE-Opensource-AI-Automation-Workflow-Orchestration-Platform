@@ -178,40 +178,66 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
   // GET /api/whitelist endpoint, filtered to this node's channel.
   const isMessageTrigger = node.type === "trigger-email" || node.type === "trigger-telegram";
   const whitelistChannel = node.type === "trigger-email" ? "GMAIL" : "TELEGRAM";
+  // Each lookup scope gets a fresh identity, so an old error hides when a new lookup starts.
   const senderScope = config.senderScope ?? "ANY_WHITELISTED";
+  const whitelistLookup = useMemo(
+    () => ({ isMessageTrigger, senderScope, whitelistChannel }),
+    [isMessageTrigger, senderScope, whitelistChannel],
+  );
+  const documentLookup = useMemo(
+    () => ({ isDocumentGenerator }),
+    [isDocumentGenerator],
+  );
   const [whitelistEntries, setWhitelistEntries] = useState<WhitelistEntry[]>([]);
-  const [whitelistError, setWhitelistError] = useState<string | null>(null);
+  const [whitelistErrorState, setWhitelistErrorState] = useState<{
+    lookup: object;
+    message: string;
+  } | null>(null);
+  const whitelistError =
+    whitelistErrorState?.lookup === whitelistLookup
+      ? whitelistErrorState.message
+      : null;
   const [documentTemplates, setDocumentTemplates] = useState<DocumentTemplate[]>([]);
   const [canManageWorkspaceDocs, setCanManageWorkspaceDocs] = useState(false);
-  const [documentTemplatesError, setDocumentTemplatesError] = useState<string | null>(null);
+  const [documentTemplatesErrorState, setDocumentTemplatesErrorState] = useState<{
+    lookup: object;
+    message: string;
+  } | null>(null);
+  const documentTemplatesError =
+    documentTemplatesErrorState?.lookup === documentLookup
+      ? documentTemplatesErrorState.message
+      : null;
 
   useEffect(() => {
     if (!isDocumentGenerator) return;
     let cancelled = false;
-    setDocumentTemplatesError(null);
     listDocuments()
       .then((payload) => {
         if (cancelled) return;
+        setDocumentTemplatesErrorState(null);
         setDocumentTemplates([...payload.workspaceTemplates, ...payload.personalTemplates]);
         setCanManageWorkspaceDocs(payload.canManageWorkspace);
       })
       .catch((error) => {
         if (cancelled) return;
         setDocumentTemplates([]);
-        setDocumentTemplatesError(errorMessage(error));
+        setDocumentTemplatesErrorState({
+          lookup: documentLookup,
+          message: errorMessage(error),
+        });
       });
     return () => {
       cancelled = true;
     };
-  }, [isDocumentGenerator]);
+  }, [isDocumentGenerator, documentLookup]);
 
   useEffect(() => {
     if (!isMessageTrigger || senderScope !== "SPECIFIC_WHITELISTED") return;
     let cancelled = false;
-    setWhitelistError(null);
     listWhitelist()
       .then((payload) => {
         if (cancelled) return;
+        setWhitelistErrorState(null);
         setWhitelistEntries(
           [...payload.workspaceEntries, ...payload.personalEntries].filter(
             (entry) => entry.channel === whitelistChannel && entry.matchType === "EXACT",
@@ -221,12 +247,15 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
       .catch((error) => {
         if (cancelled) return;
         setWhitelistEntries([]);
-        setWhitelistError(errorMessage(error));
+        setWhitelistErrorState({
+          lookup: whitelistLookup,
+          message: errorMessage(error),
+        });
       });
     return () => {
       cancelled = true;
     };
-  }, [isMessageTrigger, senderScope, whitelistChannel]);
+  }, [isMessageTrigger, senderScope, whitelistChannel, whitelistLookup]);
 
   useEffect(() => {
     // Escape closes the overlay. The docked panel is always visible, so it

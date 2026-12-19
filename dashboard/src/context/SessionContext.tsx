@@ -164,6 +164,8 @@ function ThemePreferenceSync({
   return null;
 }
 
+// Hook is exported beside its provider.
+// eslint-disable-next-line react-refresh/only-export-components
 export function useSession(): SessionValue {
   const value = useContext(SessionContext);
   if (!value) throw new Error("useSession must be used inside SessionProvider");

@@ -33,6 +33,12 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 from uuid import UUID, uuid4
 
+from ..ai_intent.template_fill import (
+    TEMPLATE_FILL_MARKER,
+    looks_like_referenced_template_fill,
+    looks_like_template_fill,
+    resolve_referenced_template,
+)
 from ..ai_intent.document_request import (
     AMBIGUOUS_FORMAT_MESSAGE,
     SUPPORTED_FORMATS_QUESTION,
@@ -118,6 +124,9 @@ class IngressOutcome:
     # only after the provider accepts the reply.
     clarification: str | None = None
     reply_chat_id: str | None = None
+    # The verified whitelisted Gmail sender, for a clarification reply. Never
+    # set before the ingress gate accepted the message.
+    reply_email: str | None = None
     replied: bool = False
 
 
@@ -297,12 +306,14 @@ class IngressDispatcher:
         audit: AuditLogger | None = None,
         gmail_auth_required: bool = False,
         pending_clarifications: Any | None = None,
+        documents: Any | None = None,
     ) -> None:
         self._workspace_id = workspace_id
         self._gate = gate
         self._templates = templates
         self._start = start_workflow
         self._request_flow = start_request
+        self._documents = documents
         # Reads one stored run, used to adopt it when a message is replayed.
         self._existing = existing_workflow
         self._audit = audit or NullAuditLogger()
@@ -442,6 +453,7 @@ class IngressDispatcher:
                 reason="CLARIFICATION_CANCELLED",
                 clarification=acknowledgement,
                 reply_chat_id=chat_id,
+                reply_email=sender if channel == "GMAIL" else None,
                 replied=replied,
             )
         pending = await maybe_await(self._pending.get(pending_key))
@@ -460,11 +472,16 @@ class IngressDispatcher:
                 reason="CLARIFICATION",
                 clarification=pending.question,
                 reply_chat_id=chat_id,
+                reply_email=sender if channel == "GMAIL" else None,
                 replied=replied,
             )
         new_text = (message.body_text or "").strip()
         has_new_attachments = bool(getattr(message, "attachments", None))
         format_question = pending is not None and _asks_for_format(pending.question)
+        template_fill_pending = bool(
+            pending is not None
+            and str(pending.question or "").startswith(TEMPLATE_FILL_MARKER)
+        )
         attachment_wait = bool(
             pending is not None
             and pending.attachments
@@ -473,7 +490,11 @@ class IngressDispatcher:
         opens_new_request = False
         format_change: str | None = None
         if pending is not None and not (attachment_wait and not has_new_attachments):
-            if has_new_attachments:
+            if template_fill_pending and not has_new_attachments:
+                # A reply with missing field values continues the same template
+                # request; previously confirmed values stay in the combined text.
+                opens_new_request = _looks_like_new_request(new_text)
+            elif has_new_attachments:
                 opens_new_request = True
             elif format_question:
                 opens_new_request = _looks_like_new_request(new_text)
@@ -517,6 +538,7 @@ class IngressDispatcher:
                         reason="CLARIFICATION",
                         clarification=question,
                         reply_chat_id=chat_id,
+                        reply_email=sender if channel == "GMAIL" else None,
                         replied=replied,
                     )
             elif format_change is not None:
@@ -586,6 +608,27 @@ class IngressDispatcher:
             if part.strip()
         )
         document_request = parse_document_request(document_text)
+        template_fill_attached = bool(
+            raw_files and looks_like_template_fill(document_text, raw_files)
+        )
+        template_fill_referenced = False
+        if (
+            not continuing
+            and not raw_files
+            and self._documents is not None
+            and looks_like_referenced_template_fill(document_text)
+        ):
+            try:
+                reference = await resolve_referenced_template(
+                    text=document_text,
+                    documents=self._documents,
+                    templates=None,
+                    workflow_templates=templates,
+                    user=self._current_user(operator),
+                )
+                template_fill_referenced = reference is not None
+            except Exception:
+                template_fill_referenced = False
         document_needs_clarification = bool(
             document_request.intent and not document_request.complete
         )
@@ -617,6 +660,14 @@ class IngressDispatcher:
         if username:
             case_input["sender_username"] = username
         for template in ([] if continuing else templates):
+            if template_fill_attached or template_fill_referenced:
+                # A supplied or referenced template that the user asked CASE to
+                # fill owns the route; do not let a generic intake workflow
+                # consume it first.
+                template_id = str(template.get("templateId") or template.get("template_id") or "")
+                if template_id:
+                    skipped.append(template_id)
+                continue
             trigger = self._trigger_for(template, channel)
             if trigger is None:
                 continue
@@ -904,6 +955,11 @@ class IngressDispatcher:
             executions=executions,
             clarification=clarification_question,
             reply_chat_id=clarification_chat_id,
+            reply_email=(
+                sender
+                if clarification_question and channel == "GMAIL"
+                else None
+            ),
             replied=clarification_replied,
         )
 

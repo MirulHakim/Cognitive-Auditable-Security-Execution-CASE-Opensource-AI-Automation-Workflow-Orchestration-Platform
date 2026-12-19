@@ -162,6 +162,7 @@ def test_a_manual_gmail_step_needs_a_usable_recipient() -> None:
         "gmail-recipient-invalid"
     }
     assert validate_business_rules("Case", steps("ops@example.com")) == []
+    assert validate_business_rules("Case", steps("{{sender}}")) == []
 
 
 def test_an_ai_gmail_step_names_its_recipient_at_run_time() -> None:

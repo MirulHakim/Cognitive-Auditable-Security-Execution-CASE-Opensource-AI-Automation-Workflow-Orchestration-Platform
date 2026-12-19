@@ -26,7 +26,7 @@ interface RunsViewProps {
   canCancel: boolean;
 }
 
-export const STATUS_STYLE: Record<InstanceStatus, string> = {
+const STATUS_STYLE: Record<InstanceStatus, string> = {
   RUNNING: "bg-info/10 text-info border-info/20",
   PAUSED: "bg-warning/10 text-warning border-warning/20",
   COMPLETED: "bg-success/10 text-success border-success/20",
@@ -67,10 +67,9 @@ export const RunsView: React.FC<RunsViewProps> = ({
   const inFlight = useRef(false);
 
   /** `quiet` is the background poll: no spinner, no error banner over good data. */
-  const load = useCallback((quiet: boolean) => {
+  const fetchData = useCallback((quiet: boolean) => {
     if (inFlight.current) return;
     inFlight.current = true;
-    if (!quiet) setLoading(true);
     Promise.all([
       listInstances(),
       listTemplates({ status: "APPROVED", is_active: "true" }),
@@ -90,11 +89,17 @@ export const RunsView: React.FC<RunsViewProps> = ({
       });
   }, []);
 
+  const load = useCallback((quiet: boolean) => {
+    if (inFlight.current) return;
+    if (!quiet) setLoading(true);
+    fetchData(quiet);
+  }, [fetchData]);
+
   const refresh = useCallback(() => load(false), [load]);
 
   useEffect(() => {
-    refresh();
-  }, [refresh]);
+    fetchData(false);
+  }, [fetchData]);
 
   // Runs change while the operator watches this list: keep it current.
   useAutoRefresh(() => load(true), 8_000);
