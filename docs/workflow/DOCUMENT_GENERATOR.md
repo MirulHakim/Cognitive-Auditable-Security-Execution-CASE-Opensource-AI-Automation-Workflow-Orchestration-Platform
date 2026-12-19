@@ -8,21 +8,23 @@ This page describes the Document Generator as implemented in
 `backend/src/workflow/outbound.py`,
 `backend/src/ai_intent/document_request.py`,
 `backend/src/ai_intent/request_flow.py`,
+`backend/src/ai_intent/template_fill.py`,
+`backend/src/workflow/template_fields.py`,
 `backend/src/ingress/dispatcher.py` and
 `backend/src/workflow/document_routes.py`. The rest of the workflow engine is
 described in [`README.md`](README.md).
 
 ## 1. Supported formats
 
-| Format | Managed template upload/draft | Custom workflow output | MIME type |
-|---|---|---|---|
-| `DOCX` | yes | yes | `application/vnd.openxmlformats-officedocument.wordprocessingml.document` |
-| `XLSX` | yes | yes | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` |
-| `PDF` | yes | yes | `application/pdf` |
-| `JSON` | yes | yes | `application/json` |
-| `HTML` | yes | yes | `text/html; charset=utf-8` |
-| `CSV` | no | yes | `text/csv; charset=utf-8` |
-| `PPTX` | no | yes | `application/vnd.openxmlformats-officedocument.presentationml.presentation` |
+| Format | Managed template upload/draft | Attached template fill | Custom workflow output | MIME type |
+|---|---|---|---|---|
+| `DOCX` | yes | yes | yes | `application/vnd.openxmlformats-officedocument.wordprocessingml.document` |
+| `XLSX` | yes | yes | yes | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` |
+| `PDF` | yes | yes | yes | `application/pdf` |
+| `JSON` | yes | yes | yes | `application/json` |
+| `HTML` | yes | yes | yes | `text/html; charset=utf-8` |
+| `CSV` | no | yes | yes | `text/csv; charset=utf-8` |
+| `PPTX` | no | yes | yes | `application/vnd.openxmlformats-officedocument.presentationml.presentation` |
 
 The requested output format is authoritative. An explicit user request always
 wins over template defaults, system defaults, AI suggestions and the uploaded
@@ -32,7 +34,10 @@ flow, validation and delivery enforcement.
 Managed templates are the existing `document_templates` library (Personal and
 Workspace scope, admin-only Workspace sharing/deletion). No new approval flow was
 added for the document library; workflow template approval and AI-draft pending
-rules are unchanged. CSV and PPTX are generated formats only.
+rules are unchanged. CSV and PPTX cannot be saved to the managed template
+library, but they can be filled when supplied as request attachments
+(`ATTACHED_TEMPLATE_FORMATS`); the managed library schema and migrations are
+unchanged.
 
 The format check constraints are widened by
 `backend/migrations/023_document_formats.sql`:
@@ -96,29 +101,43 @@ most `MAX_TEMPLATE_BYTES` (15 MB) and rejects larger files with
 `DOCUMENT_TOO_LARGE` (413); the document service also enforces the configured
 `MAX_UPLOAD_BYTES` limit (default 15 MB).
 
-* **File signatures:** DOCX and XLSX uploads must start with the ZIP local-file
-  header `PK\x03\x04`; PDF uploads must start with `%PDF-`. JSON and HTML
+* **File signatures:** DOCX, XLSX and PPTX uploads or attached templates must
+  start with the ZIP local-file header `PK\x03\x04`; PDF uploads must start
+  with `%PDF-`. JSON and HTML
   uploads must be UTF-8 text without NUL bytes; JSON must start with `{` or `[`,
   and HTML must start with `<`. Other content returns
   `DOCUMENT_SIGNATURE_INVALID`.
 * **Macro rejection:** macro-enabled extensions (`docm`, `dotm`, `xlsm`, `xltm`,
   `xlsb`, `xlam`, `pptm`, `potm`, `ppsm`, `sldm`, `ppam`) are rejected with
-  `DOCUMENT_MACRO_REJECTED`. Inside DOCX/XLSX archives, any part whose name
+  `DOCUMENT_MACRO_REJECTED`. Inside DOCX/XLSX/PPTX archives, any part whose name
   contains `vbaproject` or ends with `.vba` is rejected. `[Content_Types].xml`
   is also rejected if it contains `macroenabled` or `vbaproject`
   (case-insensitive).
-* **Archive limits:** a DOCX/XLSX archive may contain at most 2000 parts
+* **Archive limits:** a DOCX/XLSX/PPTX archive may contain at most 2000 parts
   (`DOCUMENT_ARCHIVE_TOO_MANY_FILES`), expand to at most 100 MB
   (`DOCUMENT_ARCHIVE_TOO_LARGE`, 413), and may not exceed a 100:1 compression
   ratio (`DOCUMENT_ARCHIVE_COMPRESSION_RATIO`). The service checks the declared
   ZIP sizes first as an early guard, then streams every part to count actual
   decompressed bytes, so forged ZIP headers cannot hide an oversized or
   high-ratio archive. Directory-like parts with data are counted too. Corrupt
-  Office packages return `DOCX_INVALID` or `XLSX_INVALID`.
+  Office packages return `DOCX_INVALID`, `XLSX_INVALID` or `PPTX_INVALID`.
 * **Content safety:** HTML and image validation rules are described in
   `HTML custom output and HTML templates` below. Values filled into DOCX/XLSX
   templates are escaped or kept as literal text, as described in
   `Placeholders and repeating blocks` and `Multi-sheet XLSX`.
+
+### Attached-template filling
+
+A request can ask CASE to fill a template supplied as an attachment. Supported
+attached formats are `DOCX`, `XLSX`, `PDF`, `JSON`, `HTML`, `CSV` and `PPTX`
+(`ATTACHED_TEMPLATE_FORMATS`). Before Gate 1 only file metadata is checked; the
+attachment bytes stay in the opaque staging store until the approved workflow's
+document step reads, analyses and fills them. Missing required values on an
+attached template fail the document step with a safe error. The temporary
+managed copy of a referenced library template is removed after the document
+step, on Gate 1 rejection, and on cancellation. Referenced templates must be
+accessible rows in the managed library (`DOCX`, `XLSX`, `PDF`, `JSON`, `HTML`);
+CSV and PPTX templates are supported when supplied as request attachments.
 
 ## 4. Placeholders and repeating blocks
 
@@ -418,7 +437,9 @@ managed body. Legacy `documents.py` HTML generation is unchanged.
 
 Known limits:
 
-* CSV and PPTX are generation-only formats (no template upload/preview layout).
+* CSV and PPTX cannot be uploaded to the managed template library and have no
+  managed template preview layout. They are supported when supplied as request
+  attachments for template filling (Section 1).
 * HTML template loops support only simple `for ... in ...` / `endfor`; there are
   no conditionals, filters or expressions.
 * PDF template extraction is structural, not pixel-perfect: merged cells become

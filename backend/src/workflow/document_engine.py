@@ -776,9 +776,13 @@ def extract_pptx_schema(data: bytes) -> dict[str, Any]:
     """Read a PPTX template while keeping the original presentation intact."""
     _check_signature("PPTX", data)
     try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            _validate_ooxml_archive(archive, label="PowerPoint")
         from pptx import Presentation
 
         presentation = Presentation(io.BytesIO(data))
+    except DocumentError:
+        raise
     except Exception:
         raise DocumentError("PPTX_INVALID", "That PowerPoint template could not be read.") from None
     texts: list[str] = []

@@ -1188,6 +1188,24 @@ def test_xlsx_with_macro_enabled_content_type_is_rejected() -> None:
     assert error.value.code == "DOCUMENT_MACRO_REJECTED"
 
 
+def test_pptx_with_a_vba_project_is_rejected() -> None:
+    data = _docx_zip({"ppt/vbaProject.bin": b"macro payload"})
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema("PPTX", data, "slides.pptx")
+    assert error.value.code == "DOCUMENT_MACRO_REJECTED"
+
+
+def test_pptx_archive_expansion_limit_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("src.workflow.document_engine.MAX_UNPACKED_BYTES", 1024)
+    data = _docx_zip({"ppt/slides/slide1.xml": b"<p>" + b"A" * 1500 + b"</p>"})
+    with pytest.raises(DocumentError) as error:
+        extract_template_schema("PPTX", data, "slides.pptx")
+    assert error.value.code == "DOCUMENT_ARCHIVE_TOO_LARGE"
+    assert error.value.status_code == 413
+
+
 def test_archive_with_too_many_parts_is_rejected() -> None:
     entries = {"word/document.xml": _WORD_XML.encode()}
     for index in range(2000):

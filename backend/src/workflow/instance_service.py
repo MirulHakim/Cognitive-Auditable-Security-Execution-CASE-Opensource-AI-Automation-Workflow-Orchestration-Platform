@@ -36,6 +36,7 @@ from ..security.whitelist import IngressDecision, WhitelistStore, evaluate_ingre
 from ..standardization.utils import sha256_hex
 from ..storage.database import Database
 from .config import get_workflow_settings
+from .document_engine import remove_stored_file
 from .documents import resolve_document
 from .engine import WorkflowEngine
 from .errors import OwnershipLost, WorkflowError, conflict, not_found, unprocessable
@@ -1608,6 +1609,7 @@ class InstanceService:
                     )
 
         if modified:
+            await self._discard_runtime_template_copy(instance.get("input"))
             await self._seal(instance_id)
             raise conflict(
                 "The working copy changed after approval; execution was refused.",
@@ -1627,6 +1629,7 @@ class InstanceService:
             decision["deliverySnapshots"] = dict(snapshots)
 
         if not approved:
+            await self._discard_runtime_template_copy(instance.get("input"))
             await self._seal(instance_id)
             return await self.detail(instance_id)
 
@@ -1810,6 +1813,17 @@ class InstanceService:
     # Cancel / document / failures
     # ------------------------------------------------------------------
 
+    async def _discard_runtime_template_copy(self, input_data: Any) -> None:
+        """Remove the private managed copy created for a referenced template."""
+        if not isinstance(input_data, dict):
+            return
+        runtime = input_data.get("_runtime_template")
+        if not isinstance(runtime, dict) or not runtime.get("managedRuntimeCopy"):
+            return
+        storage_path = str(runtime.get("storagePath") or "")
+        if storage_path:
+            await asyncio.to_thread(remove_stored_file, storage_path)
+
     async def cancel(self, instance_id: str, user: CurrentUser) -> dict[str, Any]:
         # Lock the row for the whole status change: a cancel that lands while an
         # approval is being claimed must win or lose as a whole, never half.
@@ -1850,6 +1864,7 @@ class InstanceService:
             # worker is executing, so this does not check the generation.
             if self._fence and self._leases is not None:
                 await self._leases.revoke(instance_id, "CANCELLED", session=tx)
+        await self._discard_runtime_template_copy(instance.get("input"))
         await self._seal(instance_id)
         return await self.detail(instance_id)
 
@@ -2061,6 +2076,7 @@ class InstanceService:
             ]
             if staged:
                 await asyncio.to_thread(discard_staged_attachments, staged)
+            await self._discard_runtime_template_copy((live or {}).get("input"))
             await self._seal(instance_id)
         return await self.detail(instance_id, user=user)
 

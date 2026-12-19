@@ -132,6 +132,59 @@ def _message(data: bytes) -> StandardMessage:
     )
 
 
+def _referenced_message(template_name: str) -> StandardMessage:
+    return StandardMessage(
+        workspace_id=str(get_workflow_settings().workspace_id),
+        source=MessageSource.GMAIL,
+        source_message_id=f"ref-fill-{uuid4().hex}",
+        sender=Sender(
+            id="a@example.com",
+            display_name="Requester",
+            verified=True,
+            verification_method=VerificationMethod.WHITELIST_DKIM_SPF,
+        ),
+        received_at=datetime.now(timezone.utc),
+        subject="Fill referenced template",
+        body_text=(
+            f"Please fill in the {template_name} template. "
+            "Programme name: First Aid Awareness Programme. "
+            "Date: 20 January 2027. Venue: Kolej Empat Belas. "
+            "Programme director: Aina."
+        ),
+        attachments=[],
+        raw_hash=sha256_hex(f"raw-{uuid4().hex}"),
+    )
+
+
+async def _start_referenced_fill(
+    stack, user, llm
+) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    template_name = f"Programme Letter {uuid4().hex[:8]}"
+    uploaded = await stack.document_service.upload_template(
+        user,
+        filename="programme.docx",
+        data=_fill_docx(),
+        scope="PERSONAL",
+        name=template_name,
+    )
+    source_row = await stack.document_service.get_template_row(uploaded["id"], user)
+    started = await start_request(
+        templates=stack.template_service,
+        instances=stack.instance_service,
+        documents=stack.document_service,
+        message=_referenced_message(template_name),
+        user=user,
+        execution_id=str(uuid4()),
+        request_llm=llm,
+        attachments=[],
+    )
+    assert started["status"] == "STARTED"
+    assert started["fillMode"] == "REFERENCED_TEMPLATE"
+    instance_id = started["instance"]["instance"]["instanceId"]
+    detail = await stack.instance_service.detail(instance_id, user=user)
+    return instance_id, detail["instance"]["input"]["_runtime_template"], source_row
+
+
 async def _audit_rows(db, execution_id: str) -> list[dict[str, Any]]:
     async with db.connection() as conn:
         async with conn.cursor(row_factory=dict_row) as cur:
@@ -325,6 +378,74 @@ async def test_attached_template_fill_is_deferred_audited_after_gate1_and_cleane
             "Aina",
         ):
             assert secret not in audit_text
+    finally:
+        _cleanup(managed, inbound)
+
+
+@pytest.mark.anyio
+async def test_referenced_runtime_copy_is_removed_on_gate1_rejection(
+    document_stack, user, tmp_path, monkeypatch
+) -> None:
+    managed = (tmp_path / "managed").resolve()
+    managed.mkdir()
+    inbound = (tmp_path / "inbound").resolve()
+    inbound.mkdir()
+    monkeypatch.setattr("src.workflow.document_engine.managed_root", lambda: managed)
+    monkeypatch.setattr("src.workflow.document_service.managed_root", lambda: managed)
+    monkeypatch.setattr(inbound_staging, "inbound_root", lambda: inbound)
+    llm = _FillLlm()
+    stack = document_stack(llm)
+    try:
+        instance_id, runtime, source_row = await _start_referenced_fill(
+            stack, user, llm
+        )
+        runtime_path = managed / runtime["storagePath"]
+        source_path = managed / source_row["storage_path"]
+        assert runtime["managedRuntimeCopy"] is True
+        assert runtime_path != source_path
+        assert runtime_path.is_file()
+        assert source_path.is_file()
+
+        rejected = await stack.instance_service.respond(
+            instance_id, approved=False, comments="Not this plan.", user=user
+        )
+        assert rejected["instance"]["status"] == "REJECTED"
+        assert rejected["instance"]["finalStatus"] == "REJECTED_GATE1"
+        assert not runtime_path.exists()
+        assert source_path.is_file()
+    finally:
+        _cleanup(managed, inbound)
+
+
+@pytest.mark.anyio
+async def test_referenced_runtime_copy_is_removed_on_cancel(
+    document_stack, user, tmp_path, monkeypatch
+) -> None:
+    managed = (tmp_path / "managed").resolve()
+    managed.mkdir()
+    inbound = (tmp_path / "inbound").resolve()
+    inbound.mkdir()
+    monkeypatch.setattr("src.workflow.document_engine.managed_root", lambda: managed)
+    monkeypatch.setattr("src.workflow.document_service.managed_root", lambda: managed)
+    monkeypatch.setattr(inbound_staging, "inbound_root", lambda: inbound)
+    llm = _FillLlm()
+    stack = document_stack(llm)
+    try:
+        instance_id, runtime, source_row = await _start_referenced_fill(
+            stack, user, llm
+        )
+        runtime_path = managed / runtime["storagePath"]
+        source_path = managed / source_row["storage_path"]
+        assert runtime["managedRuntimeCopy"] is True
+        assert runtime_path != source_path
+        assert runtime_path.is_file()
+        assert source_path.is_file()
+
+        cancelled = await stack.instance_service.cancel(instance_id, user)
+        assert cancelled["instance"]["status"] == "CANCELLED"
+        assert cancelled["instance"]["finalStatus"] == "CANCELLED"
+        assert not runtime_path.exists()
+        assert source_path.is_file()
     finally:
         _cleanup(managed, inbound)
 
