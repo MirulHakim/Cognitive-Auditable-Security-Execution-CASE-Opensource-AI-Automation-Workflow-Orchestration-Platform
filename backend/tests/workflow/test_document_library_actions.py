@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -65,6 +66,14 @@ class _Repo:
 
 class _NoLlm:
     model_name = "unused"
+
+
+class _Db:
+    """A null transaction for route tests with an in-memory repository."""
+
+    @asynccontextmanager
+    async def transaction(self):
+        yield None
 
 
 def _seed(
@@ -238,7 +247,7 @@ async def test_delete_route_writes_a_catalogue_audit_row(
     service = DocumentService(repo, _NoLlm())  # type: ignore[arg-type]
     audit = _Audit()
 
-    await delete_generated_document("doc-1", _user(), audit, _context(service))
+    await delete_generated_document("doc-1", _user(), audit, _context(service), _Db())
 
     details = _assert_catalogue_event(audit, AuditAction.DOCUMENT_DELETED)
     assert details == {

@@ -92,6 +92,10 @@ class DocumentRepo:
     def __init__(self, database: Database) -> None:
         self._db = database
 
+    @property
+    def database(self) -> Database:
+        return self._db
+
     @asynccontextmanager
     async def _session(self, session: AsyncConnection | None) -> AsyncIterator[AsyncConnection]:
         if session is not None:
@@ -261,8 +265,10 @@ class DocumentRepo:
                 (document_id,),
             )
 
-    async def delete_generated(self, document_id: str) -> dict[str, Any] | None:
-        async with self._db.connection() as conn:
+    async def delete_generated(
+        self, document_id: str, *, session: AsyncConnection | None = None
+    ) -> dict[str, Any] | None:
+        async with self._session(session) as conn:
             row = await self._one(
                 conn,
                 "DELETE FROM generated_documents WHERE document_id = %s "

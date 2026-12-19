@@ -813,6 +813,14 @@ def _uncertain() -> DeliveryError:
     )
 
 
+def _cancelled() -> DeliveryError:
+    return DeliveryError(
+        "DELIVERY_CANCELLED",
+        "This workflow was cancelled before the delivery could be sent, so nothing "
+        "was sent.",
+    )
+
+
 async def _after_lost_claim(
     outbox: Any,
     instance_id: str,
@@ -821,7 +829,9 @@ async def _after_lost_claim(
     attachment_ids: list[str],
     snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The claim was lost to another worker (or an expired lease)."""
+    """The claim was refused or lost; a closed run must not send."""
+    if not await outbox.instance_open(instance_id):
+        raise _cancelled()
     fresh = await outbox.get(instance_id, step_id)
     if fresh is None:
         raise DeliveryError(
@@ -1001,6 +1011,8 @@ async def deliver_terminal(
     if record["status"] == "DELIVERED":
         return _live_result(plan, attachment_ids, record, verified_snapshot)
     if record["status"] == "FAILED":
+        if not await outbox.instance_open(instance_id):
+            raise _cancelled()
         raise DeliveryError(
             "DELIVERY_FAILED",
             "This delivery is recorded as failed; an operator can review it "
