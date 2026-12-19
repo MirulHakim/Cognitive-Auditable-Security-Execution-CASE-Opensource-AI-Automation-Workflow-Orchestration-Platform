@@ -56,8 +56,7 @@ export const EmployeeView: React.FC = () => {
   const [revokeTarget, setRevokeTarget] = useState<Member | null>(null);
   const [withdrawTarget, setWithdrawTarget] = useState<Member | null>(null);
 
-  const refresh = useCallback(() => {
-    setLoading(true);
+  const fetchMembers = useCallback(() => {
     listMembers()
       .then((result) => {
         setMembers(result);
@@ -67,9 +66,14 @@ export const EmployeeView: React.FC = () => {
       .finally(() => setLoading(false));
   }, []);
 
+  const refresh = useCallback(() => {
+    setLoading(true);
+    fetchMembers();
+  }, [fetchMembers]);
+
   useEffect(() => {
-    refresh();
-  }, [refresh]);
+    fetchMembers();
+  }, [fetchMembers]);
 
   // A revoked account is already locked out and slated for deletion; it has no
   // place in the roster, and presence never includes it.

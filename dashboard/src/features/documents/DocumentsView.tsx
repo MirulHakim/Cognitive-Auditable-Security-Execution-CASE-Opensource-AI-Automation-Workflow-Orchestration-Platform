@@ -136,10 +136,10 @@ const DocumentsView: React.FC = () => {
     };
   }, [reloadKey]);
 
-  const workspaceTemplates = data?.workspaceTemplates ?? [];
-  const personalTemplates = data?.personalTemplates ?? [];
-  const workspaceGenerated = data?.workspaceGenerated ?? [];
-  const personalGenerated = data?.personalGenerated ?? [];
+  const workspaceTemplates = useMemo(() => data?.workspaceTemplates ?? [], [data]);
+  const personalTemplates = useMemo(() => data?.personalTemplates ?? [], [data]);
+  const workspaceGenerated = useMemo(() => data?.workspaceGenerated ?? [], [data]);
+  const personalGenerated = useMemo(() => data?.personalGenerated ?? [], [data]);
 
   const templates = useMemo(() => {
     const source = tab === "personal" ? personalTemplates : workspaceTemplates;

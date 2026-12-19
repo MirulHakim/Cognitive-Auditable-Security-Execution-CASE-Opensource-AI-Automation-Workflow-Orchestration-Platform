@@ -495,6 +495,8 @@ interface AddRuleFormProps {
  * Telegram: the @username. Gmail: the local part. A numeric chat id has no
  * readable name, so it gets no suggestion.
  */
+// Exported for tests.
+// eslint-disable-next-line react-refresh/only-export-components
 export function suggestLabel(
   channel: WhitelistChannel,
   matchType: WhitelistMatchType,

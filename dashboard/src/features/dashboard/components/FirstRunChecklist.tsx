@@ -15,6 +15,8 @@ interface FirstRunChecklistProps {
 }
 
 /** One key per account, so a second person on the same browser still sees it. */
+// Exported for tests.
+// eslint-disable-next-line react-refresh/only-export-components
 export const checklistStorageKey = (memberId: string) =>
   `case.firstRunChecklist.dismissed.${memberId}`;
 
@@ -50,13 +52,16 @@ export const FirstRunChecklist: React.FC<FirstRunChecklistProps> = ({
   instances,
   onNavigate,
 }) => {
-  const [dismissed, setDismissed] = useState(() => wasDismissed(memberId));
+  const [dismissedState, setDismissedState] = useState(() => ({
+    memberId,
+    dismissed: wasDismissed(memberId),
+  }));
+  const dismissed =
+    dismissedState.memberId === memberId
+      ? dismissedState.dismissed
+      : wasDismissed(memberId);
   const [channelConnected, setChannelConnected] = useState(false);
   const [whitelistCount, setWhitelistCount] = useState(0);
-
-  useEffect(() => {
-    setDismissed(wasDismissed(memberId));
-  }, [memberId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -145,7 +150,7 @@ export const FirstRunChecklist: React.FC<FirstRunChecklistProps> = ({
     } catch {
       // Private mode: hide for this visit only.
     }
-    setDismissed(true);
+    setDismissedState({ memberId, dismissed: true });
   };
 
   return (

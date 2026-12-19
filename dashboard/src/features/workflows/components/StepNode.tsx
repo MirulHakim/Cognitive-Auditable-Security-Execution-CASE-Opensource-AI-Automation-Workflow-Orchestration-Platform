@@ -15,24 +15,6 @@ import {
  * the node edges the connectors attach to.
  */
 
-export interface NodeSize {
-  w: number;
-  h: number;
-}
-
-/** Fixed per-category geometry so the connectors can be drawn precisely. */
-export const NODE_SIZES: Record<NodeCategory, NodeSize> = {
-  triggers: { w: 244, h: 64 },
-  manual: { w: 240, h: 104 },
-  ai: { w: 210, h: 178 },
-  logic: { w: 218, h: 120 },
-  tools: { w: 238, h: 96 },
-  database: { w: 238, h: 80 },
-  integrations: { w: 224, h: 76 },
-};
-
-export const nodeSize = (category: NodeCategory): NodeSize => NODE_SIZES[category];
-
 interface Theme {
   border: string;
   icon: string;

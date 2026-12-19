@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { FiX, FiShield, FiUserCheck, FiEye, FiCheck } from "react-icons/fi";
 import { type Employee, type UserRole } from "./EmployeeList";
 
@@ -9,21 +9,23 @@ interface EditRoleModalProps {
   onSaveRole: (employeeId: string, newRole: UserRole) => void;
 }
 
-export const EditRoleModal: React.FC<EditRoleModalProps> = ({
-  isOpen,
+export const EditRoleModal: React.FC<EditRoleModalProps> = (props) => {
+  if (!props.isOpen || !props.employee) return null;
+  return (
+    <EditRoleModalContent
+      key={`${props.employee.id}:${props.employee.role}`}
+      {...props}
+      employee={props.employee}
+    />
+  );
+};
+
+const EditRoleModalContent: React.FC<EditRoleModalProps & { employee: Employee }> = ({
   employee,
   onClose,
   onSaveRole,
 }) => {
-  const [selectedRole, setSelectedRole] = useState<UserRole>("staff");
-
-  useEffect(() => {
-    if (employee) {
-      setSelectedRole(employee.role);
-    }
-  }, [employee]);
-
-  if (!isOpen || !employee) return null;
+  const [selectedRole, setSelectedRole] = useState<UserRole>(employee.role);
 
   const roleOptions: {
     role: UserRole;

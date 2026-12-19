@@ -57,9 +57,14 @@ export default function App() {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   // Workspace onboarding gate: true=wizard for admins, waiting screen for the
   // rest. `setupFailed` keeps an unreachable setup API from trapping the app.
-  const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null);
-  const [setupFailed, setSetupFailed] = useState<boolean>(false);
   const memberId = member?.id ?? null;
+  const [setupState, setSetupState] = useState<{
+    memberId: string | null;
+    status: SetupStatus | null;
+    failed: boolean;
+  }>({ memberId: null, status: null, failed: false });
+  const setupStatus = setupState.memberId === memberId ? setupState.status : null;
+  const setupFailed = setupState.memberId === memberId ? setupState.failed : false;
 
   // Every navigation updates both the React view and the path, so a refresh
   // lands on the same screen and browser back/forward keeps working.
@@ -67,6 +72,7 @@ export default function App() {
     setEditingWorkflowId(null);
     setRunToOpen(null);
     setCurrentTab(tab);
+    setIsMobileNavOpen(false);
     setPath(pathForTab(tab));
   };
 
@@ -76,6 +82,7 @@ export default function App() {
     // list that the URL names, whichever view opened it.
     setCurrentTab("workflows");
     setEditingWorkflowId(workflowId);
+    setIsMobileNavOpen(false);
     setPath(pathForWorkflow(workflowId));
   };
 
@@ -83,6 +90,7 @@ export default function App() {
     setEditingWorkflowId(null);
     setRunToOpen(instanceId);
     setCurrentTab("runs");
+    setIsMobileNavOpen(false);
     setPath(pathForRun(instanceId));
   };
 
@@ -92,20 +100,14 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (!memberId) {
-      setSetupStatus(null);
-      setSetupFailed(false);
-      return;
-    }
+    if (!memberId) return;
     let cancelled = false;
-    setSetupStatus(null);
-    setSetupFailed(false);
     getSetupStatus()
       .then((status) => {
-        if (!cancelled) setSetupStatus(status);
+        if (!cancelled) setSetupState({ memberId, status, failed: false });
       })
       .catch(() => {
-        if (!cancelled) setSetupFailed(true);
+        if (!cancelled) setSetupState({ memberId, status: null, failed: true });
       });
     return () => {
       cancelled = true;
@@ -134,10 +136,6 @@ export default function App() {
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [isMobileNavOpen]);
 
-  useEffect(() => {
-    setIsMobileNavOpen(false);
-  }, [currentTab, editingWorkflowId]);
-
   // Browser back/forward moves between views exactly as the path says.
   useEffect(() => {
     const handlePopState = () => {
@@ -145,6 +143,7 @@ export default function App() {
       setCurrentTab(route.tab);
       setEditingWorkflowId(route.workflowId);
       setRunToOpen(route.runId);
+      setIsMobileNavOpen(false);
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
@@ -152,13 +151,19 @@ export default function App() {
 
   // Switching to an identity without `users:manage` must not leave the Members
   // screen open behind dead controls.
+  const requiredTabPermission = TAB_PERMISSION[currentTab];
+  const tabDenied = Boolean(requiredTabPermission && !can(requiredTabPermission));
+  const pathTab = routeForPath(window.location.pathname).tab;
+  const activeTab =
+    tabDenied || currentTab !== pathTab ? "dashboard" : currentTab;
   useEffect(() => {
-    const required = TAB_PERMISSION[currentTab];
-    if (required && !can(required)) {
-      setCurrentTab("dashboard");
+    if (
+      activeTab === "dashboard" &&
+      routeForPath(window.location.pathname).tab !== "dashboard"
+    ) {
       setPath("/", true);
     }
-  }, [currentTab, can]);
+  }, [activeTab, currentTab]);
 
   // A notification the operator cleared stays cleared. Without this, the next
   // poll would bring it straight back.
@@ -206,7 +211,7 @@ export default function App() {
 
   useEffect(() => {
     void loadNotifications();
-  }, [loadNotifications, currentTab]);
+  }, [loadNotifications, activeTab]);
 
   const clearNotifications = () => {
     setNotifications((current) => {
@@ -245,7 +250,7 @@ export default function App() {
           onCompleted={(next) => {
             setPath("/", true);
             setCurrentTab("dashboard");
-            setSetupStatus(next);
+            setSetupState({ memberId, status: next, failed: false });
           }}
         />
       );
@@ -254,8 +259,7 @@ export default function App() {
       <SetupWaiting
         onSignOut={() => {
           signOut();
-          setSetupStatus(null);
-          setSetupFailed(false);
+          setSetupState({ memberId: null, status: null, failed: false });
         }}
       />
     );
@@ -286,6 +290,7 @@ export default function App() {
     setRunToOpen(null);
     setCurrentTab("dashboard");
     setIsMobileNavOpen(false);
+    setSetupState({ memberId: null, status: null, failed: false });
     setPath("/", true);
   };
 
@@ -297,10 +302,12 @@ export default function App() {
           workflowId={editingWorkflowId}
           onBack={() => {
             setEditingWorkflowId(null);
+            setIsMobileNavOpen(false);
             setPath(pathForTab("workflows"), true);
           }}
           onTemplateIdChange={(templateId) => {
             setEditingWorkflowId(templateId);
+            setIsMobileNavOpen(false);
             setPath(pathForWorkflow(templateId), true);
           }}
           onOpenRun={openRun}
@@ -311,7 +318,7 @@ export default function App() {
   }
 
   const renderCurrentView = () => {
-    switch (currentTab) {
+    switch (activeTab) {
       case "dashboard":
         return (
           <DashboardView
@@ -393,7 +400,7 @@ export default function App() {
         )}
 
         <Sidebar
-          currentTab={currentTab}
+          currentTab={activeTab}
           onSelectTab={openTab}
           collapsed={isSidebarCollapsed}
           onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}

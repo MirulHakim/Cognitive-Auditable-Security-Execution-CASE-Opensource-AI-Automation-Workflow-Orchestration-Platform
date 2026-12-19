@@ -23,7 +23,7 @@ export interface AuditRecord {
   target: string; // e.g. "Audit chain"
   source: string; // e.g. "Web app"
   outcome: AuditOutcome;
-  details: Record<string, any>;
+  details: Record<string, unknown>;
   prevHash: string;
   hash: string;
   integrity: IntegrityStatus;

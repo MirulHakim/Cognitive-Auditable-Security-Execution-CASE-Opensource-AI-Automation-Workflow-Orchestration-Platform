@@ -53,14 +53,14 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) =
     { role: "user" | "assistant"; text: string }[]
   >([]);
 
+  const { rows: allRows, archivedRows, byId } = data;
   const filtered = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     // The archived view reads its own list: archived workflows never appear in
     // the normal list, and the two sets are never mixed.
-    const rowsForView =
-      selectedCategory === "archived" ? data.archivedRows : data.rows;
+    const rowsForView = selectedCategory === "archived" ? archivedRows : allRows;
     return rowsForView.filter((row) => {
-      const template = data.byId(row.id);
+      const template = byId(row.id);
       if (!template) return false;
 
       const matchesSearch =
@@ -84,7 +84,7 @@ export const WorkflowsView: React.FC<WorkflowsViewProps> = ({ onOpenBuilder }) =
 
       return matchesSearch && matchesStatus && matchesCategory;
     });
-  }, [data.rows, data.archivedRows, data.byId, searchQuery, statusFilter, selectedCategory]);
+  }, [allRows, archivedRows, byId, searchQuery, statusFilter, selectedCategory]);
 
   const activeCount = data.rows.filter((row) => row.status === "active").length;
   const inactiveCount = data.rows.length - activeCount;

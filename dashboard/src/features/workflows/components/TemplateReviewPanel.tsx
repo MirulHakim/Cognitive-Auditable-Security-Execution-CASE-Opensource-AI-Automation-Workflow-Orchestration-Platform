@@ -254,10 +254,26 @@ export const TemplateReviewPanel: React.FC<TemplateReviewPanelProps> = ({
   onClose,
   onChanged,
 }) => {
-  const [template, setTemplate] = useState<Template | null>(null);
+  const [templateState, setTemplateState] = useState<{
+    forTemplateId: string;
+    template: Template | null;
+  }>({ forTemplateId: templateId, template: null });
+  const template =
+    templateState.forTemplateId === templateId ? templateState.template : null;
+  const setTemplate = useCallback(
+    (next: Template) =>
+      setTemplateState({ forTemplateId: templateId, template: next }),
+    [templateId],
+  );
   const [versions, setVersions] = useState<Template[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [loadingFor, setLoadingFor] = useState<string | null>(null);
+  const loading = loadingFor !== templateId;
+  const [errorState, setErrorState] = useState<{
+    forTemplateId: string;
+    error: string | null;
+  }>({ forTemplateId: templateId, error: null });
+  const error =
+    errorState.forTemplateId === templateId ? errorState.error : null;
   const [actionError, setActionError] = useState<string | null>(null);
   const [approveComments, setApproveComments] = useState("");
   const [rejectReason, setRejectReason] = useState("");
@@ -272,23 +288,26 @@ export const TemplateReviewPanel: React.FC<TemplateReviewPanelProps> = ({
     }
   }, [templateId]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const detail = await getTemplate(templateId);
-      setTemplate(detail);
-      await loadVersions();
-    } catch (caught) {
-      setError(errorMessage(caught));
-    } finally {
-      setLoading(false);
-    }
-  }, [templateId, loadVersions]);
+  const load = useCallback(() => {
+    getTemplate(templateId)
+      .then((detail) => {
+        setErrorState({ forTemplateId: templateId, error: null });
+        setTemplate(detail);
+        return loadVersions();
+      })
+      .catch((caught) => {
+        setErrorState({
+          forTemplateId: templateId,
+          error: errorMessage(caught),
+        });
+      })
+      .finally(() => {
+        setLoadingFor(templateId);
+      });
+  }, [templateId, loadVersions, setTemplate]);
 
   useEffect(() => {
-    setTemplate(null);
-    void load();
+    load();
   }, [load]);
 
   const approve = async () => {

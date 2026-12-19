@@ -6,7 +6,7 @@ export interface CanvasNodeData {
   id: string;
   type: string;
   position: { x: number; y: number };
-  config?: Record<string, any>;
+  config?: Record<string, unknown>;
 }
 
 interface TriggerNodeProps {
@@ -100,21 +100,6 @@ export const TriggerNode: React.FC<TriggerNodeProps> = ({
     onOpenSettings?.(node.id);
   };
 
-  const handleMouseMove = (e: MouseEvent) => {
-    if (!isDraggingNode) return;
-    onUpdatePosition(node.id, {
-      x: e.clientX / scale - dragOffset.x,
-      y: e.clientY / scale - dragOffset.y,
-    });
-    onDragMove?.(e.clientX, e.clientY);
-  };
-
-  const handleMouseUp = (e: MouseEvent) => {
-    if (!isDraggingNode) return;
-    setIsDraggingNode(false);
-    onDragEnd?.(node.id, e.clientX, e.clientY);
-  };
-
   // Measure rendered dimensions using ResizeObserver
   useEffect(() => {
     const el = nodeRef.current;
@@ -134,15 +119,33 @@ export const TriggerNode: React.FC<TriggerNodeProps> = ({
   }, [node.id, onUpdateSize]);
 
   useEffect(() => {
-    if (isDraggingNode) {
-      window.addEventListener("mousemove", handleMouseMove);
-      window.addEventListener("mouseup", handleMouseUp);
-      return () => {
-        window.removeEventListener("mousemove", handleMouseMove);
-        window.removeEventListener("mouseup", handleMouseUp);
-      };
-    }
-  }, [isDraggingNode, dragOffset, scale]);
+    if (!isDraggingNode) return;
+    const handleMouseMove = (e: MouseEvent) => {
+      onUpdatePosition(node.id, {
+        x: e.clientX / scale - dragOffset.x,
+        y: e.clientY / scale - dragOffset.y,
+      });
+      onDragMove?.(e.clientX, e.clientY);
+    };
+    const handleMouseUp = (e: MouseEvent) => {
+      setIsDraggingNode(false);
+      onDragEnd?.(node.id, e.clientX, e.clientY);
+    };
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+    return () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+    };
+  }, [
+    isDraggingNode,
+    dragOffset,
+    scale,
+    node.id,
+    onUpdatePosition,
+    onDragMove,
+    onDragEnd,
+  ]);
 
   // Port Cable Connection Handler — pixel-perfect snapping: read the port
   // dot's live screen rect and convert it into world coordinates.
@@ -161,11 +164,13 @@ export const TriggerNode: React.FC<TriggerNodeProps> = ({
   };
 
   // Plain-English subtitle per trigger type (no technical payloads on canvas)
+  const humanTime =
+    typeof node.config?.humanTime === "string" ? node.config.humanTime : "";
   const subtitle =
     node.type === "trigger-webhook"
       ? "Receives incoming webhooks"
       : node.type === "trigger-cron"
-        ? node.config?.humanTime || "Runs on a schedule"
+        ? humanTime || "Runs on a schedule"
         : node.type === "trigger-email"
           ? "Listens for new emails"
           : node.type === "trigger-telegram"

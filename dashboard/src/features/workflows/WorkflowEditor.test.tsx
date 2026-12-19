@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Template } from "../../api/types";
@@ -128,6 +128,49 @@ describe("WorkflowEditor template lifecycle", () => {
     // The editor now shows the pending version and offers a normal Save.
     expect((await screen.findAllByText("PENDING")).length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
+  });
+
+  it("shows loading after saving a new workflow until its template loads", async () => {
+    const created = template({
+      templateId: "t-new",
+      lineageId: "l-new",
+      name: "Untitled workflow",
+      reviewStatus: "PENDING",
+      isActive: false,
+    });
+    let resolveTemplate: (value: Template) => void = () => undefined;
+    const templateLoad = new Promise<Template>((resolve) => {
+      resolveTemplate = resolve;
+    });
+    api.createTemplate.mockResolvedValue(created);
+    api.getTemplate.mockReturnValue(templateLoad);
+    const user = userEvent.setup();
+
+    render(<WorkflowEditor onBack={vi.fn()} />);
+
+    await user.click(screen.getByRole("button", { name: /Add First Node/ }));
+    await user.click(
+      await screen.findByText("Every run begins here. Add it first."),
+    );
+    await user.click(screen.getByRole("button", { name: "Add node" }));
+    await user.click(await screen.findByText("LLM Reasoner"));
+    const output = document.querySelector('[data-port-id="__start__-output"]');
+    const input = (
+      screen.getByText("LLM Reasoner").closest("div[title]") as HTMLElement
+    ).querySelector('[data-port-id$="-input"]');
+    fireEvent.mouseDown(output as Element);
+    fireEvent.mouseUp(input as Element);
+
+    const saveButton = screen.getByRole("button", { name: "Save" });
+    await user.click(saveButton);
+
+    await waitFor(() => expect(api.getTemplate).toHaveBeenCalledWith("t-new"));
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+
+    resolveTemplate(created);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Save" })).toBeEnabled(),
+    );
   });
 
   it("saves a pending template with a plain PUT and creates no version", async () => {
