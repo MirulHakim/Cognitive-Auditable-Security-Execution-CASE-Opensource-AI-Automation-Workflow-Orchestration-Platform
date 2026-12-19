@@ -18,7 +18,12 @@ from ..audit.catalogue import AuditAction
 from ..audit.port import AuditLogger
 from ..security.deps import get_audit, require_permission
 from ..security.models import CurrentUser
-from .attachments import MAX_ATTACHMENT_BYTES, AttachmentError, save_attachment
+from .attachments import (
+    MAX_ATTACHMENT_BYTES,
+    AttachmentError,
+    remove_attachment,
+    save_attachment,
+)
 from .context import WorkflowContext, get_workflow_context
 from .errors import WorkflowError, conflict
 from .schemas import (
@@ -177,9 +182,11 @@ async def upload_attachment(
             execution_id=None,
         )
     except Exception:
-        # The file is already stored; an audit write failure is reported,
-        # not turned into a misleading upload failure.
+        # Fail closed: without its audit row the upload is not kept, so no
+        # orphaned file can be sent later through a node config.
+        remove_attachment(attachment["id"])
         logger.warning("attachment audit write failed")
+        raise
     return _payload({"attachment": attachment}, status=201)
 
 

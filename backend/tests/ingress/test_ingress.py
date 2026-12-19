@@ -986,6 +986,29 @@ def test_gate_two_preview_lists_generated_deliverables(tmp_path, monkeypatch):
     assert previews[0]["workflowDeliverables"] == ["report.docx"]
 
 
+async def test_attachment_upload_removes_the_file_when_audit_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(attachments_module, "attachments_root", lambda: tmp_path)
+    user = CurrentUser(
+        user_id=OPERATOR_ID,
+        role=Role.OPERATOR,
+        workspace_id=UUID(WS),
+        email="operator@example.com",
+        display_name="Operator",
+    )
+
+    class _FailingAudit:
+        async def log_event(self, **kwargs):
+            raise RuntimeError("audit unavailable")
+
+    with pytest.raises(RuntimeError):
+        await upload_attachment(
+            _user=user,
+            audit=_FailingAudit(),
+            file=UploadFile(filename="report.pdf", file=io.BytesIO(b"%PDF-1.4")),
+        )
+    assert list(tmp_path.iterdir()) == []
+
+
 async def test_attachment_upload_is_recorded_in_the_audit_trail(tmp_path, monkeypatch):
     # ATTACHMENT_UPLOADED is now in the catalogue, so the upload is persisted
     # (and checked against its REQUIRED_DETAILS) instead of the fallback log.
@@ -2496,6 +2519,22 @@ def test_a_numeric_looking_username_is_not_treated_as_an_id():
     assert sender_identities("TELEGRAM", raw) == ("555",)
 
 
+def test_a_group_chat_id_is_an_extra_identity_after_the_sender():
+    raw = _telegram_from(555, "tester")
+    raw["message"]["chat"] = {"id": -100123456, "type": "supergroup"}
+    assert sender_identities("TELEGRAM", raw) == (
+        "555",
+        "tester",
+        "-100123456",
+    )
+
+
+def test_a_private_chat_id_is_not_added_as_an_identity():
+    raw = _telegram_from(555, "tester")
+    raw["message"]["chat"] = {"id": 999, "type": "private"}
+    assert sender_identities("TELEGRAM", raw) == ("555", "tester")
+
+
 async def test_a_username_personal_rule_authorises_the_real_ingress_message():
     """The acceptance case: a stored @samorynn rule and a message from @samorynn."""
     repository = InMemoryAuditRepository()
@@ -2542,6 +2581,29 @@ async def test_a_numeric_rule_matches_a_sender_without_a_username():
     )
     assert outcome.triggered == ["tpl-1"]
     assert len(starter.calls) == 1
+
+
+async def test_a_group_chat_id_rule_authorises_the_real_ingress_message():
+    repository = InMemoryAuditRepository()
+    service = AuditService(repository)
+    entry = _row(channel="TELEGRAM", match_type="EXACT", value="-100123456")
+    dispatcher, starter, _ = _dispatcher(
+        rows=[entry], templates=[_template()], audit=service
+    )
+    raw = _telegram_from(555, "tester")
+    raw["message"]["chat"] = {"id": -100123456, "type": "supergroup"}
+
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=raw, operator=_operator()
+    )
+
+    assert outcome.blocked is False
+    assert outcome.triggered == ["tpl-1"]
+    assert len(starter.calls) == 1
+    events = await repository.list_events(UUID(WS))
+    received = next(e for e in events if e.action == "JOB_RECEIVED")
+    # The sender's numeric id stays the primary audit identity.
+    assert received.details["identifier_hash"] == sha256_hex("555")
 
 
 async def test_an_unrelated_id_and_username_are_both_blocked():

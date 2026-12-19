@@ -256,9 +256,12 @@ def sender_identities(channel: str, raw: dict[str, Any]) -> tuple[str, ...]:
 
     The first value is the primary identity: the stable one the audit hashes.
     Telegram offers the numeric `from.id` (always present and stable) and, when
-    the person has set one, `from.username`. A stored rule may name either, so
-    nothing usable is dropped. The username is read from `from` only, never
-    from the chat, a bot block or the bot token.
+    the person has set one, `from.username`. A group, supergroup or channel
+    also has its own numeric chat id, which is what a Telegram whitelist rule
+    for that chat stores. A stored rule may name any of these, so nothing
+    usable is dropped. The username is read from `from` only, never from the
+    chat, a bot block or the bot token; a private positive chat id is not added
+    because it is the sender's own id.
 
     Gmail has one identity: the parsed sender address.
     """
@@ -290,6 +293,19 @@ def sender_identities(channel: str, raw: dict[str, Any]) -> tuple[str, ...]:
         handle = username.strip().lstrip("@").lower()
         if _TELEGRAM_USERNAME_RE.match(handle):
             identities.append(handle)
+
+    chat = message.get("chat")
+    if isinstance(chat, dict):
+        chat_id = chat.get("id")
+        chat_type = str(chat.get("type") or "").strip().lower()
+        if (
+            isinstance(chat_id, int)
+            and not isinstance(chat_id, bool)
+            and (chat_type in {"group", "supergroup", "channel"} or chat_id < 0)
+        ):
+            value = str(chat_id)
+            if value not in identities:
+                identities.append(value)
     return tuple(identities)
 
 

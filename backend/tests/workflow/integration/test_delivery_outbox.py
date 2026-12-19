@@ -101,6 +101,27 @@ async def test_a_live_delivery_is_recorded_as_delivered(
     assert row["delivered_at"] is not None
 
 
+async def test_a_cancelled_run_is_never_sent_by_the_outbox(
+    db, stack, approved_template, user
+) -> None:
+    instance_id = await _instance(stack, approved_template, user)
+    await stack.instance_service.cancel(instance_id, user)
+    service = _FakeDelivery()
+    outbox = DeliveryOutbox(db, service)
+
+    with pytest.raises(DeliveryError) as refused:
+        await deliver_terminal(
+            STEP, state=_state(instance_id, user), delivery=service, outbox=outbox
+        )
+
+    assert refused.value.code == "DELIVERY_CANCELLED"
+    assert service.calls == []
+    row = await outbox.get(instance_id, STEP["id"])
+    assert row is not None
+    assert row["status"] == "FAILED"
+    assert row["last_error"] == "DELIVERY_CANCELLED"
+
+
 async def test_a_retryable_failure_is_retried_then_delivered(
     db, stack, approved_template, user
 ) -> None:

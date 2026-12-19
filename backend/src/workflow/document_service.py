@@ -76,6 +76,11 @@ def _json(value: Any, default: Any) -> Any:
     return value if value is not None else default
 
 
+def _session_kwargs(session: Any) -> dict[str, Any]:
+    """Pass a transaction only when the caller supplied one."""
+    return {"session": session} if session is not None else {}
+
+
 async def _read_stored_bytes(storage_path: str, *, label: str) -> bytes:
     path = resolve_stored_path(storage_path)
     try:
@@ -97,6 +102,10 @@ class DocumentService:
         self._llm = llm
         self._audit = audit or NullAuditLogger()
         self.settings = get_workflow_settings()
+
+    @property
+    def database(self) -> Any:
+        return getattr(self._repo, "database", None)
 
     # ------------------------------------------------------------------
     # Access
@@ -160,6 +169,7 @@ class DocumentService:
         scope: str,
         name: str | None = None,
         description: str | None = None,
+        session: Any = None,
     ) -> dict[str, Any]:
         chosen_scope = (scope or "PERSONAL").strip().upper()
         if chosen_scope not in {"WORKSPACE", "PERSONAL"}:
@@ -203,6 +213,7 @@ class DocumentService:
                 schema=schema,
                 layout_blueprint_html=blueprint,
                 created_by=str(user.user_id),
+                **_session_kwargs(session),
             )
         except OSError:
             remove_stored_file(destination)
@@ -214,7 +225,14 @@ class DocumentService:
             raise
         return {**record, "storagePath": destination}
 
-    async def delete_template(self, template_id: str, user: CurrentUser) -> dict[str, Any]:
+    async def delete_template(
+        self,
+        template_id: str,
+        user: CurrentUser,
+        *,
+        session: Any = None,
+        remove_file: bool = True,
+    ) -> dict[str, Any]:
         row = await self._accessible_template(template_id, user)
         if row.get("scope") == "WORKSPACE" and not self._can_manage_workspace(user):
             raise DocumentError(
@@ -224,10 +242,16 @@ class DocumentService:
             )
         if row.get("scope") == "PERSONAL" and str(row.get("operator_id")) != str(user.user_id):
             raise DocumentError("DOCUMENT_TEMPLATE_NOT_FOUND", "That template was not found.", 404)
-        deleted = await self._repo.delete_template(template_id)
+        deleted = await self._repo.delete_template(
+            template_id, **_session_kwargs(session)
+        )
         if deleted is None:
             raise DocumentError("DOCUMENT_TEMPLATE_NOT_FOUND", "That template was not found.", 404)
-        remove_stored_file(str(row.get("storage_path") or ""))
+        storage_path = str(row.get("storage_path") or "")
+        if remove_file:
+            remove_stored_file(storage_path)
+        else:
+            deleted = {**deleted, "storagePath": storage_path}
         return deleted
 
     def template_download(self, template_id: str, user: CurrentUser, row: dict[str, Any]) -> tuple[Path, str, str]:
@@ -341,13 +365,26 @@ class DocumentService:
             **result,
         }
 
-    async def delete_generated(self, document_id: str, user: CurrentUser) -> dict[str, Any]:
+    async def delete_generated(
+        self,
+        document_id: str,
+        user: CurrentUser,
+        *,
+        session: Any = None,
+        remove_file: bool = True,
+    ) -> dict[str, Any]:
         """Remove one generated document: its row, its file, and nothing else."""
         row = await self.get_generated_row(document_id, user)
-        deleted = await self._repo.delete_generated(document_id)
+        deleted = await self._repo.delete_generated(
+            document_id, **_session_kwargs(session)
+        )
         if deleted is None:
             raise DocumentError("DOCUMENT_NOT_FOUND", "That document was not found.", 404)
-        remove_stored_file(str(row.get("storage_path") or ""))
+        storage_path = str(row.get("storage_path") or "")
+        if remove_file:
+            remove_stored_file(storage_path)
+        else:
+            deleted = {**deleted, "storagePath": storage_path}
         return deleted
 
     # ------------------------------------------------------------------
@@ -385,6 +422,7 @@ class DocumentService:
         payload: dict[str, Any],
         name: str,
         workflow_instance_id: str | None,
+        session: Any = None,
     ) -> dict[str, Any]:
         fmt = str(template_row.get("format") or "").upper()
         schema = _json(template_row.get("placeholders_json"), {})
@@ -447,6 +485,7 @@ class DocumentService:
                 mime_type=MIME_BY_FORMAT[fmt],
                 storage_path=storage_path,
                 size_bytes=compiled.size,
+                **_session_kwargs(session),
             )
         except Exception:
             remove_stored_file(storage_path)
@@ -471,6 +510,7 @@ class DocumentService:
         template_id: str,
         values: dict[str, Any],
         name: str | None = None,
+        session: Any = None,
     ) -> dict[str, Any]:
         row = await self._accessible_template(template_id, user)
         fmt = str(row.get("format") or "").upper()
@@ -491,6 +531,7 @@ class DocumentService:
             payload=values,
             name=output_name,
             workflow_instance_id=None,
+            session=session,
         )
 
     async def generate_for_workflow(

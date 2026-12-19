@@ -1840,6 +1840,27 @@ class InstanceService:
                     f"This workflow already finished ({instance['status']}).",
                     {"instanceStatus": instance["status"]},
                 )
+            async with tx.cursor() as cur:
+                await cur.execute(
+                    "SELECT 1 FROM workflow_deliveries "
+                    " WHERE instance_id = %s AND status = 'ATTEMPTING' LIMIT 1",
+                    (instance_id,),
+                )
+                if await cur.fetchone() is not None:
+                    raise conflict(
+                        "A delivery is already in progress and cannot be cancelled.",
+                        {
+                            "instanceId": instance_id,
+                            "deliveryInProgress": True,
+                        },
+                    )
+                await cur.execute(
+                    "UPDATE workflow_deliveries "
+                    "   SET status = 'FAILED', last_error = 'DELIVERY_CANCELLED', "
+                    "       updated_at = now() "
+                    " WHERE instance_id = %s AND status = 'PENDING'",
+                    (instance_id,),
+                )
             await self._log(
                 user=user,
                 action=AuditAction.EXECUTION_CANCELLED,
@@ -1989,17 +2010,17 @@ class InstanceService:
                     seconds=self._reconcile_seconds,
                     session=tx,
                 )
-            await self._reconcile_events(
-                tx, instance_id, user, events, steps_by_id, existing
-            )
-            failure_logged = any(
-                str(event.get("status")) == "FAILED" for event in events
-            )
             if live is None or live.get("closedAt"):
-                # A cancel landed first. Step history is kept, the decision is
-                # not overwritten, and the lease is left as the cancel set it.
+                # A cancel landed first: a late graph result must not add step,
+                # failure or audit rows after the terminal close.
                 pass
             else:
+                await self._reconcile_events(
+                    tx, instance_id, user, events, steps_by_id, existing
+                )
+                failure_logged = any(
+                    str(event.get("status")) == "FAILED" for event in events
+                )
                 cursor = int(state.get("cursor") or 0)
                 if interrupt is not None:
                     kind = interrupt.get("kind")

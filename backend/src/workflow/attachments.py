@@ -98,6 +98,16 @@ def save_attachment(*, filename: str, data: bytes) -> dict[str, Any]:
     }
 
 
+def remove_attachment(stored_id: str) -> None:
+    """Remove one stored upload; unsafe ids are ignored, never resolved."""
+    if not _ID_RE.match(str(stored_id or "")):
+        return
+    try:
+        (attachments_root() / stored_id).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def attachment_items(raw: Any) -> list[StoredAttachment]:
     """Read the attachment metadata from a node config (no disk access)."""
     if raw in (None, "", []):
@@ -150,5 +160,6 @@ __all__ = [
     "attachment_items",
     "attachments_root",
     "read_attachment",
+    "remove_attachment",
     "save_attachment",
 ]

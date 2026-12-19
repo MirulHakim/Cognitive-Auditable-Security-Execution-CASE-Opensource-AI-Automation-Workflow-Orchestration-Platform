@@ -98,6 +98,17 @@ class DeliveryOutbox:
                 names = [item.name for item in cur.description or []]
         return [_record(dict(zip(names, row))) for row in rows if row is not None]  # type: ignore[misc]
 
+    async def instance_open(self, instance_id: str) -> bool:
+        """True only while the run has not been closed by cancel or failure."""
+        async with self._db.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT closed_at FROM workflow_instances WHERE instance_id = %s",
+                    (instance_id,),
+                )
+                row = await cur.fetchone()
+        return row is not None and row[0] is None
+
     async def prepare(
         self,
         *,
@@ -147,28 +158,54 @@ class DeliveryOutbox:
     ) -> dict[str, Any] | None:
         """Atomically claim a PENDING delivery; None means someone else owns it.
 
-        A claim older than the lease is expired to UNCERTAIN in the same
-        statement: its owner may have crashed after the provider accepted the
-        message, so it is never handed to another worker as if it were safe.
+        The run row is locked FOR SHARE in the same transaction. Cancel locks
+        the same row FOR UPDATE, so either the claim commits first (then cancel
+        sees an ATTEMPTING row and refuses) or the cancel commits first (then
+        the claim sees closed_at and refuses to send). A claim older than the
+        lease is expired to UNCERTAIN in the same statement: its owner may have
+        crashed after the provider accepted the message, so it is never handed
+        to another worker as if it were safe.
         """
         lease = self.lease_seconds if lease_seconds is None else int(lease_seconds)
         lease = max(0, lease)
-        return await self._one(
-            "WITH expired AS ("
-            "  UPDATE workflow_deliveries "
-            "     SET status = 'UNCERTAIN', last_error = 'LEASE_EXPIRED_BEFORE_OUTCOME', "
-            "         uncertain_at = now(), updated_at = now() "
-            "   WHERE instance_id = %s AND step_id = %s AND status = 'ATTEMPTING' "
-            "     AND (%s = 0 OR claimed_at < now() - (%s * interval '1 second')) "
-            "   RETURNING delivery_id"
-            ") "
-            "UPDATE workflow_deliveries "
-            "   SET status = 'ATTEMPTING', attempts = attempts + 1, claimed_at = now(), "
-            "       last_error = NULL, updated_at = now() "
-            " WHERE instance_id = %s AND step_id = %s AND status = 'PENDING' "
-            f"RETURNING {COLUMNS}",
-            (instance_id, step_id, lease, lease, instance_id, step_id),
-        )
+        async with self._db.transaction() as tx:
+            async with tx.cursor() as cur:
+                await cur.execute(
+                    "SELECT closed_at FROM workflow_instances "
+                    " WHERE instance_id = %s FOR SHARE",
+                    (instance_id,),
+                )
+                instance = await cur.fetchone()
+                if instance is None or instance[0] is not None:
+                    await cur.execute(
+                        "UPDATE workflow_deliveries "
+                        "   SET status = 'FAILED', last_error = 'DELIVERY_CANCELLED', "
+                        "       updated_at = now() "
+                        " WHERE instance_id = %s AND step_id = %s AND status = 'PENDING'",
+                        (instance_id, step_id),
+                    )
+                    return None
+                await cur.execute(
+                    "WITH expired AS ("
+                    "  UPDATE workflow_deliveries "
+                    "     SET status = 'UNCERTAIN', last_error = 'LEASE_EXPIRED_BEFORE_OUTCOME', "
+                    "         uncertain_at = now(), updated_at = now() "
+                    "   WHERE instance_id = %s AND step_id = %s AND status = 'ATTEMPTING' "
+                    "     AND (%s = 0 OR claimed_at < now() - (%s * interval '1 second')) "
+                    "   RETURNING delivery_id"
+                    ") "
+                    "UPDATE workflow_deliveries "
+                    "   SET status = 'ATTEMPTING', attempts = attempts + 1, claimed_at = now(), "
+                    "       last_error = NULL, updated_at = now() "
+                    " WHERE instance_id = %s AND step_id = %s AND status = 'PENDING' "
+                    f"RETURNING {COLUMNS}",
+                    (instance_id, step_id, lease, lease, instance_id, step_id),
+                )
+                row = await cur.fetchone()
+                if row is None:
+                    return None
+                names = [item.name for item in cur.description or []]
+                return _record(dict(zip(names, row)))
 
     async def mark_delivered(
         self, instance_id: str, step_id: str, attempts: int
