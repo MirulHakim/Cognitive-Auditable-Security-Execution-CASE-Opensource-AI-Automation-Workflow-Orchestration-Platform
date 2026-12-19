@@ -266,14 +266,14 @@ export const TemplateReviewPanel: React.FC<TemplateReviewPanelProps> = ({
     [templateId],
   );
   const [versions, setVersions] = useState<Template[]>([]);
-  const [loadingFor, setLoadingFor] = useState<string | null>(null);
-  const loading = loadingFor !== templateId;
+  const [loadedTemplateId, setLoadedTemplateId] = useState<string | null>(null);
+  const loading = loadedTemplateId !== templateId;
   const [errorState, setErrorState] = useState<{
     forTemplateId: string;
-    error: string | null;
-  }>({ forTemplateId: templateId, error: null });
+    message: string;
+  } | null>(null);
   const error =
-    errorState.forTemplateId === templateId ? errorState.error : null;
+    errorState?.forTemplateId === templateId ? errorState.message : null;
   const [actionError, setActionError] = useState<string | null>(null);
   const [approveComments, setApproveComments] = useState("");
   const [rejectReason, setRejectReason] = useState("");
@@ -291,18 +291,18 @@ export const TemplateReviewPanel: React.FC<TemplateReviewPanelProps> = ({
   const load = useCallback(() => {
     getTemplate(templateId)
       .then((detail) => {
-        setErrorState({ forTemplateId: templateId, error: null });
+        setErrorState(null);
         setTemplate(detail);
         return loadVersions();
       })
       .catch((caught) => {
         setErrorState({
           forTemplateId: templateId,
-          error: errorMessage(caught),
+          message: errorMessage(caught),
         });
       })
       .finally(() => {
-        setLoadingFor(templateId);
+        setLoadedTemplateId(templateId);
       });
   }, [templateId, loadVersions, setTemplate]);
 

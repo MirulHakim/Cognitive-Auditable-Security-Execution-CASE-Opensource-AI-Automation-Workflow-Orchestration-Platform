@@ -178,6 +178,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
   // GET /api/whitelist endpoint, filtered to this node's channel.
   const isMessageTrigger = node.type === "trigger-email" || node.type === "trigger-telegram";
   const whitelistChannel = node.type === "trigger-email" ? "GMAIL" : "TELEGRAM";
+  // Each lookup scope gets a fresh identity, so an old error hides when a new lookup starts.
   const senderScope = config.senderScope ?? "ANY_WHITELISTED";
   const whitelistLookup = useMemo(
     () => ({ isMessageTrigger, senderScope, whitelistChannel }),
@@ -190,21 +191,21 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
   const [whitelistEntries, setWhitelistEntries] = useState<WhitelistEntry[]>([]);
   const [whitelistErrorState, setWhitelistErrorState] = useState<{
     lookup: object;
-    error: string | null;
-  }>({ lookup: whitelistLookup, error: null });
+    message: string;
+  } | null>(null);
   const whitelistError =
-    whitelistErrorState.lookup === whitelistLookup
-      ? whitelistErrorState.error
+    whitelistErrorState?.lookup === whitelistLookup
+      ? whitelistErrorState.message
       : null;
   const [documentTemplates, setDocumentTemplates] = useState<DocumentTemplate[]>([]);
   const [canManageWorkspaceDocs, setCanManageWorkspaceDocs] = useState(false);
   const [documentTemplatesErrorState, setDocumentTemplatesErrorState] = useState<{
     lookup: object;
-    error: string | null;
-  }>({ lookup: documentLookup, error: null });
+    message: string;
+  } | null>(null);
   const documentTemplatesError =
-    documentTemplatesErrorState.lookup === documentLookup
-      ? documentTemplatesErrorState.error
+    documentTemplatesErrorState?.lookup === documentLookup
+      ? documentTemplatesErrorState.message
       : null;
 
   useEffect(() => {
@@ -213,7 +214,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
     listDocuments()
       .then((payload) => {
         if (cancelled) return;
-        setDocumentTemplatesErrorState({ lookup: documentLookup, error: null });
+        setDocumentTemplatesErrorState(null);
         setDocumentTemplates([...payload.workspaceTemplates, ...payload.personalTemplates]);
         setCanManageWorkspaceDocs(payload.canManageWorkspace);
       })
@@ -222,7 +223,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
         setDocumentTemplates([]);
         setDocumentTemplatesErrorState({
           lookup: documentLookup,
-          error: errorMessage(error),
+          message: errorMessage(error),
         });
       });
     return () => {
@@ -236,7 +237,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
     listWhitelist()
       .then((payload) => {
         if (cancelled) return;
-        setWhitelistErrorState({ lookup: whitelistLookup, error: null });
+        setWhitelistErrorState(null);
         setWhitelistEntries(
           [...payload.workspaceEntries, ...payload.personalEntries].filter(
             (entry) => entry.channel === whitelistChannel && entry.matchType === "EXACT",
@@ -248,7 +249,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
         setWhitelistEntries([]);
         setWhitelistErrorState({
           lookup: whitelistLookup,
-          error: errorMessage(error),
+          message: errorMessage(error),
         });
       });
     return () => {
