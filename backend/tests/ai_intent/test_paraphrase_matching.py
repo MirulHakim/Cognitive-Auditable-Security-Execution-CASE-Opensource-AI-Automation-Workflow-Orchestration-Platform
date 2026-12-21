@@ -137,3 +137,109 @@ async def test_model_choice_of_one_duplicate_row_is_ambiguous_before_grounding(
     assert result.template_id is None
     assert result.reason_code == AMBIGUOUS_MATCH
     assert result.ambiguous is True
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "request_text, expected_template",
+    [
+        ("Can I reserve the large meeting room for a workshop", "room"),
+        ("Tempah meeting room untuk workshop petang", "room"),
+    ],
+)
+async def test_workshop_room_request_stays_room_not_training_or_ambiguous(
+    request_text: str, expected_template: str
+) -> None:
+    baseline = match_tokens(request_text, dataset.TEMPLATES)
+    assert baseline.template_id == expected_template
+    assert baseline.reason_code != AMBIGUOUS_MATCH
+
+    result = await match_template(
+        request_text,
+        dataset.TEMPLATES,
+        _StubLlm({"templateId": expected_template, "confidence": 0.95}),
+    )
+    assert result.matched is True
+    assert result.template_id == expected_template
+
+
+@pytest.mark.anyio
+async def test_workshop_location_is_not_a_training_match() -> None:
+    request = "The back lane near the workshop has a large hole"
+    baseline = match_tokens(request, dataset.TEMPLATES)
+
+    assert baseline.template_id != "training"
+    assert baseline.reason_code != AMBIGUOUS_MATCH
+
+    result = await match_template(
+        request,
+        dataset.TEMPLATES,
+        _StubLlm({"templateId": "training", "confidence": 0.99}),
+    )
+    assert result.template_id != "training"
+
+
+@pytest.mark.anyio
+async def test_annual_leave_balance_stays_leave_report_not_ambiguous() -> None:
+    request = "How many annual leave days do I have left"
+    baseline = match_tokens(request, dataset.TEMPLATES)
+
+    assert baseline.matched is True
+    assert baseline.template_id == "leave_report"
+    assert baseline.reason_code != AMBIGUOUS_MATCH
+
+    result = await match_template(
+        request,
+        dataset.TEMPLATES,
+        _StubLlm({"templateId": "leave_report", "confidence": 0.95}),
+    )
+    assert result.matched is True
+    assert result.template_id == "leave_report"
+
+
+@pytest.mark.anyio
+async def test_annual_leave_question_does_not_select_leave() -> None:
+    request = "Tell me how much annual leave I still have"
+    baseline = match_tokens(request, dataset.TEMPLATES)
+
+    assert baseline.template_id != "leave"
+    assert baseline.reason_code != AMBIGUOUS_MATCH
+
+    result = await match_template(
+        request,
+        dataset.TEMPLATES,
+        _StubLlm({"templateId": "leave", "confidence": 0.99}),
+    )
+    assert result.template_id != "leave"
+
+
+@pytest.mark.anyio
+async def test_annual_leave_request_still_matches_leave() -> None:
+    request = "I would like to take two days of annual leave next month"
+
+    result = await match_template(
+        request,
+        dataset.TEMPLATES,
+        _StubLlm({"templateId": "leave", "confidence": 0.95}),
+    )
+
+    assert result.matched is True
+    assert result.template_id == "leave"
+
+
+@pytest.mark.anyio
+async def test_arrange_repair_does_not_pull_in_room_or_ambiguity() -> None:
+    request = "Aircond bilik meeting rosak, please arrange repair"
+    baseline = match_tokens(request, dataset.TEMPLATES)
+
+    assert baseline.matched is True
+    assert baseline.template_id == "maintenance"
+    assert baseline.reason_code != AMBIGUOUS_MATCH
+
+    result = await match_template(
+        request,
+        dataset.TEMPLATES,
+        _StubLlm({"templateId": "maintenance", "confidence": 0.95}),
+    )
+    assert result.matched is True
+    assert result.template_id == "maintenance"
