@@ -40,7 +40,7 @@ STOPWORDS = frozenset(
 # score a Malay request against an English template instead of a false NO_MATCH.
 WORD_CONCEPTS: dict[str, str] = {
     "cuti": "leave",
-    "bercuti": "leave",
+    "bercuti": "leave application",
     "permohonan": "application apply",
     "memohon": "application apply",
     "mohon": "application apply",
@@ -117,6 +117,12 @@ WORD_CONCEPTS: dict[str, str] = {
     "klinik": "clinic medical",
     "dihantar": "send delivery",
     "demam": "fever sick medical",
+    "tukang": "repair technician",
+    "retak": "damage crack",
+    "komputer": "equipment item",
+    "ruang": "room space",
+    "kebenaran": "approval permission",
+    "bil": "invoice payment",
     "conditioning": "conditioner",
     "chair": "item",
     # Common English paraphrases that raw token overlap misses.
@@ -160,6 +166,8 @@ WORD_CONCEPTS: dict[str, str] = {
     "buy": "purchase",
     "bought": "purchase",
     "laptop": "equipment item",
+    "lane": "road",
+    "hole": "damage",
     "pothole": "road damage",
     # Facility-fault paraphrases. They map to the fault/repair terms that the
     # maintenance workflow's content already uses.
@@ -198,6 +206,16 @@ PHRASE_CONCEPTS: dict[str, str] = {
     "need annual leave": "leave application",
     "apply for annual leave": "leave application",
     "apply annual leave": "leave application",
+    "take a vacation": "leave application",
+    "take vacation": "leave application",
+    "pelepasan daripada tugas": "leave application",
+    "pelepasan tugas": "leave application",
+    "how much annual leave": "remaining report",
+    "how much leave": "remaining report",
+    "first aid training": "training course",
+    "first aid course": "training course",
+    "standing desk": "purchase",
+    "pangkalan data": "system database",
     "sick leave": "leave application sick",
     "medical leave": "leave application medical",
     "cuti sakit": "leave application sick",

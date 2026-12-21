@@ -244,9 +244,9 @@ async def test_score_fields_label_where_the_reported_score_came_from() -> None:
         "invoice payment approval", [template], _StubLlm({"templateId": "t-1", "confidence": 0.95})
     )
     refused = await match_template(
-        "invoice payment approval", [template], _StubLlm({"templateId": None, "confidence": 0.10})
+        "please look into this", [template], _StubLlm({"templateId": None, "confidence": 0.10})
     )
-    keywords = match_tokens("invoice payment approval", [template])
+    keywords = match_tokens("please look into this", [template])
 
     matched_fields = _score_fields(matched)
     assert matched_fields["confidenceBasis"] == "MATCHING_EVIDENCE"

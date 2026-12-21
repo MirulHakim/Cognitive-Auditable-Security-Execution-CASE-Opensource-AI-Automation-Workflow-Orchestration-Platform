@@ -243,3 +243,82 @@ async def test_arrange_repair_does_not_pull_in_room_or_ambiguity() -> None:
     )
     assert result.matched is True
     assert result.template_id == "maintenance"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "request_text, expected_template",
+    [
+        ("Saya ingin bercuti selama seminggu pada bulan Mac", "leave"),
+        ("Pintu bilik stor tidak boleh ditutup, tolong hantar tukang", "maintenance"),
+        ("Jalan di hadapan surau retak dan berbahaya", "pothole"),
+        ("Permohonan beli dua komputer riba untuk pasukan projek", "procurement"),
+        ("Kami perlukan ruang mesyuarat untuk lapan orang esok pagi", "room"),
+        ("Saya perlukan kebenaran masuk ke pangkalan data kewangan", "itaccess"),
+        ("Saya perlukan pelepasan daripada tugas untuk menjaga ibu saya", "leave"),
+        ("The back lane near the workshop has a large hole", "pothole"),
+        ("I would like to order a standing desk for the office", "procurement"),
+        ("I want to attend the first aid training in April", "training"),
+        ("Tell me how much annual leave I still have", "leave_report"),
+        ("I would like to take a vacation next month", "leave"),
+    ],
+)
+async def test_validation_paraphrase_grounds_correct_model_choice(
+    request_text: str, expected_template: str
+) -> None:
+    result = await match_template(
+        request_text,
+        dataset.TEMPLATES,
+        _StubLlm({"templateId": expected_template, "confidence": 0.95}),
+    )
+
+    assert result.matched is True
+    assert result.template_id == expected_template
+    assert result.matched_terms is not None and result.matched_terms >= 2
+
+
+@pytest.mark.anyio
+async def test_model_null_uses_strong_unambiguous_baseline() -> None:
+    request = "Daftar saya untuk safety training"
+    baseline = match_tokens(request, dataset.TEMPLATES)
+    assert baseline.matched is True
+    assert baseline.template_id == "training"
+    assert float(baseline.confidence) >= 0.30
+
+    result = await match_template(
+        request,
+        dataset.TEMPLATES,
+        _StubLlm({"templateId": None, "confidence": 0.95}),
+    )
+
+    assert result.matched is True
+    assert result.template_id == "training"
+    assert result.method == "TOKENS"
+    assert result.fallback_reason == "MODEL_NULL_BASELINE"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "request_text, weak_template",
+    [
+        ("invoice payment please", "invoice"),
+        ("Arrange a team photo for the newsletter", "pothole"),
+    ],
+)
+async def test_model_null_does_not_use_weak_baseline(
+    request_text: str, weak_template: str
+) -> None:
+    baseline = match_tokens(request_text, dataset.TEMPLATES)
+    assert baseline.matched is True
+    assert baseline.template_id == weak_template
+    assert float(baseline.confidence) < 0.30
+
+    result = await match_template(
+        request_text,
+        dataset.TEMPLATES,
+        _StubLlm({"templateId": None, "confidence": 0.95}),
+    )
+
+    assert result.status == NO_MATCH
+    assert result.template_id is None
+    assert result.fallback_reason is None

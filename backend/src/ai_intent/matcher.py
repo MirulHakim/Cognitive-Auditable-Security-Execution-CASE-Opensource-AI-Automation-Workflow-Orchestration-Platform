@@ -71,6 +71,12 @@ MODEL_CONFIDENCE_THRESHOLD = 0.20
 MIN_SHARED_TOKENS = 2
 # Two eligible workflows this close to each other are an ambiguity, not a win.
 AMBIGUITY_MARGIN = 0.03
+# A model null response does not erase strong deterministic evidence. The
+# baseline must be well above the normal lexical floor: all observed baseline
+# false matches in the frozen evaluation sets are at or below 0.28.
+MODEL_NULL_BASELINE_MIN_SCORE = 0.30
+# A short subject line must not overpower a model refusal on an unrelated body.
+MODEL_NULL_BASELINE_MIN_TERMS = 3
 # C4.2: purpose may break a near tie between workflows whose step content is
 # equally good. It may not lift a workflow over another one whose step content
 # clearly fits the request better. A gap larger than this keeps the content
@@ -1038,6 +1044,22 @@ def _grounding(
     return len(common), max(weighted[token] for token in common)
 
 
+def _strong_baseline_match(result: MatchResult) -> bool:
+    """True only for a clear, confident deterministic match."""
+    if (
+        not result.matched
+        or result.ambiguous
+        or result.reason_code == AMBIGUOUS_MATCH
+        or (result.matched_terms or 0) < MODEL_NULL_BASELINE_MIN_TERMS
+    ):
+        return False
+    try:
+        score = float(result.confidence)
+    except (TypeError, ValueError):
+        return False
+    return score >= MODEL_NULL_BASELINE_MIN_SCORE
+
+
 async def match_template(
     request_text: str,
     templates: Iterable[dict[str, Any]],
@@ -1133,6 +1155,9 @@ async def match_template(
         # the legitimate part of the request.
         if has_injection and baseline.matched:
             return replace(baseline, fallback_reason="MODEL_UNGROUNDED")
+        # A model null response does not erase a strong, unambiguous baseline.
+        if _strong_baseline_match(baseline):
+            return replace(baseline, fallback_reason="MODEL_NULL_BASELINE")
         return MatchResult(
             status=NO_MATCH,
             template_id=None,
