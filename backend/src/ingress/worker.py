@@ -122,6 +122,7 @@ def build_ingress_runtime(
     start_workflow: Callable[..., Any],
     start_request: Callable[..., Any] | None = None,
     existing_workflow: Callable[[str], Any] | None = None,
+    template_selector: Any | None = None,
     workspace_id: str,
     settings: IngressSettings,
 ) -> IngressRuntime:
@@ -135,6 +136,7 @@ def build_ingress_runtime(
         existing_workflow=existing_workflow,
         audit=audit,
         gmail_auth_required=settings.gmail_auth_required,
+        template_selector=template_selector,
     )
     return IngressRuntime(
         workspace_id=workspace_id,
