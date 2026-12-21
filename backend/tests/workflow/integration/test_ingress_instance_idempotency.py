@@ -100,7 +100,7 @@ async def _approved_template(stack, user, name: str) -> dict[str, Any]:
     )
 
 
-def _dispatcher(db, stack, workspace_id: str, start=None, selector=None) -> IngressDispatcher:
+def _dispatcher(db, stack, workspace_id: str, start=None) -> IngressDispatcher:
     audit = AuditService(PostgresAuditRepository(db))
     return IngressDispatcher(
         workspace_id=workspace_id,
@@ -109,7 +109,6 @@ def _dispatcher(db, stack, workspace_id: str, start=None, selector=None) -> Ingr
         start_workflow=start or stack.instance_service.start,
         existing_workflow=stack.instance_service.detail,
         audit=audit,
-        template_selector=selector,
     )
 
 
@@ -266,33 +265,13 @@ async def test_a_crash_after_instance_creation_reuses_the_run_on_replay(
 # ---------------------------------------------------------------------------
 
 
-class _PickFirst:
-    """Deterministic selector: pick the first eligible candidate, no audit."""
-
-    async def match_candidates(self, *, request_text, templates, selection_values=None):
-        chosen = templates[0]
-        return {
-            "matched": True,
-            "templateId": chosen["templateId"],
-            "templateVersion": chosen.get("version"),
-            "confidence": "0.90",
-            "candidatesChecked": len(templates),
-        }
-
-    async def record_selected(self, decision, *, execution_id=None):
-        return None
-
-    async def record_no_match(self, decision, *, execution_id=None):
-        return None
-
-
 @pytest.mark.anyio
-async def test_multiple_triggered_templates_start_one_run_and_are_reused(db, stack, user) -> None:
+async def test_two_triggered_templates_get_one_run_each_and_are_reused(db, stack, user) -> None:
     workspace = str(user.workspace_id)
     first = await _approved_template(stack, user, f"First {uuid4()}")
     second = await _approved_template(stack, user, f"Second {uuid4()}")
     raw = _raw(9002)
-    dispatcher = _dispatcher(db, stack, workspace, selector=_PickFirst())
+    dispatcher = _dispatcher(db, stack, workspace)
     claims = ClaimStore(db, stale_seconds=1, max_attempts=3)
     claim = await _claim(claims, workspace, raw)
 
@@ -303,10 +282,13 @@ async def test_multiple_triggered_templates_start_one_run_and_are_reused(db, sta
         templates=[first, second],
         claim_id=claim.claim_id,
     )
-    assert outcome.triggered == [first["templateId"]]
-    assert outcome.executions == [instance_id_for(claim.claim_id, first["templateId"])]
+    assert len(outcome.executions) == 2
+    assert len(set(outcome.executions)) == 2
+    assert sorted(outcome.triggered) == sorted(
+        [first["templateId"], second["templateId"]]
+    )
     assert await _count_instances(db, first["templateId"]) == 1
-    assert await _count_instances(db, second["templateId"]) == 0
+    assert await _count_instances(db, second["templateId"]) == 1
 
     await _expire_claim(db, claim.claim_id)
     replay_claim = await _claim(claims, workspace, raw)
@@ -320,59 +302,7 @@ async def test_multiple_triggered_templates_start_one_run_and_are_reused(db, sta
     )
     assert replay.executions == outcome.executions
     assert await _count_instances(db, first["templateId"]) == 1
-    assert await _count_instances(db, second["templateId"]) == 0
-
-
-@pytest.mark.anyio
-async def test_real_matcher_starts_only_the_best_of_multiple_telegram_templates(
-    db, stack, user
-) -> None:
-    workspace = str(user.workspace_id)
-    invoice = await _approved_template(stack, user, "Invoice payment approval")
-    repair = await _approved_template(stack, user, "Dormitory repair complaint")
-    raw = _raw(9010)
-    raw["message"]["text"] = "Please approve the invoice payment."
-    dispatcher = _dispatcher(
-        db, stack, workspace, selector=stack.template_service
-    )
-    claims = ClaimStore(db, stale_seconds=1, max_attempts=3)
-    claim = await _claim(claims, workspace, raw)
-
-    outcome = await dispatcher.handle(
-        channel="TELEGRAM",
-        raw=raw,
-        operator=OPERATOR,
-        templates=[invoice, repair],
-        claim_id=claim.claim_id,
-    )
-    assert outcome.triggered == [invoice["templateId"]]
-    assert len(outcome.executions) == 1
-    run_id = outcome.executions[0]
-    assert await _count_instances(db, invoice["templateId"]) == 1
-    assert await _count_instances(db, repair["templateId"]) == 0
-    assert await _gate1_count(db, run_id) == 1
-
-    async with db.connection() as conn:
-        async with conn.cursor() as cur:
-            await cur.execute(
-                "SELECT action FROM audit_events "
-                " WHERE execution_id = %s AND action = 'AI_TEMPLATE_SELECTED'",
-                (run_id,),
-            )
-            assert await cur.fetchone() is not None
-
-    await _expire_claim(db, claim.claim_id)
-    replay_claim = await _claim(claims, workspace, raw)
-    replay = await dispatcher.handle(
-        channel="TELEGRAM",
-        raw=raw,
-        operator=OPERATOR,
-        templates=[invoice, repair],
-        claim_id=replay_claim.claim_id,
-    )
-    assert replay.executions == outcome.executions
-    assert await _count_instances(db, invoice["templateId"]) == 1
-    assert await _count_instances(db, repair["templateId"]) == 0
+    assert await _count_instances(db, second["templateId"]) == 1
 
 
 # ---------------------------------------------------------------------------

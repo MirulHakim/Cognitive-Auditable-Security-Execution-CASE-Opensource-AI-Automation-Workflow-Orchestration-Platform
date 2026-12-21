@@ -160,7 +160,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         vault=security.vault,
                         audit=audit,
                         templates=lambda operator: workflow.template_service.list(
-                            {"is_active": "true", "status": "APPROVED"}
+                            {"is_active": "true"}
                         ),
                         start_workflow=lambda **kwargs: workflow.instance_service.start(
                             **kwargs
@@ -182,7 +182,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                             request_llm=workflow.llm,
                             **kwargs,
                         ),
-                        template_selector=workflow.template_service,
                         workspace_id=str(settings.workspace_id),
                         settings=get_ingress_settings(),
                     )

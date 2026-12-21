@@ -606,49 +606,19 @@ class TemplateService:
         match = await match_template(request_text, await self._candidates(), self._llm)
         return self._selected_payload(match) if match.matched else self._no_match_payload(match)
 
-    async def match_candidates(
-        self,
-        request_text: str,
-        templates: list[dict[str, Any]],
-        *,
-        selection_values: dict[str, str] | None = None,
-    ) -> dict[str, Any]:
-        """Pick one best template from an eligible trigger subset, no audit.
-
-        The caller has already enforced whitelist, sender scope and approval.
-        The existing matcher applies the same confidence, grounding and
-        ambiguity rules. The caller records the decision with `record_selected`
-        or `record_no_match` once the execution id is known.
-        """
-        match = await self._match_for_selection(
-            request_text, selection_values, candidates=templates
-        )
-        return (
-            self._selected_payload(match)
-            if match.matched
-            else self._no_match_payload(match)
-        )
-
     async def _match_for_selection(
         self,
         request_text: str,
         selection_values: dict[str, str] | None,
-        *,
-        candidates: list[dict[str, Any]] | None = None,
     ) -> MatchResult:
         """The candidates the matcher sees, after the selection filter.
 
         With the flag off this is exactly today's path: one query, the same
         repository order, no evaluation. With it on, a template whose selection
         condition is false (or cannot be answered) is removed before the matcher
-        runs, so the matcher can never choose it. A caller that already built
-        an eligible subset passes it in; the same filter and matcher then apply
-        to that subset only.
+        runs, so the matcher can never choose it.
         """
-        if candidates is None:
-            candidates = await self._candidates()
-        else:
-            candidates = list(candidates)
+        candidates = await self._candidates()
         if not (self.settings.selection_conditions_enabled and candidates):
             return await match_template(request_text, candidates, self._llm)
 
@@ -697,119 +667,51 @@ class TemplateService:
         """
         match = await self._match_for_selection(request_text, selection_values)
         if not match.matched:
-            await self._audit_no_match(
-                candidates_checked=match.candidates_checked,
-                reason_code=match.reason_code or "NO_CONFIDENT_MATCH",
-                intent_label=match.intent_label,
+            details: dict[str, Any] = {
+                "candidates_checked": max(0, int(match.candidates_checked)),
+                "reason_code": match.reason_code or "NO_CONFIDENT_MATCH",
+            }
+            # Optional classification objective (docs/audit README §7): a label,
+            # never the request text. Omitted when the model gave none.
+            if match.intent_label:
+                details["intent_label"] = match.intent_label
+            await self._audit.log_event(
+                workspace_id=str(self.settings.workspace_id),
+                actor=self._llm.model_name,
+                role="AI",
+                action=AuditAction.AI_TEMPLATE_NO_MATCH.value,
+                target="template:none",
+                source="SYSTEM",
+                outcome="FAILURE",
+                details=details,
                 execution_id=execution_id,
             )
             return self._no_match_payload(match)
 
-        await self._audit_selected(
-            template_id=str(match.template_id),
-            template_version=match.template_version,
-            confidence=match.confidence_string(),
-            intent_label=match.intent_label,
-            execution_id=execution_id,
-        )
-        return self._selected_payload(match)
-
-    async def _audit_no_match(
-        self,
-        *,
-        candidates_checked: Any,
-        reason_code: str,
-        intent_label: str | None,
-        execution_id: str | None,
-    ) -> None:
-        details: dict[str, Any] = {
-            "candidates_checked": max(0, int(candidates_checked or 0)),
-            "reason_code": str(reason_code or "NO_CONFIDENT_MATCH"),
-        }
-        # Optional classification objective (docs/audit README §7): a label,
-        # never the request text. Omitted when the model gave none.
-        if intent_label:
-            details["intent_label"] = intent_label
-        await self._audit.log_event(
-            workspace_id=str(self.settings.workspace_id),
-            actor=self._llm.model_name,
-            role="AI",
-            action=AuditAction.AI_TEMPLATE_NO_MATCH.value,
-            target="template:none",
-            source="SYSTEM",
-            outcome="FAILURE",
-            details=details,
-            execution_id=execution_id,
-        )
-
-    async def _audit_selected(
-        self,
-        *,
-        template_id: str,
-        template_version: Any,
-        confidence: str,
-        intent_label: str | None,
-        execution_id: str | None,
-    ) -> None:
-        template = await self._templates.get(template_id)
+        template = await self._templates.get(str(match.template_id))
         source_hash = (template or {}).get("templateHash") or compute_template_hash(
             (template or {}).get("steps") or []
         )
         selected_details: dict[str, Any] = {
-            "template_id": template_id,
-            "template_version": template_version,
+            "template_id": match.template_id,
+            "template_version": match.template_version,
             "source_template_hash": source_hash,
-            "confidence": confidence,
+            "confidence": match.confidence_string(),
         }
-        if intent_label:
-            selected_details["intent_label"] = intent_label
+        if match.intent_label:
+            selected_details["intent_label"] = match.intent_label
         await self._audit.log_event(
             workspace_id=str(self.settings.workspace_id),
             actor=self._llm.model_name,
             role="AI",
             action=AuditAction.AI_TEMPLATE_SELECTED.value,
-            target=f"template:{template_id}",
+            target=f"template:{match.template_id}",
             source="SYSTEM",
             outcome="SUCCESS",
             details=selected_details,
             execution_id=execution_id,
         )
-
-    async def record_selected(
-        self,
-        decision: dict[str, Any],
-        *,
-        execution_id: str | None = None,
-    ) -> None:
-        """Record AI_TEMPLATE_SELECTED for an accepted match decision."""
-        if not decision.get("matched"):
-            return
-        template_id = str(decision.get("templateId") or "").strip()
-        if not template_id:
-            return
-        await self._audit_selected(
-            template_id=template_id,
-            template_version=decision.get("templateVersion"),
-            confidence=str(decision.get("confidence") or "0.00"),
-            intent_label=decision.get("intentLabel"),
-            execution_id=execution_id,
-        )
-
-    async def record_no_match(
-        self,
-        decision: dict[str, Any],
-        *,
-        execution_id: str | None = None,
-    ) -> None:
-        """Record AI_TEMPLATE_NO_MATCH for a refused match decision."""
-        if decision.get("matched"):
-            return
-        await self._audit_no_match(
-            candidates_checked=decision.get("candidatesChecked"),
-            reason_code=str(decision.get("reason") or "NO_CONFIDENT_MATCH"),
-            intent_label=decision.get("intentLabel"),
-            execution_id=execution_id,
-        )
+        return self._selected_payload(match)
 
     # -- edit / versions -----------------------------------------------
 

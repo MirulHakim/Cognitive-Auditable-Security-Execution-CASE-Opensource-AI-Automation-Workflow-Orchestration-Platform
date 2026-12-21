@@ -241,8 +241,6 @@ def _dispatcher(
     rows: list[dict[str, Any]],
     templates: list[dict[str, Any]],
     audit: AuditService | None = None,
-    template_selector: Any = None,
-    existing_workflow: Any = None,
 ) -> tuple[IngressDispatcher, Starter, AuditService]:
     service = audit or _audit()
     starter = Starter()
@@ -256,88 +254,8 @@ def _dispatcher(
         templates=provider,
         start_workflow=starter,
         audit=service,
-        template_selector=template_selector,
-        existing_workflow=existing_workflow,
     )
     return dispatcher, starter, service
-
-
-class _Selector:
-    """Records the eligible subset and decides one outcome for a test."""
-
-    def __init__(self, decision: dict[str, Any]) -> None:
-        self.decision = decision
-        self.candidates: list[str] = []
-        self.selected: list[dict[str, Any]] = []
-        self.no_match: list[dict[str, Any]] = []
-
-    async def match_candidates(
-        self,
-        *,
-        request_text: str,
-        templates: list[dict[str, Any]],
-        selection_values: dict[str, str] | None = None,
-    ) -> dict[str, Any]:
-        self.candidates = [str(item.get("templateId")) for item in templates]
-        return dict(self.decision)
-
-    async def record_selected(
-        self, decision: dict[str, Any], *, execution_id: str | None = None
-    ) -> None:
-        self.selected.append({"decision": decision, "execution_id": execution_id})
-
-    async def record_no_match(
-        self, decision: dict[str, Any], *, execution_id: str | None = None
-    ) -> None:
-        self.no_match.append({"decision": decision, "execution_id": execution_id})
-
-
-def _matched(template_id: str) -> dict[str, Any]:
-    return {
-        "matched": True,
-        "templateId": template_id,
-        "templateVersion": 1,
-        "confidence": "0.90",
-        "candidatesChecked": 2,
-        "method": "LLM",
-        "intentLabel": None,
-        "explanation": "Best match.",
-    }
-
-
-def _no_match(reason: str = "NO_CONFIDENT_MATCH") -> dict[str, Any]:
-    return {
-        "matched": False,
-        "reason": reason,
-        "candidatesChecked": 2,
-        "method": "LLM",
-        "confidence": "0.10",
-    }
-
-
-def _trigger_template(
-    template_id: str,
-    name: str,
-    *,
-    kind: str = "trigger_telegram",
-    step_name: str = "Check the invoice",
-    active: bool = True,
-    status: str = "APPROVED",
-) -> dict[str, Any]:
-    template = _ai_template(template_id, name=name, active=active, status=status)
-    template["steps"][0]["name"] = step_name
-    template["steps"][0]["description"] = step_name
-    template["steps"].insert(
-        0,
-        {
-            "id": "trigger-1",
-            "name": "Start",
-            "type": kind,
-            "description": "",
-            "config": {"senderScope": "ANY_WHITELISTED"},
-        },
-    )
-    return template
 
 
 # ---------------------------------------------------------------------------
@@ -1871,254 +1789,20 @@ async def test_only_the_passing_candidate_starts_when_one_is_declined(monkeypatc
     assert [call["template_id"] for call in starter.calls] == ["tpl-yes"]
 
 
-async def test_two_passing_candidates_start_only_the_selected_best_workflow(monkeypatch):
+async def test_every_passing_candidate_still_starts_its_own_workflow(monkeypatch):
     _selection_flag(monkeypatch, True)
-    selector = _Selector(_matched("tpl-b"))
     dispatcher, starter, _ = _dispatcher(
         rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
         templates=[
             _template("tpl-a", expression="source == 'TELEGRAM'"),
             _template("tpl-b", expression="body != ''"),
         ],
-        template_selector=selector,
     )
     outcome = await dispatcher.handle(
         channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
     )
-    assert outcome.triggered == ["tpl-b"]
-    assert [call["template_id"] for call in starter.calls] == ["tpl-b"]
-    assert selector.candidates == ["tpl-a", "tpl-b"]
-    assert len(selector.selected) == 1
-
-
-async def test_multiple_candidates_without_a_selector_start_nothing():
-    dispatcher, starter, _ = _dispatcher(
-        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
-        templates=[_template("tpl-a"), _template("tpl-b")],
-    )
-    outcome = await dispatcher.handle(
-        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
-    )
-    assert outcome.triggered == []
-    assert starter.calls == []
-
-
-async def test_telegram_real_matcher_starts_only_the_clear_best_workflow():
-    invoice = _trigger_template("tpl-invoice", "Invoice payment approval")
-    repair = _trigger_template(
-        "tpl-repair", "Dormitory repair complaint", step_name="Fix the dormitory"
-    )
-    templates = [invoice, repair]
-    service = _audit()
-    selector = TemplateService(
-        None, _AiTemplates(templates), _AiLlm("tpl-invoice"), service  # type: ignore[arg-type]
-    )
-    dispatcher, starter, _ = _dispatcher(
-        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
-        templates=templates,
-        audit=service,
-        template_selector=selector,
-    )
-    raw = _telegram_update(555)
-    raw["message"]["text"] = "Please approve the invoice payment."
-    outcome = await dispatcher.handle(
-        channel="TELEGRAM", raw=raw, operator=_operator()
-    )
-    assert outcome.triggered == ["tpl-invoice"]
-    assert [call["template_id"] for call in starter.calls] == ["tpl-invoice"]
-
-
-async def test_gmail_real_matcher_starts_only_the_clear_best_workflow():
-    invoice = _trigger_template(
-        "tpl-invoice", "Invoice payment approval", kind="trigger_email"
-    )
-    repair = _trigger_template(
-        "tpl-repair",
-        "Dormitory repair complaint",
-        kind="trigger_email",
-        step_name="Fix the dormitory",
-    )
-    templates = [invoice, repair]
-    service = _audit()
-    selector = TemplateService(
-        None, _AiTemplates(templates), _AiLlm("tpl-invoice"), service  # type: ignore[arg-type]
-    )
-    dispatcher, starter, _ = _dispatcher(
-        rows=[_row(channel="GMAIL", match_type="EXACT", value="finance@company.com", scope="WORKSPACE")],
-        templates=templates,
-        audit=service,
-        template_selector=selector,
-    )
-    outcome = await dispatcher.handle(
-        channel="GMAIL", raw=_gmail_message("finance@company.com"), operator=_operator()
-    )
-    assert outcome.triggered == ["tpl-invoice"]
-    assert [call["template_id"] for call in starter.calls] == ["tpl-invoice"]
-    assert starter.calls[0]["source"] == "GMAIL"
-
-
-async def test_weak_match_starts_nothing_cross_channel():
-    for channel, kind, value, raw in (
-        ("TELEGRAM", "trigger_telegram", "555", _telegram_update(555)),
-        ("GMAIL", "trigger_email", "finance@company.com", _gmail_message("finance@company.com")),
-    ):
-        templates = [
-            _trigger_template("tpl-a", "Invoice payment approval", kind=kind),
-            _trigger_template(
-                "tpl-b", "Dormitory repair complaint", kind=kind, step_name="Fix the dormitory"
-            ),
-        ]
-        repo = InMemoryAuditRepository()
-        service = AuditService(repo)
-        selector = TemplateService(
-            None, _AiTemplates(templates), _AiLlm(None), service  # type: ignore[arg-type]
-        )
-        dispatcher, starter, _ = _dispatcher(
-            rows=[_row(channel=channel, match_type="EXACT", value=value, scope="WORKSPACE")],
-            templates=templates,
-            audit=service,
-            template_selector=selector,
-        )
-        outcome = await dispatcher.handle(
-            channel=channel, raw=raw, operator=_operator()
-        )
-        assert outcome.triggered == []
-        assert starter.calls == []
-        assert outcome.reason == "NO_MATCH"
-        events = await repo.list_events(UUID(AI_WS))
-        assert any(e.action == "AI_TEMPLATE_NO_MATCH" for e in events)
-
-
-async def test_ambiguous_duplicate_candidates_start_nothing():
-    templates = [
-        _trigger_template("tpl-a", "Invoice payment approval"),
-        _trigger_template("tpl-b", "Invoice payment approval"),
-    ]
-    repo = InMemoryAuditRepository()
-    service = AuditService(repo)
-    selector = TemplateService(
-        None, _AiTemplates(templates), _AiLlm("tpl-a"), service  # type: ignore[arg-type]
-    )
-    dispatcher, starter, _ = _dispatcher(
-        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
-        templates=templates,
-        audit=service,
-        template_selector=selector,
-    )
-    raw = _telegram_update(555)
-    raw["message"]["text"] = "Please approve the invoice payment."
-    outcome = await dispatcher.handle(
-        channel="TELEGRAM", raw=raw, operator=_operator()
-    )
-    assert outcome.triggered == []
-    assert starter.calls == []
-    events = await repo.list_events(UUID(AI_WS))
-    no_match = next(e for e in events if e.action == "AI_TEMPLATE_NO_MATCH")
-    assert no_match.details["reason_code"] == "AMBIGUOUS_MATCH"
-
-
-async def test_legacy_multi_trigger_mode_cannot_enable_fanout():
-    first = _template("tpl-a")
-    second = _template("tpl-b")
-    first["steps"][0]["config"]["triggerMode"] = "MULTI"
-    second["steps"][0]["config"]["triggerMode"] = "MULTI"
-    dispatcher, starter, _ = _dispatcher(
-        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
-        templates=[first, second],
-    )
-    outcome = await dispatcher.handle(
-        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
-    )
-    assert outcome.triggered == []
-    assert starter.calls == []
-
-
-async def test_inactive_and_unapproved_candidates_are_excluded():
-    inactive = _trigger_template("tpl-off", "Invoice payment approval", active=False)
-    pending = _trigger_template("tpl-pend", "Invoice payment approval", status="PENDING")
-    eligible = _trigger_template("tpl-ok", "Invoice payment approval")
-    selector = _Selector(_matched("tpl-ok"))
-    dispatcher, starter, _ = _dispatcher(
-        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
-        templates=[inactive, pending, eligible],
-        template_selector=selector,
-    )
-    outcome = await dispatcher.handle(
-        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
-    )
-    assert outcome.triggered == ["tpl-ok"]
-    assert [call["template_id"] for call in starter.calls] == ["tpl-ok"]
-    assert set(outcome.skipped) == {"tpl-off", "tpl-pend"}
-
-
-async def test_multiple_candidates_with_attachment_process_only_selected(tmp_path, monkeypatch):
-    root = tmp_path / "inbound"
-    root.mkdir()
-    monkeypatch.setattr(inbound_staging, "inbound_root", lambda: root)
-    invoice = _trigger_template(
-        "tpl-invoice", "Invoice payment approval", kind="trigger_email"
-    )
-    repair = _trigger_template(
-        "tpl-repair",
-        "Dormitory repair complaint",
-        kind="trigger_email",
-        step_name="Fix the dormitory",
-    )
-    selector = _Selector(_matched("tpl-invoice"))
-    dispatcher, starter, _ = _dispatcher(
-        rows=[_row(channel="GMAIL", match_type="EXACT", value="finance@company.com", scope="WORKSPACE")],
-        templates=[invoice, repair],
-        template_selector=selector,
-    )
-    outcome = await dispatcher.handle(
-        channel="GMAIL",
-        raw=_gmail_message_with_attachment("finance@company.com"),
-        operator=_operator(),
-    )
-    assert outcome.triggered == ["tpl-invoice"]
-    assert len(starter.calls) == 1
-    assert starter.calls[0]["template_id"] == "tpl-invoice"
-    assert len(starter.calls[0]["attachments"]) == 1
-
-
-async def test_replay_adopts_the_existing_trigger_run_without_rematching():
-    from src.ingress.identity import instance_id_for
-
-    templates = [_template("tpl-a"), _template("tpl-b")]
-    claim_id = "11111111-1111-5111-8111-111111111111"
-    existing_run = instance_id_for(claim_id, "tpl-b")
-
-    class _ExplodingSelector:
-        async def match_candidates(self, **kwargs: Any) -> dict[str, Any]:
-            raise AssertionError("replay must adopt before matching")
-
-    async def existing(instance_id: str) -> dict[str, Any] | None:
-        if instance_id != existing_run:
-            return None
-        return {
-            "instance": {
-                "instanceId": existing_run,
-                "templateId": "tpl-b",
-                "source": "TELEGRAM",
-                "input": {},
-            }
-        }
-
-    dispatcher, starter, _ = _dispatcher(
-        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
-        templates=templates,
-        template_selector=_ExplodingSelector(),
-        existing_workflow=existing,
-    )
-    outcome = await dispatcher.handle(
-        channel="TELEGRAM",
-        raw=_telegram_update(555),
-        operator=_operator(),
-        claim_id=claim_id,
-    )
-    assert outcome.triggered == ["tpl-b"]
-    assert outcome.executions == [existing_run]
-    assert starter.calls == []
+    assert outcome.triggered == ["tpl-a", "tpl-b"]
+    assert [call["template_id"] for call in starter.calls] == ["tpl-a", "tpl-b"]
 
 
 async def test_all_candidates_declined_emits_no_selection_match(monkeypatch):
