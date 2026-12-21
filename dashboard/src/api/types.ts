@@ -364,7 +364,14 @@ export interface StepRun {
 
 /* ---------------- documents library ---------------- */
 
-export type DocumentFormat = "DOCX" | "XLSX" | "PDF" | "JSON";
+export type DocumentFormat =
+  | "DOCX"
+  | "XLSX"
+  | "PDF"
+  | "JSON"
+  | "HTML"
+  | "CSV"
+  | "PPTX";
 export type DocumentScope = "WORKSPACE" | "PERSONAL";
 
 export interface DocumentPlaceholder {

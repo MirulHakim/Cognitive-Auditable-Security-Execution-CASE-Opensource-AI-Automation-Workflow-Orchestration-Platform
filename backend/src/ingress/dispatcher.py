@@ -34,6 +34,23 @@ from typing import Any, Awaitable, Callable
 from uuid import UUID, uuid4
 
 from ..ai_intent.request_flow import ai_decision_of, request_text
+from ..ai_intent.template_fill import (
+    TEMPLATE_FILL_MARKER,
+    looks_like_referenced_template_fill,
+    looks_like_template_fill,
+    resolve_referenced_template,
+)
+from ..ai_intent.document_request import (
+    AMBIGUOUS_FORMAT_MESSAGE,
+    SUPPORTED_FORMATS_QUESTION,
+    UNSUPPORTED_FORMAT_MESSAGE,
+    document_source_attachment_names,
+    input_document_format,
+    parse_document_request,
+    parse_format_change,
+    parse_format_choice,
+    with_selected_format,
+)
 from ..ai_intent.selection import (
     NO_SELECTION_MATCH,
     allows_template_selection,
@@ -59,6 +76,11 @@ from ..workflow.config import get_workflow_settings
 from ..workflow.errors import WorkflowError
 from ..workflow.inbound_attachments import discard_staged_attachments
 from ..workflow.schemas import NODE_BY_TYPE, WorkflowStep
+from .clarifications import (
+    DEFAULT_CLARIFICATION_QUESTION,
+    PendingClarifications,
+    maybe_await,
+)
 from .identity import AI_REQUEST_KEY, instance_id_for
 
 logger = logging.getLogger(__name__)
@@ -89,6 +111,20 @@ def _routing_reason_code(value: Any) -> str:
     code = str(value or "").strip().upper()
     return code if code and _REASON_CODE.match(code) else "NO_MATCHING_TRIGGER"
 
+
+_CANCEL_COMMANDS = frozenset({"/cancel", "/reset"})
+_NEW_REQUEST_PATTERN = re.compile(
+    r"\b(?:create|make|generate|build|produce|prepare|export|save|write|draft|compile)\b"
+    r".*\b(?:report|document|file|presentation|spreadsheet|workbook|worksheet|"
+    r"letter|invoice|proposal|resume|cv)\b",
+    re.I,
+)
+_SOURCE_NEW_REQUEST_PATTERN = re.compile(
+    r"\b(?:summari[sz]e|convert|extract|translate)\b"
+    r".*\b(?:this|attached|uploaded|provided)\b",
+    re.I,
+)
+
 # A Telegram username starts with a letter and is never all digits, so a
 # username can never pass for a numeric id.
 _TELEGRAM_USERNAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,31}$")
@@ -108,6 +144,64 @@ class IngressOutcome:
     # stores them, so a replay can be traced to the runs it owns. Empty when a
     # double is used or nothing started.
     executions: list[str] = field(default_factory=list)
+    # A clarification question for the sender. The worker sends it when the
+    # dispatcher did not already have a Telegram token; success is recorded
+    # only after the provider accepts the reply.
+    clarification: str | None = None
+    reply_chat_id: str | None = None
+    # The verified whitelisted Gmail sender, for a clarification reply. Never
+    # set before the ingress gate accepted the message.
+    reply_email: str | None = None
+    replied: bool = False
+
+
+def _step_value(step: Any, name: str, default: Any = None) -> Any:
+    if isinstance(step, dict):
+        return step.get(name, default)
+    return getattr(step, name, default)
+
+
+def _template_document_steps(template: dict[str, Any]) -> list[dict[str, Any]]:
+    steps: list[dict[str, Any]] = []
+    for step in template.get("steps") or []:
+        if _step_value(step, "type") != "document":
+            continue
+        config = _step_value(step, "config", {}) or {}
+        steps.append(dict(config) if isinstance(config, dict) else {})
+    return steps
+
+
+def _template_can_generate_document(
+    template: dict[str, Any], requested_format: str | None
+) -> bool:
+    """Whether a trigger template can produce the explicitly requested format."""
+    requested = str(requested_format or "").strip().upper()
+    for config in _template_document_steps(template):
+        reference = str(config.get("templateId") or "").strip()
+        if reference and reference != "CUSTOM_FORMAT":
+            # A managed document template resolves its format in DocumentService.
+            return True
+        if reference == "CUSTOM_FORMAT":
+            fmt = str(config.get("outputFormat") or "").strip().upper()
+        else:
+            fmt = str(config.get("templateFormat") or "PDF").strip().upper()
+        if not fmt or not requested or fmt == requested:
+            return True
+    return False
+
+
+def _template_uses_custom_document(template: dict[str, Any]) -> bool:
+    return any(
+        str(config.get("templateId") or "").strip() == "CUSTOM_FORMAT"
+        for config in _template_document_steps(template)
+    )
+
+
+def _template_has_intake(template: dict[str, Any]) -> bool:
+    return any(
+        _step_value(step, "type") == "intake"
+        for step in template.get("steps") or []
+    )
 
 
 def _instance_id_of(value: Any) -> str:
@@ -137,14 +231,62 @@ def _instance_id_of(value: Any) -> str:
     return str(candidate) if candidate else ""
 
 
+def is_clarification_cancel(text: str | None) -> bool:
+    """True for the Telegram /cancel and /reset commands."""
+    parts = str(text or "").strip().split()
+    if not parts:
+        return False
+    return parts[0].lower().split("@", 1)[0] in _CANCEL_COMMANDS
+
+
+def _asks_for_format(question: str | None) -> bool:
+    text = " ".join(str(question or "").split())
+    return (
+        text in {AMBIGUOUS_FORMAT_MESSAGE, SUPPORTED_FORMATS_QUESTION}
+        or text.startswith("More than one document format was requested.")
+        or text.startswith("Which format should I generate?")
+    )
+
+
+def _looks_like_new_request(text: str | None) -> bool:
+    flat = " ".join(str(text or "").split())
+    if not flat:
+        return False
+    return bool(
+        _NEW_REQUEST_PATTERN.search(flat)
+        or _SOURCE_NEW_REQUEST_PATTERN.search(flat)
+    )
+
+
+def telegram_chat_id(channel: str, raw: dict[str, Any]) -> str | None:
+    """The chat id a reply must go to; sender numeric id as a fallback."""
+    if channel != "TELEGRAM" or not isinstance(raw, dict):
+        return None
+    message = raw.get("message")
+    if message is None and "message_id" in raw and "chat" in raw:
+        message = raw
+    if not isinstance(message, dict):
+        return None
+    chat = message.get("chat")
+    if isinstance(chat, dict) and chat.get("id") not in (None, ""):
+        return str(chat["id"])
+    sender = message.get("from")
+    if isinstance(sender, dict) and sender.get("id") not in (None, ""):
+        return str(sender["id"])
+    return None
+
+
 def sender_identities(channel: str, raw: dict[str, Any]) -> tuple[str, ...]:
     """Every identity the whitelist may match for this raw message.
 
     The first value is the primary identity: the stable one the audit hashes.
     Telegram offers the numeric `from.id` (always present and stable) and, when
-    the person has set one, `from.username`. A stored rule may name either, so
-    nothing usable is dropped. The username is read from `from` only, never
-    from the chat, a bot block or the bot token.
+    the person has set one, `from.username`. A group, supergroup or channel
+    also has its own numeric chat id, which is what a Telegram whitelist rule
+    for that chat stores. A stored rule may name any of these, so nothing
+    usable is dropped. The username is read from `from` only, never from the
+    chat, a bot block or the bot token; a private positive chat id is not added
+    because it is the sender's own id.
 
     Gmail has one identity: the parsed sender address.
     """
@@ -176,6 +318,19 @@ def sender_identities(channel: str, raw: dict[str, Any]) -> tuple[str, ...]:
         handle = username.strip().lstrip("@").lower()
         if _TELEGRAM_USERNAME_RE.match(handle):
             identities.append(handle)
+
+    chat = message.get("chat")
+    if isinstance(chat, dict):
+        chat_id = chat.get("id")
+        chat_type = str(chat.get("type") or "").strip().lower()
+        if (
+            isinstance(chat_id, int)
+            and not isinstance(chat_id, bool)
+            and (chat_type in {"group", "supergroup", "channel"} or chat_id < 0)
+        ):
+            value = str(chat_id)
+            if value not in identities:
+                identities.append(value)
     return tuple(identities)
 
 
@@ -191,6 +346,8 @@ class IngressDispatcher:
         existing_workflow: Callable[[str], Awaitable[Any]] | None = None,
         audit: AuditLogger | None = None,
         gmail_auth_required: bool = False,
+        pending_clarifications: Any | None = None,
+        documents: Any | None = None,
         template_selector: Any | None = None,
     ) -> None:
         self._workspace_id = workspace_id
@@ -198,6 +355,7 @@ class IngressDispatcher:
         self._templates = templates
         self._start = start_workflow
         self._request_flow = start_request
+        self._documents = documents
         # The existing TemplateService, used only to pick one best template
         # when more than one eligible trigger matches. Never a second matcher.
         self._template_selector = template_selector
@@ -205,6 +363,9 @@ class IngressDispatcher:
         self._existing = existing_workflow
         self._audit = audit or NullAuditLogger()
         self._gmail_auth_required = bool(gmail_auth_required)
+        # The runtime passes the bounded PostgreSQL store; unit tests default
+        # to the bounded in-memory store.
+        self._pending = pending_clarifications or PendingClarifications()
 
     async def handle(
         self,
@@ -312,6 +473,136 @@ class IngressDispatcher:
             logger.warning("ingress standardization failed channel=%s", channel)
             return IngressOutcome(blocked=True, reason="INGRESS_ERROR")
 
+        chat_id = telegram_chat_id(channel, raw)
+
+        pending_key = (self._workspace_id, operator_id, channel, sender)
+        if channel == "TELEGRAM" and is_clarification_cancel(message.body_text):
+            cancelled = await maybe_await(self._pending.pop(pending_key))
+            if cancelled is not None and cancelled.attachments:
+                await asyncio.to_thread(
+                    discard_staged_attachments, cancelled.attachments
+                )
+            acknowledgement = (
+                "Cancelled the pending request. Send a new request when ready."
+                if cancelled is not None
+                else "There is no pending request to cancel."
+            )
+            replied = await self._reply_to_clarification(
+                channel=channel,
+                telegram_token=telegram_token,
+                chat_id=chat_id,
+                question=acknowledgement,
+            )
+            return IngressOutcome(
+                blocked=False,
+                reason="CLARIFICATION_CANCELLED",
+                clarification=acknowledgement,
+                reply_chat_id=chat_id,
+                reply_email=sender if channel == "GMAIL" else None,
+                replied=replied,
+            )
+        pending = await maybe_await(self._pending.get(pending_key))
+        if pending is not None and pending.origin_ref == request_ref:
+            # The same inbound update is being retried after a failed reply.
+            # Keep the pending request and return the same question; never
+            # merge the original request with itself.
+            replied = await self._reply_to_clarification(
+                channel=channel,
+                telegram_token=telegram_token,
+                chat_id=chat_id,
+                question=pending.question,
+            )
+            return IngressOutcome(
+                blocked=False,
+                reason="CLARIFICATION",
+                clarification=pending.question,
+                reply_chat_id=chat_id,
+                reply_email=sender if channel == "GMAIL" else None,
+                replied=replied,
+            )
+        new_text = (message.body_text or "").strip()
+        has_new_attachments = bool(getattr(message, "attachments", None))
+        format_question = pending is not None and _asks_for_format(pending.question)
+        template_fill_pending = bool(
+            pending is not None
+            and str(pending.question or "").startswith(TEMPLATE_FILL_MARKER)
+        )
+        attachment_wait = bool(
+            pending is not None
+            and pending.attachments
+            and not (pending.text or "").strip()
+        )
+        opens_new_request = False
+        format_change: str | None = None
+        if pending is not None and not (attachment_wait and not has_new_attachments):
+            if template_fill_pending and not has_new_attachments:
+                # A reply with missing field values continues the same template
+                # request; previously confirmed values stay in the combined text.
+                opens_new_request = _looks_like_new_request(new_text)
+            elif has_new_attachments:
+                opens_new_request = True
+            elif format_question:
+                opens_new_request = _looks_like_new_request(new_text)
+            else:
+                changed = parse_format_change(new_text)
+                if changed is not None:
+                    format_change = changed
+                elif parse_document_request(new_text).intent or _looks_like_new_request(new_text):
+                    opens_new_request = True
+        if opens_new_request and pending is not None:
+            removed = await maybe_await(self._pending.pop(pending_key))
+            stale = removed.attachments if removed is not None else pending.attachments
+            if stale:
+                await asyncio.to_thread(discard_staged_attachments, stale)
+            pending = None
+        continuing = pending is not None
+        effective_message = message
+        if continuing and pending is not None:
+            if format_question:
+                status, chosen = parse_format_choice(new_text)
+                if status == "supported" and chosen:
+                    resolved_text = with_selected_format(pending.text or "", chosen)
+                    effective_message = message.model_copy(
+                        update={"body_text": resolved_text}
+                    )
+                else:
+                    if status == "unsupported":
+                        question = UNSUPPORTED_FORMAT_MESSAGE
+                    elif status == "ambiguous":
+                        question = AMBIGUOUS_FORMAT_MESSAGE
+                    else:
+                        question = SUPPORTED_FORMATS_QUESTION
+                    replied = await self._reply_to_clarification(
+                        channel=channel,
+                        telegram_token=telegram_token,
+                        chat_id=chat_id,
+                        question=question,
+                    )
+                    return IngressOutcome(
+                        blocked=False,
+                        reason="CLARIFICATION",
+                        clarification=question,
+                        reply_chat_id=chat_id,
+                        reply_email=sender if channel == "GMAIL" else None,
+                        replied=replied,
+                    )
+            elif format_change is not None:
+                # Priority 1: a format change for the same active request
+                # updates the authoritative format and keeps the original
+                # request content. Keep the stored pending row until the request
+                # flow returns, so a transient failure retries from the old row.
+                updated_text = with_selected_format(pending.text or "", format_change)
+                effective_message = message.model_copy(
+                    update={"body_text": updated_text}
+                )
+            else:
+                combined = "\n".join(
+                    part
+                    for part in ((pending.text or "").strip(), new_text)
+                    if part
+                )
+                effective_message = message.model_copy(update={"body_text": combined})
+
         # Attachments are fetched only after the whitelist gate accepted the
         # message. Gmail already carries the bytes in the raw message; Telegram
         # is asked for its file only now that the sender is authorized. The
@@ -343,6 +634,11 @@ class IngressDispatcher:
         triggered: list[str] = []
         skipped: list[str] = []
         executions: list[str] = []
+        ai_no_match_reason: str | None = None
+        eligible_triggers: list[dict[str, Any]] = []
+        clarification_question: str | None = None
+        clarification_replied = False
+        clarification_chat_id: str | None = None
         trigger_candidates = 0
         selection_declined = 0
         selection_evaluated = 0
@@ -350,6 +646,46 @@ class IngressDispatcher:
         # source/subject/body. With the flag off no condition is read.
         selection_enabled = get_workflow_settings().selection_conditions_enabled
         selection_values = message_values(message)
+        document_text = "\n".join(
+            part
+            for part in (
+                (effective_message.subject or ""),
+                (effective_message.body_text or ""),
+            )
+            if part.strip()
+        )
+        document_request = parse_document_request(document_text)
+        template_fill_attached = bool(
+            raw_files and looks_like_template_fill(document_text, raw_files)
+        )
+        template_fill_referenced = False
+        if (
+            not continuing
+            and not raw_files
+            and self._documents is not None
+            and looks_like_referenced_template_fill(document_text)
+        ):
+            try:
+                reference = await resolve_referenced_template(
+                    text=document_text,
+                    documents=self._documents,
+                    templates=None,
+                    workflow_templates=templates,
+                    user=self._current_user(operator),
+                )
+                template_fill_referenced = reference is not None
+            except Exception:
+                template_fill_referenced = False
+        document_needs_clarification = bool(
+            document_request.intent and not document_request.complete
+        )
+        source_attachment_only = bool(
+            not document_text.strip()
+            and not continuing
+            and document_source_attachment_names(
+                getattr(message, "attachments", ())
+            )
+        )
         case_input = {
             "subject": message.subject or "",
             "body_text": message.body_text,
@@ -357,6 +693,12 @@ class IngressDispatcher:
             "sender": message.sender.id,
             "request_ref": request_ref,
         }
+        source_attachments = list(getattr(message, "attachments", ()) or [])
+        if continuing and pending is not None:
+            source_attachments.extend(pending.attachments or [])
+        source_input_format = input_document_format(source_attachments)
+        if source_input_format:
+            case_input["_input_document_format"] = source_input_format
         # Friendly names for the Runs view only, and only when the provider
         # gave one. `sender` stays the exact, usable identifier.
         if message.sender.display_name:
@@ -364,13 +706,39 @@ class IngressDispatcher:
         username = str((message.metadata or {}).get("telegram_username") or "")
         if username:
             case_input["sender_username"] = username
-        eligible_triggers: list[dict[str, Any]] = []
-        for template in templates:
+        for template in ([] if continuing else templates):
+            if template_fill_attached or template_fill_referenced:
+                # A supplied or referenced template that the user asked CASE to
+                # fill owns the route; do not let a generic intake workflow
+                # consume it first.
+                template_id = str(template.get("templateId") or template.get("template_id") or "")
+                if template_id:
+                    skipped.append(template_id)
+                continue
             trigger = self._trigger_for(template, channel)
             if trigger is None:
                 continue
-            trigger_candidates += 1
             template_id = str(template.get("templateId") or template.get("template_id") or "")
+            if document_request.intent and (
+                document_needs_clarification
+                or not _template_can_generate_document(
+                    template, document_request.format
+                )
+            ):
+                # An explicit document request owns the route. A bare request
+                # must clarify first; a complete request only uses a trigger
+                # workflow that actually contains a compatible Document step.
+                if template_id:
+                    skipped.append(template_id)
+                continue
+            if source_attachment_only and not _template_has_intake(template):
+                # A bare upload has no instruction for a workflow that cannot
+                # read the file. Keep it for the request flow so the sender can
+                # give the instruction and output format.
+                if template_id:
+                    skipped.append(template_id)
+                continue
+            trigger_candidates += 1
             if not template_id:
                 continue
             if not _template_eligible(template):
@@ -411,7 +779,6 @@ class IngressDispatcher:
                 {"template": template, "template_id": template_id}
             )
 
-        ai_no_match_reason: str | None = None
         if eligible_triggers:
             chosen: dict[str, Any] | None = None
             ai_decision: dict[str, Any] | None = None
@@ -495,6 +862,7 @@ class IngressDispatcher:
                     message=message,
                     case_input=case_input,
                     raw_files=raw_files,
+                    document_request=document_request,
                     ai_decision=ai_decision,
                 )
                 triggered.append(template_id)
@@ -528,10 +896,10 @@ class IngressDispatcher:
                     "templateId": already.get("templateId"),
                 }
             else:
-                staged = None
+                staged: list[dict[str, Any]] = []
                 try:
                     request_kwargs: dict[str, Any] = {
-                        "message": message,
+                        "message": effective_message,
                         "user": self._current_user(operator),
                         "execution_id": request_execution_id,
                         # The run records its own JOB_RECEIVED with this ref and the
@@ -540,17 +908,71 @@ class IngressDispatcher:
                         "request_ref": request_ref,
                         "std_message_output_hash": message_content_hash(message),
                     }
+                    if continuing and pending is not None and pending.attachments:
+                        staged.extend(pending.attachments)
                     if raw_files:
-                        staged = await asyncio.to_thread(
+                        new_staged = await asyncio.to_thread(
                             inbound_attachments.stage_attachments, raw_files
                         )
+                        staged.extend(new_staged)
+                    if staged:
                         request_kwargs["attachments"] = staged
                     request = await self._request_flow(**request_kwargs)
-                    if staged and str(request.get("status") or "") != "STARTED":
-                        await asyncio.to_thread(discard_staged_attachments, staged)
+                    request_status = str(request.get("status") or "")
+                    if request_status == "CLARIFICATION":
+                        question = (
+                            str(request.get("question") or "").strip()
+                            or DEFAULT_CLARIFICATION_QUESTION
+                        )
+                        await maybe_await(self._pending.put(
+                            pending_key,
+                            text=(effective_message.body_text or effective_message.subject or "").strip(),
+                            origin_ref=request_ref,
+                            question=question,
+                            attachments=staged,
+                        ))
+                        clarification_question = question
+                        clarification_chat_id = chat_id
+                        clarification_replied = await self._reply_to_clarification(
+                            channel=channel,
+                            telegram_token=telegram_token,
+                            chat_id=chat_id,
+                            question=question,
+                        )
+                    elif request_status == "STARTED":
+                        # The started run owns the staged attachments; the
+                        # engine reads and discards them after Gate 1 (or on
+                        # rejection). Only the clarification context is consumed.
+                        if continuing:
+                            await maybe_await(self._pending.pop(pending_key))
+                    elif request_status == "UNSUPPORTED":
+                        # A clear refusal (unsupported or conflicting format)
+                        # is sent back as an explanation, never stored as a
+                        # pending clarification and never treated as success.
+                        message = str(request.get("message") or "").strip()
+                        if message:
+                            clarification_question = message
+                            clarification_chat_id = chat_id
+                            clarification_replied = await self._reply_to_clarification(
+                                channel=channel,
+                                telegram_token=telegram_token,
+                                chat_id=chat_id,
+                                question=message,
+                            )
+                        if staged:
+                            await asyncio.to_thread(discard_staged_attachments, staged)
+                        if continuing:
+                            await maybe_await(self._pending.pop(pending_key))
+                    else:
+                        if staged:
+                            await asyncio.to_thread(discard_staged_attachments, staged)
+                        if continuing:
+                            await maybe_await(self._pending.pop(pending_key))
                 except WorkflowError as exc:
                     if staged:
                         await asyncio.to_thread(discard_staged_attachments, staged)
+                    if continuing:
+                        await maybe_await(self._pending.pop(pending_key))
                     adopted = await self._adopt_after_conflict(
                         exc,
                         instance_id=request_execution_id,
@@ -567,7 +989,9 @@ class IngressDispatcher:
                         "templateId": adopted.get("templateId"),
                     }
                 except Exception:
-                    if staged:
+                    # A continuing request still owns its pending row and staged
+                    # attachments. Keep them for the worker retry.
+                    if staged and not clarification_question and not continuing:
                         await asyncio.to_thread(discard_staged_attachments, staged)
                     raise
             if request.get("status") == "STARTED":
@@ -602,18 +1026,51 @@ class IngressDispatcher:
                     "request_ref": request_ref,
                 },
             )
-        reason = (
-            "NO_MATCH"
-            if not triggered and (request is not None or ai_no_match_reason is not None)
-            else None
-        )
+        if request is not None and not triggered:
+            request_status = request.get("status")
+            if request_status == "CLARIFICATION":
+                reason = "CLARIFICATION"
+            elif request_status == "UNSUPPORTED":
+                reason = str(request.get("reason") or "UNSUPPORTED_DOCUMENT_FORMAT")
+            else:
+                reason = "NO_MATCH"
+        elif not triggered and ai_no_match_reason is not None:
+            reason = "NO_MATCH"
+        else:
+            reason = None
         return IngressOutcome(
             blocked=False,
             triggered=triggered,
             skipped=skipped,
             reason=reason,
             executions=executions,
+            clarification=clarification_question,
+            reply_chat_id=clarification_chat_id,
+            reply_email=(
+                sender
+                if clarification_question and channel == "GMAIL"
+                else None
+            ),
+            replied=clarification_replied,
         )
+
+    async def _reply_to_clarification(
+        self,
+        *,
+        channel: str,
+        telegram_token: str | None,
+        chat_id: str | None,
+        question: str,
+    ) -> bool:
+        """Send one Telegram clarification question; a failure is retried."""
+        if channel == "TELEGRAM" and telegram_token and chat_id:
+            from ..integrations.telegram import send_telegram
+
+            await send_telegram(
+                secret=telegram_token, chat_id=str(chat_id), text=question
+            )
+            return True
+        return False
 
     async def _adopt_existing_trigger(
         self,
@@ -653,16 +1110,27 @@ class IngressDispatcher:
         message: Any,
         case_input: dict[str, Any],
         raw_files: list[inbound_attachments.RawAttachment],
+        document_request: Any,
         ai_decision: dict[str, Any] | None = None,
     ) -> tuple[str, str]:
         """Start the one selected trigger template; stage files only now."""
         template_id = str(candidate["template_id"])
+        template = candidate.get("template") or {}
         # One claim and one template own one run: the same message always
         # resolves to the same execution id.
         run_id = instance_id_for(claim_id, template_id) if claim_id else None
+        template_case_input = dict(case_input)
+        if document_request.intent and document_request.format:
+            template_case_input["_document_format"] = document_request.format
+            if (
+                document_request.complete
+                and document_request.payload is not None
+                and _template_uses_custom_document(template)
+            ):
+                template_case_input["_document_payload"] = document_request.payload
         start_kwargs: dict[str, Any] = {
             "template_id": template_id,
-            "case_input": case_input,
+            "case_input": template_case_input,
             "user": self._current_user(operator),
             "source": channel,
             "request_ref": request_ref,
@@ -723,8 +1191,11 @@ class IngressDispatcher:
             return None
         try:
             detail = await self._existing(instance_id)
-        except Exception:
-            logger.warning("ingress existing instance lookup failed")
+        except Exception as exc:
+            # A first delivery has no stored run yet, so `detail` raises 404.
+            # That is the normal "nothing to adopt" answer, not a failure.
+            if not (isinstance(exc, WorkflowError) and exc.status_code == 404):
+                logger.warning("ingress existing instance lookup failed")
             return None
         instance = detail.get("instance") if isinstance(detail, dict) else None
         if not isinstance(instance, dict):
@@ -893,5 +1364,6 @@ __all__ = [
     "IngressDispatcher",
     "IngressOutcome",
     "SPECIFIC_WHITELISTED",
+    "is_clarification_cancel",
     "sender_identities",
 ]

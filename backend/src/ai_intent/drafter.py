@@ -113,7 +113,7 @@ CONFIG_RULES = (
     "type needs; an empty config is never executable. Requirements per type:\n"
     "- llm_agent / agent_react: \"instruction\" saying what the AI must do for this "
     "case (required).\n"
-    "- document: \"title\" and \"outputFormat\" (DOCX, XLSX, PDF or JSON).\n"
+    "- document: \"title\" and \"outputFormat\" (DOCX, XLSX, PDF, JSON, HTML, CSV or PPTX).\n"
     "- intake: \"acceptedFileTypes\".\n"
     "- notification: \"channel\" (email or telegram).\n"
     "- validation: \"requiredFields\".\n"

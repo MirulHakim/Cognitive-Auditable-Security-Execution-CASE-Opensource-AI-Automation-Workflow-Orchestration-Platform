@@ -28,8 +28,11 @@ from pydantic import BaseModel
 
 from .budget import estimate_messages_tokens, prompt_fits
 from .config import (
+    CONTEXT_SAFETY_TOKENS,
     DEFAULT_NUM_CTX,
     DEFAULT_NUM_PREDICT,
+    MAX_NUM_PREDICT_LIMIT,
+    MIN_NUM_PREDICT,
     AiSettings,
     get_ai_settings,
 )
@@ -173,13 +176,31 @@ class LlmClient:
         model: str | None = None,
         timeout_seconds: float | None = None,
         retry_transient: bool = True,
+        output_tokens: int | None = None,
     ) -> str:
         try:
             from ollama import AsyncClient
         except Exception:  # pragma: no cover - dependency is pinned
             raise LlmUnavailable("OLLAMA_SDK_MISSING") from None
 
-        budget = self.settings.prompt_token_budget
+        num_ctx = max(1, int(self.settings.num_ctx))
+        effective_predict = int(self.settings.num_predict)
+        if output_tokens is not None:
+            try:
+                requested = int(output_tokens)
+            except (TypeError, ValueError):
+                requested = None
+            if requested is not None and requested > 0:
+                effective_predict = requested
+        effective_predict = max(
+            MIN_NUM_PREDICT, min(effective_predict, MAX_NUM_PREDICT_LIMIT)
+        )
+        effective_predict = min(
+            effective_predict, max(MIN_NUM_PREDICT, num_ctx - CONTEXT_SAFETY_TOKENS)
+        )
+        # The prompt budget uses the answer bound of this call, so a caller that
+        # asks for a larger answer also leaves that room inside the window.
+        budget = max(0, num_ctx - effective_predict - CONTEXT_SAFETY_TOKENS)
         if not prompt_fits(messages, budget):
             # Refuse before sending: a cut prompt would silently lose the tail of
             # the request or the catalogue. Report sizes only, never content.
@@ -192,8 +213,8 @@ class LlmClient:
 
         options: dict[str, Any] = {
             "temperature": self.settings.temperature if temperature is None else temperature,
-            "num_ctx": self.settings.num_ctx,
-            "num_predict": self.settings.num_predict,
+            "num_ctx": num_ctx,
+            "num_predict": effective_predict,
         }
         # A caller may set its own bound for this call (a cold draft needs more
         # than the matching timeout). A timeout under that explicit bound is not
@@ -254,6 +275,7 @@ class LlmClient:
         model: str | None = None,
         timeout_seconds: float | None = None,
         retry_transient: bool = True,
+        output_tokens: int | None = None,
     ) -> str:
         messages = []
         if system:
@@ -265,6 +287,7 @@ class LlmClient:
             model=model,
             timeout_seconds=timeout_seconds,
             retry_transient=retry_transient,
+            output_tokens=output_tokens,
         )
 
     async def generate_json(
@@ -276,6 +299,7 @@ class LlmClient:
         model: str | None = None,
         timeout_seconds: float | None = None,
         retry_transient: bool = True,
+        output_tokens: int | None = None,
     ) -> Any:
         raw = await self._chat(
             ([{"role": "system", "content": system}] if system else [])
@@ -285,6 +309,7 @@ class LlmClient:
             model=model,
             timeout_seconds=timeout_seconds,
             retry_transient=retry_transient,
+            output_tokens=output_tokens,
         )
         return _loads(raw)
 
@@ -298,6 +323,7 @@ class LlmClient:
         model: str | None = None,
         timeout_seconds: float | None = None,
         retry_transient: bool = True,
+        output_tokens: int | None = None,
     ) -> _ModelT:
         """Ask for one object shaped by a Pydantic schema (document generators).
 
@@ -314,6 +340,7 @@ class LlmClient:
             model=model,
             timeout_seconds=timeout_seconds,
             retry_transient=retry_transient,
+            output_tokens=output_tokens,
         )
         return schema.model_validate(_loads(raw))
 

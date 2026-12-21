@@ -35,6 +35,15 @@ def _violation(rule: str, message: str, step_id: str | None = None) -> dict[str,
     return payload
 
 
+# Destinations supplied by the inbound system at run time. A grounded draft
+# may reference the sender instead of inventing an address.
+SYSTEM_RECIPIENT_PLACEHOLDERS = {
+    "{{sender}}",
+    "{{telegram_chat_id}}",
+    "{{sender_username}}",
+}
+
+
 # Selection grammar: the same safe DSL, but stricter than the legacy reader.
 # The legacy parser reads `subject === 'x'` as `==` with the value `= 'x'`, which
 # is never true. The engine must keep that behaviour, but a selection condition
@@ -337,7 +346,7 @@ def validate_business_rules(
                         step_id(step),
                     )
                 )
-            else:
+            elif recipient.casefold() not in SYSTEM_RECIPIENT_PLACEHOLDERS:
                 try:
                     normalize_identifier("GMAIL", "EXACT", recipient)
                 except WhitelistValidationError:
@@ -363,11 +372,19 @@ def validate_business_rules(
             template_id = str(config.get("templateId") or "").strip()
             output_format = str(config.get("outputFormat") or "DOCX").upper()
             output_scope = str(config.get("outputScope") or "PERSONAL").upper()
-            if output_format not in {"DOCX", "XLSX", "PDF", "JSON"}:
+            if output_format not in {
+                "DOCX",
+                "XLSX",
+                "PDF",
+                "JSON",
+                "HTML",
+                "CSV",
+                "PPTX",
+            }:
                 issues.append(
                     _violation(
                         "document-format",
-                        "Choose DOCX, XLSX, PDF or JSON for this document.",
+                        "Choose DOCX, XLSX, PDF, JSON, HTML, CSV or PPTX for this document.",
                         step_id(step),
                     )
                 )
@@ -508,7 +525,13 @@ def validate_ai_draft(
         if step.type in {"gmail", "telegram"}:
             key = "emailRecipient" if step.type == "gmail" else "telegramChatId"
             destination = str(own.get(key) or "").strip()
-            if destination and _norm(destination) not in request:
+            # The inbound sender is a system-provided destination, not an
+            # invented address.  A draft may reference it by placeholder.
+            if (
+                destination
+                and _norm(destination) not in request
+                and destination.casefold() not in SYSTEM_RECIPIENT_PLACEHOLDERS
+            ):
                 issues.append(
                     _violation(
                         "recipient-invented",

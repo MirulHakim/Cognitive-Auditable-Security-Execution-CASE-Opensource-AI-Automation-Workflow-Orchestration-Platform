@@ -46,9 +46,12 @@ const FORMAT_STYLE: Record<DocumentFormat, string> = {
   XLSX: "border-success/30 bg-success/10 text-success",
   PDF: "border-danger/30 bg-danger/10 text-danger",
   JSON: "border-warning/30 bg-warning/10 text-warning",
+  HTML: "border-purple-400/30 bg-purple-400/10 text-purple-300",
+  CSV: "border-emerald-400/30 bg-emerald-400/10 text-emerald-300",
+  PPTX: "border-orange-400/30 bg-orange-400/10 text-orange-300",
 };
 
-const FORMATS: DocumentFormat[] = ["DOCX", "XLSX", "PDF", "JSON"];
+const FORMATS: DocumentFormat[] = ["DOCX", "XLSX", "PDF", "JSON", "HTML", "CSV", "PPTX"];
 
 function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -236,11 +239,11 @@ const DocumentsView: React.FC = () => {
             <h1 className="text-lg font-bold tracking-tight sm:text-xl">Documents</h1>
             <span className="inline-flex items-center gap-1 rounded-full border border-accent-primary/20 bg-accent-primary/10 px-2.5 py-0.5 text-[10px] font-mono font-medium text-accent-primary">
               <FiFileText className="h-3 w-3" />
-              4 formats
+              7 formats
             </span>
           </div>
           <p className="mt-1 max-w-2xl text-xs text-muted">
-            Upload DOCX, XLSX, PDF or JSON templates. CASE extracts their
+            Upload DOCX, XLSX, PDF, JSON or HTML templates. CASE extracts their
             placeholders, then workflows fill them with structured AI data.
           </p>
         </div>
@@ -844,7 +847,7 @@ const UploadTemplateModal: React.FC<{
           <div>
             <h2 className="text-sm font-semibold text-primary">Upload template</h2>
             <p className="mt-0.5 text-[11px] text-muted">
-              DOCX, XLSX, PDF or JSON · 15 MB max
+              DOCX, XLSX, PDF, JSON or HTML · 15 MB max
             </p>
           </div>
           <button
@@ -862,7 +865,7 @@ const UploadTemplateModal: React.FC<{
           <input
             ref={inputRef}
             type="file"
-            accept=".docx,.xlsx,.pdf,.json"
+            accept=".docx,.xlsx,.pdf,.json,.html"
             className="hidden"
             onChange={(event) => {
               const chosen = event.target.files?.[0] ?? null;
