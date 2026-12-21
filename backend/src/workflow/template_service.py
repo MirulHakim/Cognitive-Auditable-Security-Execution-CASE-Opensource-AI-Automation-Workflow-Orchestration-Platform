@@ -694,19 +694,50 @@ class TemplateService:
         match = await match_template(request_text, await self._candidates(), self._llm)
         return self._selected_payload(match) if match.matched else self._no_match_payload(match)
 
+    async def match_candidates(
+        self,
+        request_text: str,
+        templates: list[dict[str, Any]],
+        *,
+        selection_values: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Pick one best template from an eligible trigger subset, without audit.
+
+        The caller has already enforced whitelist, sender scope and approval.
+        The existing matcher filters candidates again and applies the same
+        confidence, grounding and ambiguity rules. The caller records the
+        decision with `record_selected` / `record_no_match` after it knows the
+        execution id (or no-match decision id).
+        """
+        match = await self._match_for_selection(
+            request_text, selection_values, candidates=templates
+        )
+        return (
+            self._selected_payload(match)
+            if match.matched
+            else self._no_match_payload(match)
+        )
+
     async def _match_for_selection(
         self,
         request_text: str,
         selection_values: dict[str, str] | None,
+        *,
+        candidates: list[dict[str, Any]] | None = None,
     ) -> MatchResult:
         """The candidates the matcher sees, after the selection filter.
 
         With the flag off this is exactly today's path: one query, the same
         repository order, no evaluation. With it on, a template whose selection
         condition is false (or cannot be answered) is removed before the matcher
-        runs, so the matcher can never choose it.
+        runs, so the matcher can never choose it. A caller that already built
+        an eligible subset (trigger routing) passes it in; the same filter and
+        matcher then apply to that subset only.
         """
-        candidates = await self._candidates()
+        if candidates is None:
+            candidates = await self._candidates()
+        else:
+            candidates = list(candidates)
         if not (self.settings.selection_conditions_enabled and candidates):
             return await match_template(request_text, candidates, self._llm)
 

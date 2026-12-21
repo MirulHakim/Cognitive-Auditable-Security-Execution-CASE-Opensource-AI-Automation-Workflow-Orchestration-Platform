@@ -50,6 +50,7 @@ from ..ai_intent.document_request import (
     parse_format_choice,
     with_selected_format,
 )
+from ..ai_intent.request_flow import ai_decision_of, request_text
 from ..ai_intent.selection import (
     NO_SELECTION_MATCH,
     allows_template_selection,
@@ -87,6 +88,9 @@ logger = logging.getLogger(__name__)
 CHANNEL_TRIGGER = {"GMAIL": "trigger_email", "TELEGRAM": "trigger_telegram"}
 ANY_WHITELISTED = "ANY_WHITELISTED"
 SPECIFIC_WHITELISTED = "SPECIFIC_WHITELISTED"
+TRIGGER_MODE_SINGLE_BEST = "SINGLE_BEST"
+TRIGGER_MODE_MULTI = "MULTI"
+_TRIGGER_REASON_CODE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 _CANCEL_COMMANDS = frozenset({"/cancel", "/reset"})
 _NEW_REQUEST_PATTERN = re.compile(
     r"\b(?:create|make|generate|build|produce|prepare|export|save|write|draft|compile)\b"
@@ -177,6 +181,21 @@ def _template_has_intake(template: dict[str, Any]) -> bool:
         _step_value(step, "type") == "intake"
         for step in template.get("steps") or []
     )
+
+
+def _template_eligible(template: dict[str, Any]) -> bool:
+    """Only an active, approved, non-archived template may start."""
+    if not bool(template.get("isActive", template.get("is_active", False))):
+        return False
+    if template.get("archivedAt") or template.get("archived_at"):
+        return False
+    status = template.get("reviewStatus", template.get("review_status"))
+    return status is not None and str(status).strip().upper() == "APPROVED"
+
+
+def _reason_code(value: Any) -> str:
+    code = str(value or "").strip().upper()
+    return code if code and _TRIGGER_REASON_CODE.match(code) else "NO_MATCHING_TRIGGER"
 
 
 def _instance_id_of(value: Any) -> str:
@@ -323,6 +342,7 @@ class IngressDispatcher:
         gmail_auth_required: bool = False,
         pending_clarifications: Any | None = None,
         documents: Any | None = None,
+        template_selector: Any | None = None,
     ) -> None:
         self._workspace_id = workspace_id
         self._gate = gate
@@ -330,6 +350,7 @@ class IngressDispatcher:
         self._start = start_workflow
         self._request_flow = start_request
         self._documents = documents
+        self._template_selector = template_selector
         # Reads one stored run, used to adopt it when a message is replayed.
         self._existing = existing_workflow
         self._audit = audit or NullAuditLogger()
@@ -675,6 +696,7 @@ class IngressDispatcher:
         username = str((message.metadata or {}).get("telegram_username") or "")
         if username:
             case_input["sender_username"] = username
+        eligible_triggers: list[dict[str, Any]] = []
         for template in ([] if continuing else templates):
             if template_fill_attached or template_fill_referenced:
                 # A supplied or referenced template that the user asked CASE to
@@ -710,6 +732,10 @@ class IngressDispatcher:
             trigger_candidates += 1
             if not template_id:
                 continue
+            if not _template_eligible(template):
+                # Only an active, approved, non-archived template may start.
+                skipped.append(template_id)
+                continue
             if not await self._sender_scope_allows(trigger, channel, identities):
                 skipped.append(template_id)
                 await self._audit_routing(
@@ -737,64 +763,32 @@ class IngressDispatcher:
                 selection_declined += 1
                 skipped.append(template_id)
                 continue
-            # One claim and one template own one run: the same message always
-            # resolves to the same execution id.
-            run_id = instance_id_for(claim_id, template_id) if claim_id else None
-            template_case_input = dict(case_input)
-            if document_request.intent and document_request.format:
-                template_case_input["_document_format"] = document_request.format
-                if (
-                    document_request.complete
-                    and document_request.payload is not None
-                    and _template_uses_custom_document(template)
-                ):
-                    template_case_input["_document_payload"] = document_request.payload
-            start_kwargs: dict[str, Any] = {
-                "template_id": template_id,
-                "case_input": template_case_input,
-                "user": self._current_user(operator),
-                "source": channel,
-                "request_ref": request_ref,
-                # Same value as MESSAGE_STANDARDIZED.output_hash, so the run
-                # can record which standardized message it acted on.
-                "std_message_output_hash": message_content_hash(message),
-            }
-            if run_id is not None:
-                start_kwargs["instance_id"] = run_id
-            staged: list[dict[str, Any]] | None = None
-            if raw_files:
-                staged = await asyncio.to_thread(
-                    inbound_attachments.stage_attachments, raw_files
-                )
-                start_kwargs["attachments"] = staged
-            try:
-                started = await self._start(**start_kwargs)
-            except WorkflowError as exc:
-                if staged:
-                    await asyncio.to_thread(discard_staged_attachments, staged)
-                # An expected duplicate-id conflict is the replay: adopt the run
-                # the first attempt created. Any other start failure propagates
-                # so the worker retries and never marks the claim handled.
-                adopted = await self._adopt_after_conflict(
-                    exc,
-                    instance_id=run_id,
-                    template_id=template_id,
+            eligible_triggers.append(
+                {
+                    "template": template,
+                    "template_id": template_id,
+                    "trigger": trigger,
+                }
+            )
+
+        ai_no_match_reason: str | None = None
+        if eligible_triggers:
+            started_ids, started_executions, ai_no_match_reason = (
+                await self._start_trigger_candidates(
+                    candidates=eligible_triggers,
                     channel=channel,
+                    operator=operator,
+                    claim_id=claim_id,
                     request_ref=request_ref,
+                    message=effective_message,
+                    case_input=case_input,
+                    document_request=document_request,
+                    raw_files=raw_files,
+                    selection_values=selection_values,
                 )
-                if adopted is None:
-                    raise
-                executions.append(str(adopted["instanceId"]))
-                triggered.append(template_id)
-                continue
-            except Exception:
-                if staged:
-                    await asyncio.to_thread(discard_staged_attachments, staged)
-                raise
-            instance_id = _instance_id_of(started)
-            if instance_id:
-                executions.append(instance_id)
-            triggered.append(template_id)
+            )
+            triggered.extend(started_ids)
+            executions.extend(started_executions)
 
         request: dict[str, Any] | None = None
         if trigger_candidates == 0 and self._request_flow is not None:
@@ -948,19 +942,22 @@ class IngressDispatcher:
                         NO_SELECTION_MATCH
                         if selection_declined
                         and selection_declined == selection_evaluated
-                        else "NO_MATCHING_TRIGGER"
+                        else (ai_no_match_reason or "NO_MATCHING_TRIGGER")
                     ),
                     "request_ref": request_ref,
                 },
             )
-        if request is not None and not triggered:
-            request_status = request.get("status")
-            if request_status == "CLARIFICATION":
-                reason = "CLARIFICATION"
-            elif request_status == "UNSUPPORTED":
-                reason = str(request.get("reason") or "UNSUPPORTED_DOCUMENT_FORMAT")
-            else:
+        if not triggered and (request is not None or ai_no_match_reason is not None):
+            if request is None:
                 reason = "NO_MATCH"
+            else:
+                request_status = request.get("status")
+                if request_status == "CLARIFICATION":
+                    reason = "CLARIFICATION"
+                elif request_status == "UNSUPPORTED":
+                    reason = str(request.get("reason") or "UNSUPPORTED_DOCUMENT_FORMAT")
+                else:
+                    reason = "NO_MATCH"
         else:
             reason = None
         return IngressOutcome(
@@ -978,6 +975,227 @@ class IngressDispatcher:
             ),
             replied=clarification_replied,
         )
+
+    async def _start_trigger_candidates(
+        self,
+        *,
+        candidates: list[dict[str, Any]],
+        channel: str,
+        operator: dict[str, Any],
+        claim_id: str | None,
+        request_ref: str,
+        message: Any,
+        case_input: dict[str, Any],
+        document_request: Any,
+        raw_files: list[inbound_attachments.RawAttachment],
+        selection_values: dict[str, str],
+    ) -> tuple[list[str], list[str], str | None]:
+        """Start explicit fan-out candidates, then the one best match left.
+
+        Gmail keeps its existing fan-out semantics. Telegram defaults to one
+        best match across eligible candidates; a Telegram trigger opts into
+        fan-out only with `triggerMode = "MULTI"` on its trigger step.
+        """
+        fanout: list[dict[str, Any]] = []
+        single: list[dict[str, Any]] = []
+        for candidate in candidates:
+            if (
+                channel == "TELEGRAM"
+                and self._trigger_mode(candidate["trigger"])
+                != TRIGGER_MODE_MULTI
+            ):
+                single.append(candidate)
+            else:
+                fanout.append(candidate)
+
+        triggered: list[str] = []
+        executions: list[str] = []
+        for candidate in fanout:
+            template_id, instance_id = await self._start_one_trigger(
+                candidate,
+                channel=channel,
+                operator=operator,
+                claim_id=claim_id,
+                request_ref=request_ref,
+                message=message,
+                case_input=case_input,
+                document_request=document_request,
+                raw_files=raw_files,
+            )
+            triggered.append(template_id)
+            if instance_id:
+                executions.append(instance_id)
+
+        if not single:
+            return triggered, executions, None
+
+        if len(single) == 1:
+            template_id, instance_id = await self._start_one_trigger(
+                single[0],
+                channel=channel,
+                operator=operator,
+                claim_id=claim_id,
+                request_ref=request_ref,
+                message=message,
+                case_input=case_input,
+                document_request=document_request,
+                raw_files=raw_files,
+            )
+            triggered.append(template_id)
+            if instance_id:
+                executions.append(instance_id)
+            return triggered, executions, None
+
+        # Duplicate inbound delivery: adopt the run this claim already owns
+        # instead of matching or starting a second run.
+        if claim_id:
+            for candidate in single:
+                run_id = instance_id_for(claim_id, candidate["template_id"])
+                existing = await self._existing_instance(
+                    run_id,
+                    template_id=candidate["template_id"],
+                    channel=channel,
+                    request_ref=request_ref,
+                )
+                if existing is not None:
+                    triggered.append(candidate["template_id"])
+                    executions.append(str(existing["instanceId"]))
+                    return triggered, executions, None
+
+        selector = self._template_selector
+        if selector is None:
+            # Never fall back to an arbitrary first candidate.
+            logger.warning(
+                "ingress.trigger_match_unavailable candidates=%d", len(single)
+            )
+            return triggered, executions, "NO_MATCHING_TRIGGER"
+
+        decision_execution_id = (
+            instance_id_for(claim_id, AI_REQUEST_KEY) if claim_id else str(uuid4())
+        )
+        decision = await selector.match_candidates(
+            request_text=request_text(message),
+            templates=[candidate["template"] for candidate in single],
+            selection_values=selection_values,
+        )
+        if not decision.get("matched"):
+            await selector.record_no_match(
+                decision, execution_id=decision_execution_id
+            )
+            return triggered, executions, _reason_code(decision.get("reason"))
+
+        chosen_id = str(decision.get("templateId") or "")
+        chosen = next(
+            (candidate for candidate in single if candidate["template_id"] == chosen_id),
+            None,
+        )
+        if chosen is None:
+            fallback = {**decision, "matched": False, "reason": "NO_CONFIDENT_MATCH"}
+            await selector.record_no_match(
+                fallback, execution_id=decision_execution_id
+            )
+            return triggered, executions, "NO_CONFIDENT_MATCH"
+
+        run_id = instance_id_for(claim_id, chosen_id) if claim_id else None
+        await selector.record_selected(
+            decision, execution_id=run_id or decision_execution_id
+        )
+        template_id, instance_id = await self._start_one_trigger(
+            chosen,
+            channel=channel,
+            operator=operator,
+            claim_id=claim_id,
+            request_ref=request_ref,
+            message=message,
+            case_input=case_input,
+            document_request=document_request,
+            raw_files=raw_files,
+            ai_decision=decision,
+        )
+        triggered.append(template_id)
+        if instance_id:
+            executions.append(instance_id)
+        return triggered, executions, None
+
+    async def _start_one_trigger(
+        self,
+        candidate: dict[str, Any],
+        *,
+        channel: str,
+        operator: dict[str, Any],
+        claim_id: str | None,
+        request_ref: str,
+        message: Any,
+        case_input: dict[str, Any],
+        document_request: Any,
+        raw_files: list[inbound_attachments.RawAttachment],
+        ai_decision: dict[str, Any] | None = None,
+    ) -> tuple[str, str]:
+        template = candidate["template"]
+        template_id = candidate["template_id"]
+        # One claim and one template own one run: the same message always
+        # resolves to the same execution id.
+        run_id = instance_id_for(claim_id, template_id) if claim_id else None
+        template_case_input = dict(case_input)
+        if document_request.intent and document_request.format:
+            template_case_input["_document_format"] = document_request.format
+            if (
+                document_request.complete
+                and document_request.payload is not None
+                and _template_uses_custom_document(template)
+            ):
+                template_case_input["_document_payload"] = document_request.payload
+        start_kwargs: dict[str, Any] = {
+            "template_id": template_id,
+            "case_input": template_case_input,
+            "user": self._current_user(operator),
+            "source": channel,
+            "request_ref": request_ref,
+            # Same value as MESSAGE_STANDARDIZED.output_hash, so the run
+            # can record which standardized message it acted on.
+            "std_message_output_hash": message_content_hash(message),
+        }
+        if ai_decision is not None:
+            start_kwargs["ai_template_id"] = template_id
+            start_kwargs["ai_decision"] = ai_decision_of(ai_decision)
+        if run_id is not None:
+            start_kwargs["instance_id"] = run_id
+        staged: list[dict[str, Any]] | None = None
+        if raw_files:
+            staged = await asyncio.to_thread(
+                inbound_attachments.stage_attachments, raw_files
+            )
+            start_kwargs["attachments"] = staged
+        try:
+            started = await self._start(**start_kwargs)
+        except WorkflowError as exc:
+            if staged:
+                await asyncio.to_thread(discard_staged_attachments, staged)
+            # An expected duplicate-id conflict is the replay: adopt the run
+            # the first attempt created. Any other start failure propagates
+            # so the worker retries and never marks the claim handled.
+            adopted = await self._adopt_after_conflict(
+                exc,
+                instance_id=run_id,
+                template_id=template_id,
+                channel=channel,
+                request_ref=request_ref,
+            )
+            if adopted is None:
+                raise
+            return template_id, str(adopted["instanceId"])
+        except Exception:
+            if staged:
+                await asyncio.to_thread(discard_staged_attachments, staged)
+            raise
+        return template_id, _instance_id_of(started)
+
+    @staticmethod
+    def _trigger_mode(trigger: dict[str, Any]) -> str:
+        """Telegram defaults to one best match unless MULTI is explicit."""
+        config = trigger.get("config") or {}
+        mode = str(config.get("triggerMode") or "").strip().upper()
+        return TRIGGER_MODE_MULTI if mode == TRIGGER_MODE_MULTI else TRIGGER_MODE_SINGLE_BEST
 
     async def _reply_to_clarification(
         self,

@@ -297,6 +297,7 @@ NODE_CATALOGUE: list[NodeDefinition] = [
         defaults={
             "senderScope": "ANY_WHITELISTED",
             "whitelistEntryId": "",
+            "triggerMode": "SINGLE_BEST",
         },
         fields=[
             _f(
@@ -313,6 +314,21 @@ NODE_CATALOGUE: list[NodeDefinition] = [
                 "Specific whitelisted sender",
                 placeholder="Whitelist entry id",
                 help="Pick a contact on the Whitelist page, then paste its id.",
+            ),
+            _f(
+                "triggerMode",
+                "When several workflows match",
+                "select",
+                options=["SINGLE_BEST", "MULTI"],
+                option_labels={
+                    "SINGLE_BEST": "Start the one best match",
+                    "MULTI": "Start every matching workflow",
+                },
+                default="SINGLE_BEST",
+                help=(
+                    "Single best uses the AI matcher to choose one workflow. "
+                    "Multi is an explicit opt-in for event fan-out."
+                ),
             ),
         ],
     ),

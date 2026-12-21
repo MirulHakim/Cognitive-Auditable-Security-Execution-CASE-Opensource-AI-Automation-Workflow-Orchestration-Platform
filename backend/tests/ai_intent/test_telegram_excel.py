@@ -865,6 +865,7 @@ async def test_document_request_bypasses_chat_only_telegram_trigger() -> None:
         "template_id": "tpl-chat-only",
         "name": "Telegram chat",
         "isActive": True,
+        "reviewStatus": "APPROVED",
         "steps": [
             {
                 "id": "trigger-1",
@@ -930,6 +931,7 @@ async def test_telegram_document_trigger_receives_requested_format_and_payload()
         "template_id": "tpl-excel-trigger",
         "name": "Excel workflow",
         "isActive": True,
+        "reviewStatus": "APPROVED",
         "steps": [
             {
                 "id": "trigger-1",

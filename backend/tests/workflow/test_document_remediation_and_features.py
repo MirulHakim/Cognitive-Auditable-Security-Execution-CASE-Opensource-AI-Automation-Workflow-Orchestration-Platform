@@ -1655,6 +1655,33 @@ def test_workflow_node_catalogue_and_rules_accept_new_formats() -> None:
     assert "HTML, CSV or PPTX" in CONFIG_RULES
 
 
+def test_telegram_trigger_routing_mode_is_validated() -> None:
+    def trigger(kind: str, mode: str | None) -> dict[str, Any]:
+        config: dict[str, Any] = {"senderScope": "ANY_WHITELISTED"}
+        if mode is not None:
+            config["triggerMode"] = mode
+        return {
+            "id": "trigger-1",
+            "name": "Start",
+            "type": kind,
+            "description": "",
+            "config": config,
+        }
+
+    for mode in (None, "SINGLE_BEST", "MULTI"):
+        assert not workflow_rules.validate_business_rules(
+            "Trigger test", [trigger("trigger_telegram", mode)]
+        )
+    invalid = workflow_rules.validate_business_rules(
+        "Trigger test", [trigger("trigger_telegram", "FANOUT")]
+    )
+    assert [issue["rule"] for issue in invalid] == ["trigger-routing-mode"]
+    # Gmail keeps its existing fan-out behaviour and ignores the Telegram field.
+    assert not workflow_rules.validate_business_rules(
+        "Trigger test", [trigger("trigger_email", "FANOUT")]
+    )
+
+
 @pytest.mark.anyio
 async def test_workflow_document_step_calls_custom_generator_for_csv_and_reports_failure() -> None:
     calls: list[dict[str, Any]] = []

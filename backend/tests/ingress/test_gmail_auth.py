@@ -78,6 +78,7 @@ def _template() -> dict[str, Any]:
         "name": "Invoice workflow",
         "version": 1,
         "isActive": True,
+        "reviewStatus": "APPROVED",
         "steps": [
             {
                 "id": "step-1",

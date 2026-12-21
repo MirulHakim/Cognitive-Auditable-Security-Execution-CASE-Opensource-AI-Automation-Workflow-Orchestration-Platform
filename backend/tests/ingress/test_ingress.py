@@ -30,6 +30,7 @@ from src.audit.repository import InMemoryAuditRepository
 from src.audit.service import AuditService
 from src.ingress.config import IngressSettings
 from src.ingress.dispatcher import IngressDispatcher, sender_identities
+from src.ingress.identity import instance_id_for
 from src.ingress.worker import IngressRuntime, _gmail_cycle, _telegram_cycle
 from src.security.models import CurrentUser, Role
 from src.security.tokens import sha256_hex
@@ -189,14 +190,25 @@ def _template(
     scope: str = "ANY_WHITELISTED",
     entry_id: str = "",
     expression: str | None = None,
+    trigger_mode: str | None = None,
+    status: str = "APPROVED",
+    active: bool = True,
+    name: str = "Invoice workflow",
+    purpose: str | None = None,
 ) -> dict[str, Any]:
+    trigger_config: dict[str, Any] = {
+        "senderScope": scope,
+        "whitelistEntryId": entry_id,
+    }
+    if trigger_mode is not None:
+        trigger_config["triggerMode"] = trigger_mode
     steps: list[dict[str, Any]] = [
         {
             "id": "step-1",
             "name": "Start",
             "type": kind,
             "description": "",
-            "config": {"senderScope": scope, "whitelistEntryId": entry_id},
+            "config": trigger_config,
         },
         {"id": "step-2", "name": "Review", "type": "review", "description": "", "config": {}},
     ]
@@ -212,13 +224,17 @@ def _template(
                 "config": {"mode": "selection", "expression": expression},
             },
         )
-    return {
+    result: dict[str, Any] = {
         "templateId": template_id,
-        "name": "Invoice workflow",
+        "name": name,
         "version": 1,
-        "isActive": True,
+        "isActive": active,
+        "reviewStatus": status,
         "steps": steps,
     }
+    if purpose is not None:
+        result["purpose"] = purpose
+    return result
 
 
 def _selection_flag(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
@@ -245,6 +261,7 @@ def _dispatcher(
     audit: AuditService | None = None,
     start_request: Any | None = None,
     existing_workflow: Any | None = None,
+    template_selector: Any | None = None,
 ) -> tuple[IngressDispatcher, Starter, AuditService]:
     service = audit or _audit()
     starter = Starter()
@@ -260,6 +277,7 @@ def _dispatcher(
         start_request=start_request,
         existing_workflow=existing_workflow,
         audit=service,
+        template_selector=template_selector,
     )
     return dispatcher, starter, service
 
@@ -1736,6 +1754,153 @@ def _ai_dispatcher(
     return dispatcher, starter, instances, repository
 
 
+class _WatchingSelector:
+    """Wraps the real TemplateService matcher and records what it receives."""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+        self.seen: list[dict[str, Any]] = []
+        self.selected: list[dict[str, Any]] = []
+        self.no_matches: list[dict[str, Any]] = []
+
+    async def match_candidates(
+        self,
+        request_text: str,
+        templates: list[dict[str, Any]],
+        *,
+        selection_values: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        self.seen.append(
+            {
+                "request_text": request_text,
+                "templates": list(templates),
+                "selection_values": selection_values,
+            }
+        )
+        return await self.inner.match_candidates(
+            request_text, templates, selection_values=selection_values
+        )
+
+    async def record_selected(
+        self, decision: dict[str, Any], *, execution_id: str | None = None
+    ) -> None:
+        self.selected.append({"decision": decision, "execution_id": execution_id})
+        await self.inner.record_selected(decision, execution_id=execution_id)
+
+    async def record_no_match(
+        self, decision: dict[str, Any], *, execution_id: str | None = None
+    ) -> None:
+        self.no_matches.append({"decision": decision, "execution_id": execution_id})
+        await self.inner.record_no_match(decision, execution_id=execution_id)
+
+
+def _trigger_template(
+    template_id: str,
+    *,
+    name: str = "Invoice payment approval",
+    purpose: str = "Approve supplier invoices and payment requests",
+    instruction: str = "Check the invoice payment details",
+    trigger_mode: str | None = None,
+    status: str | None = "APPROVED",
+    active: bool = True,
+    expression: str | None = None,
+) -> dict[str, Any]:
+    config: dict[str, Any] = {"senderScope": "ANY_WHITELISTED", "whitelistEntryId": ""}
+    if trigger_mode is not None:
+        config["triggerMode"] = trigger_mode
+    steps: list[dict[str, Any]] = [
+        {
+            "id": "trigger",
+            "name": "Start",
+            "type": "trigger_telegram",
+            "description": "",
+            "config": config,
+        },
+    ]
+    if expression is not None:
+        steps.append(
+            {
+                "id": "selection",
+                "name": "Selection",
+                "type": "logic_condition",
+                "description": "",
+                "config": {"mode": "selection", "expression": expression},
+            }
+        )
+    steps.append(
+        {
+            "id": "review",
+            "name": "Handle request",
+            "type": "review",
+            "description": instruction,
+            "config": {},
+        }
+    )
+    return {
+        "templateId": template_id,
+        "name": name,
+        "purpose": purpose,
+        "version": 1,
+        "origin": "MANUAL",
+        "isActive": active,
+        "reviewStatus": status,
+        "templateHash": "a" * 64,
+        "steps": steps,
+    }
+
+
+def _three_telegram_workflows() -> list[dict[str, Any]]:
+    return [
+        _trigger_template("tpl-invoice"),
+        _trigger_template(
+            "tpl-leave",
+            name="Staff leave application",
+            purpose="Process employee leave applications",
+            instruction="Review staff leave request days",
+        ),
+        _trigger_template(
+            "tpl-maint",
+            name="Building maintenance report",
+            purpose="Handle building repair requests",
+            instruction="Inspect building maintenance fault",
+        ),
+    ]
+
+
+def _match_dispatcher(
+    *,
+    templates: list[dict[str, Any]],
+    llm: Any,
+    rows: list[dict[str, Any]] | None = None,
+) -> tuple[IngressDispatcher, Starter, _WatchingSelector, InMemoryAuditRepository]:
+    repository = InMemoryAuditRepository()
+    service = AuditService(repository)
+    inner = TemplateService(
+        None, _AiTemplates(templates), llm, service  # type: ignore[arg-type]
+    )
+    selector = _WatchingSelector(inner)
+    dispatcher, starter, _ = _dispatcher(
+        rows=rows or [_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=templates,
+        audit=service,
+        template_selector=selector,
+    )
+    return dispatcher, starter, selector, repository
+
+
+class _DownLlm:
+    model_name = "qwen3.5:9b"
+
+    def __init__(self) -> None:
+        self.json_calls = 0
+
+    async def generate_json(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        self.json_calls += 1
+        from src.ai_intent.llm import LlmUnavailable
+
+        raise LlmUnavailable("OLLAMA_UNAVAILABLE")
+
+
 async def test_an_inbound_request_reaches_the_ai_intent_flow():
     llm = _AiLlm("tpl-ai")
     dispatcher, starter, instances, repository = _ai_dispatcher(
@@ -1961,13 +2126,13 @@ async def test_only_the_passing_candidate_starts_when_one_is_declined(monkeypatc
     assert [call["template_id"] for call in starter.calls] == ["tpl-yes"]
 
 
-async def test_every_passing_candidate_still_starts_its_own_workflow(monkeypatch):
+async def test_explicit_multi_trigger_starts_every_passing_candidate(monkeypatch):
     _selection_flag(monkeypatch, True)
     dispatcher, starter, _ = _dispatcher(
         rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
         templates=[
-            _template("tpl-a", expression="source == 'TELEGRAM'"),
-            _template("tpl-b", expression="body != ''"),
+            _template("tpl-a", expression="source == 'TELEGRAM'", trigger_mode="MULTI"),
+            _template("tpl-b", expression="body != ''", trigger_mode="MULTI"),
         ],
     )
     outcome = await dispatcher.handle(
@@ -2076,6 +2241,437 @@ async def test_sender_scope_is_checked_before_the_selection_condition(monkeypatc
     assert "WORKFLOW_TRIGGER_SCOPE_SKIPPED" in actions
     no_match = next(e for e in events if e["action"] == "WORKFLOW_TRIGGER_NO_MATCH")
     assert no_match["details"]["reason_code"] == "NO_MATCHING_TRIGGER"
+
+
+async def test_three_telegram_workflows_start_only_the_clear_best_match():
+    llm = _AiLlm("tpl-invoice")
+    dispatcher, starter, selector, _ = _match_dispatcher(
+        templates=_three_telegram_workflows(), llm=llm
+    )
+    raw = _telegram_update(555)
+    raw["message"]["text"] = "Please approve the invoice payment"
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=raw, operator=_operator()
+    )
+    assert outcome.triggered == ["tpl-invoice"]
+    assert [call["template_id"] for call in starter.calls] == ["tpl-invoice"]
+    assert len(selector.seen) == 1
+    assert sorted(item["templateId"] for item in selector.seen[0]["templates"]) == [
+        "tpl-invoice",
+        "tpl-leave",
+        "tpl-maint",
+    ]
+    assert llm.json_calls == 1
+    assert starter.calls[0]["ai_template_id"] == "tpl-invoice"
+    assert starter.calls[0]["ai_decision"]["confidence"]
+
+
+async def test_different_purposes_start_the_relevant_workflow():
+    llm = _AiLlm("tpl-leave")
+    dispatcher, starter, _, _ = _match_dispatcher(
+        templates=_three_telegram_workflows(), llm=llm
+    )
+    raw = _telegram_update(555)
+    raw["message"]["text"] = "I need staff leave for three days"
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=raw, operator=_operator()
+    )
+    assert outcome.triggered == ["tpl-leave"]
+    assert [call["template_id"] for call in starter.calls] == ["tpl-leave"]
+
+
+async def test_similar_candidates_are_ambiguous_and_start_nothing():
+    templates = [_trigger_template("tpl-a"), _trigger_template("tpl-b")]
+    llm = _AiLlm("tpl-a")
+    dispatcher, starter, selector, repository = _match_dispatcher(
+        templates=templates, llm=llm
+    )
+    raw = _telegram_update(555)
+    raw["message"]["text"] = "Please approve the invoice payment"
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=raw, operator=_operator()
+    )
+    assert outcome.triggered == []
+    assert outcome.reason == "NO_MATCH"
+    assert starter.calls == []
+    assert selector.selected == []
+    assert selector.no_matches
+    assert selector.no_matches[0]["decision"]["reason"] == "AMBIGUOUS_MATCH"
+    events = await repository.list_events(
+        UUID(str(get_workflow_settings().workspace_id))
+    )
+    ai_no_match = next(e for e in events if e.action == "AI_TEMPLATE_NO_MATCH")
+    assert ai_no_match.details["reason_code"] == "AMBIGUOUS_MATCH"
+    assert isinstance(ai_no_match.details["candidates_checked"], int)
+    routing = await repository.list_events(UUID(WS))
+    no_match = next(e for e in routing if e.action == "WORKFLOW_TRIGGER_NO_MATCH")
+    assert no_match.details["reason_code"] == "AMBIGUOUS_MATCH"
+
+
+async def test_unrelated_message_starts_no_workflow():
+    llm = _AiLlm("tpl-invoice")
+    dispatcher, starter, selector, _ = _match_dispatcher(
+        templates=_three_telegram_workflows(), llm=llm
+    )
+    raw = _telegram_update(555)
+    raw["message"]["text"] = "the weather is sunny today"
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=raw, operator=_operator()
+    )
+    assert outcome.triggered == []
+    assert outcome.reason == "NO_MATCH"
+    assert starter.calls == []
+    assert selector.selected == []
+    assert selector.no_matches
+
+
+async def test_selection_disabled_still_uses_single_best_matching(monkeypatch):
+    _selection_flag(monkeypatch, False)
+    llm = _AiLlm("tpl-invoice")
+    templates = _three_telegram_workflows()
+    templates[0]["steps"].insert(
+        1,
+        {
+            "id": "selection",
+            "name": "Selection",
+            "type": "logic_condition",
+            "description": "",
+            "config": {"mode": "selection", "expression": "source == 'GMAIL'"},
+        },
+    )
+    dispatcher, starter, selector, _ = _match_dispatcher(
+        templates=templates, llm=llm
+    )
+    raw = _telegram_update(555)
+    raw["message"]["text"] = "Please approve the invoice payment"
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=raw, operator=_operator()
+    )
+    assert outcome.triggered == ["tpl-invoice"]
+    assert len(selector.seen) == 1
+    assert len(selector.seen[0]["templates"]) == 3
+    assert [call["template_id"] for call in starter.calls] == ["tpl-invoice"]
+
+
+async def test_selection_enabled_excludes_declined_candidates_before_matching(monkeypatch):
+    _selection_flag(monkeypatch, True)
+    llm = _AiLlm("tpl-invoice")
+    templates = _three_telegram_workflows()
+    templates[0]["steps"].insert(
+        1,
+        {
+            "id": "selection",
+            "name": "Selection",
+            "type": "logic_condition",
+            "description": "",
+            "config": {"mode": "selection", "expression": "source == 'GMAIL'"},
+        },
+    )
+    dispatcher, starter, selector, _ = _match_dispatcher(
+        templates=templates, llm=llm
+    )
+    raw = _telegram_update(555)
+    raw["message"]["text"] = "Please approve the invoice payment"
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=raw, operator=_operator()
+    )
+    assert outcome.skipped == ["tpl-invoice"]
+    assert outcome.triggered == []
+    assert starter.calls == []
+    assert len(selector.seen) == 1
+    assert sorted(item["templateId"] for item in selector.seen[0]["templates"]) == [
+        "tpl-leave",
+        "tpl-maint",
+    ]
+
+
+async def test_one_eligible_candidate_starts_without_ai_matching():
+    llm = _AiLlm("tpl-invoice")
+    dispatcher, starter, selector, _ = _match_dispatcher(
+        templates=[_trigger_template("tpl-invoice")], llm=llm
+    )
+    raw = _telegram_update(555)
+    raw["message"]["text"] = "Please approve the invoice payment"
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=raw, operator=_operator()
+    )
+    assert outcome.triggered == ["tpl-invoice"]
+    assert [call["template_id"] for call in starter.calls] == ["tpl-invoice"]
+    assert selector.seen == []
+    assert llm.json_calls == 0
+
+
+async def test_ollama_unavailable_uses_the_existing_deterministic_fallback():
+    llm = _DownLlm()
+    dispatcher, starter, selector, _ = _match_dispatcher(
+        templates=_three_telegram_workflows(), llm=llm
+    )
+    raw = _telegram_update(555)
+    raw["message"]["text"] = "Please approve the invoice payment"
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=raw, operator=_operator()
+    )
+    assert outcome.triggered == ["tpl-invoice"]
+    assert [call["template_id"] for call in starter.calls] == ["tpl-invoice"]
+    assert selector.selected
+    assert llm.json_calls == 1
+    assert starter.calls[0]["ai_decision"]["fallbackReason"] == "OLLAMA_UNAVAILABLE"
+
+
+async def test_inactive_template_cannot_be_selected():
+    llm = _AiLlm("tpl-invoice")
+    templates = [
+        _trigger_template("tpl-inactive", active=False),
+        *_three_telegram_workflows()[0:2],
+    ]
+    dispatcher, starter, selector, _ = _match_dispatcher(
+        templates=templates, llm=llm
+    )
+    raw = _telegram_update(555)
+    raw["message"]["text"] = "Please approve the invoice payment"
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=raw, operator=_operator()
+    )
+    assert outcome.skipped == ["tpl-inactive"]
+    assert outcome.triggered == ["tpl-invoice"]
+    assert [call["template_id"] for call in starter.calls] == ["tpl-invoice"]
+    assert llm.json_calls == 1
+    assert sorted(item["templateId"] for item in selector.seen[0]["templates"]) == [
+        "tpl-invoice",
+        "tpl-leave",
+    ]
+
+
+@pytest.mark.parametrize("status", ["PENDING", "REJECTED", None])
+async def test_pending_or_unapproved_template_cannot_be_selected(status):
+    llm = _AiLlm("tpl-invoice")
+    templates = [
+        _trigger_template("tpl-pending", status=status),
+        *_three_telegram_workflows()[0:2],
+    ]
+    dispatcher, starter, selector, _ = _match_dispatcher(
+        templates=templates, llm=llm
+    )
+    raw = _telegram_update(555)
+    raw["message"]["text"] = "Please approve the invoice payment"
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=raw, operator=_operator()
+    )
+    assert outcome.skipped == ["tpl-pending"]
+    assert outcome.triggered == ["tpl-invoice"]
+    assert [call["template_id"] for call in starter.calls] == ["tpl-invoice"]
+    assert llm.json_calls == 1
+    assert sorted(item["templateId"] for item in selector.seen[0]["templates"]) == [
+        "tpl-invoice",
+        "tpl-leave",
+    ]
+
+
+async def test_sender_scope_filters_candidates_before_matching():
+    llm = _AiLlm("tpl-invoice")
+    other_entry = str(uuid4())
+    rows = [
+        _row(channel="TELEGRAM", match_type="EXACT", value="555"),
+        _row(channel="TELEGRAM", match_type="EXACT", value="999"),
+    ]
+    scoped = _trigger_template("tpl-scoped")
+    scoped["steps"][0]["config"]["senderScope"] = "SPECIFIC_WHITELISTED"
+    scoped["steps"][0]["config"]["whitelistEntryId"] = other_entry
+    templates = [scoped, *_three_telegram_workflows()[0:2]]
+    dispatcher, starter, selector, _ = _match_dispatcher(
+        templates=templates, llm=llm, rows=rows
+    )
+    raw = _telegram_update(555)
+    raw["message"]["text"] = "Please approve the invoice payment"
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=raw, operator=_operator()
+    )
+    assert outcome.skipped == ["tpl-scoped"]
+    assert outcome.triggered == ["tpl-invoice"]
+    assert [call["template_id"] for call in starter.calls] == ["tpl-invoice"]
+    assert llm.json_calls == 1
+    assert sorted(item["templateId"] for item in selector.seen[0]["templates"]) == [
+        "tpl-invoice",
+        "tpl-leave",
+    ]
+
+
+async def test_explicit_multi_trigger_cannot_bypass_approval():
+    templates = [
+        _trigger_template("tpl-pending", trigger_mode="MULTI", status="PENDING"),
+        _trigger_template("tpl-ok", trigger_mode="MULTI"),
+    ]
+    dispatcher, starter, selector, _ = _match_dispatcher(
+        templates=templates, llm=_AiLlm(None)
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM",
+        raw=_telegram_update(555),
+        operator=_operator(),
+    )
+    assert outcome.skipped == ["tpl-pending"]
+    assert outcome.triggered == ["tpl-ok"]
+    assert [call["template_id"] for call in starter.calls] == ["tpl-ok"]
+    assert selector.seen == []
+
+
+async def test_explicit_multi_trigger_is_still_blocked_by_scope():
+    scoped = _template(
+        "tpl-scoped",
+        trigger_mode="MULTI",
+        scope="SPECIFIC_WHITELISTED",
+        entry_id=str(uuid4()),
+    )
+    dispatcher, starter, selector, _ = _match_dispatcher(
+        templates=[scoped], llm=_AiLlm(None)
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM",
+        raw=_telegram_update(555),
+        operator=_operator(),
+    )
+    assert outcome.skipped == ["tpl-scoped"]
+    assert outcome.triggered == []
+    assert starter.calls == []
+    assert selector.seen == []
+
+
+async def test_explicit_multi_and_single_best_workflows_combine():
+    announcement = _trigger_template(
+        "tpl-announce",
+        name="Daily announcement",
+        purpose="Broadcast a company announcement to staff",
+        instruction="Send the requested announcement",
+        trigger_mode="MULTI",
+    )
+    templates = [announcement, *_three_telegram_workflows()[0:2]]
+    llm = _AiLlm("tpl-invoice")
+    dispatcher, starter, selector, _ = _match_dispatcher(
+        templates=templates, llm=llm
+    )
+    raw = _telegram_update(555)
+    raw["message"]["text"] = "Please approve the invoice payment"
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=raw, operator=_operator()
+    )
+    assert outcome.triggered == ["tpl-announce", "tpl-invoice"]
+    assert [call["template_id"] for call in starter.calls] == [
+        "tpl-announce",
+        "tpl-invoice",
+    ]
+    assert llm.json_calls == 1
+    assert sorted(item["templateId"] for item in selector.seen[0]["templates"]) == [
+        "tpl-invoice",
+        "tpl-leave",
+    ]
+
+
+async def test_gmail_fan_out_behaviour_is_unchanged():
+    llm = _AiLlm("tpl-email-1")
+    templates = [
+        _template("tpl-email-1", kind="trigger_email"),
+        _template("tpl-email-2", kind="trigger_email"),
+    ]
+    dispatcher, starter, selector, _ = _match_dispatcher(
+        templates=templates,
+        llm=llm,
+        rows=[
+            _row(
+                channel="GMAIL",
+                match_type="EXACT",
+                value="finance@company.com",
+            )
+        ],
+    )
+    outcome = await dispatcher.handle(
+        channel="GMAIL", raw=_gmail_message(), operator=_operator()
+    )
+    assert outcome.triggered == ["tpl-email-1", "tpl-email-2"]
+    assert [call["template_id"] for call in starter.calls] == [
+        "tpl-email-1",
+        "tpl-email-2",
+    ]
+    assert selector.seen == []
+    assert llm.json_calls == 0
+
+
+async def test_telegram_replay_reuses_the_selected_execution():
+    templates = _three_telegram_workflows()
+    llm = _AiLlm("tpl-invoice")
+    repository = InMemoryAuditRepository()
+    service = AuditService(repository)
+    inner = TemplateService(
+        None, _AiTemplates(templates), llm, service  # type: ignore[arg-type]
+    )
+    selector = _WatchingSelector(inner)
+
+    class _ClaimStarter:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+            self.rows: dict[str, dict[str, Any]] = {}
+
+        async def __call__(self, **kwargs: Any) -> dict[str, Any]:
+            self.calls.append(kwargs)
+            instance_id = kwargs.get("instance_id") or f"run-{len(self.calls)}"
+            self.rows[instance_id] = {
+                "instance": {
+                    "instanceId": instance_id,
+                    "templateId": kwargs["template_id"],
+                    "source": "TELEGRAM",
+                    "input": kwargs["case_input"],
+                }
+            }
+            return {"instance": {"instanceId": instance_id}}
+
+    starter = _ClaimStarter()
+
+    async def existing(instance_id: str) -> dict[str, Any]:
+        if instance_id in starter.rows:
+            return starter.rows[instance_id]
+        raise not_found("missing run")
+
+    async def provider(_operator: dict[str, Any]) -> list[dict[str, Any]]:
+        return templates
+
+    dispatcher = IngressDispatcher(
+        workspace_id=WS,
+        gate=IngressGate(FakeWhitelistStore([_row(channel="TELEGRAM", match_type="EXACT", value="555")]), audit=service, workspace_id=WS),
+        templates=provider,
+        start_workflow=starter,
+        existing_workflow=existing,
+        audit=service,
+        template_selector=selector,
+    )
+    raw = _telegram_update(555)
+    raw["message"]["text"] = "Please approve the invoice payment"
+    first = await dispatcher.handle(
+        channel="TELEGRAM",
+        raw=raw,
+        operator=_operator(),
+        claim_id="claim-1",
+    )
+    expected = instance_id_for("claim-1", "tpl-invoice")
+    assert first.triggered == ["tpl-invoice"]
+    assert first.executions == [expected]
+    assert llm.json_calls == 1
+    assert len(starter.calls) == 1
+    events = await repository.list_events(
+        UUID(str(get_workflow_settings().workspace_id))
+    )
+    selected = next(e for e in events if e.action == "AI_TEMPLATE_SELECTED")
+    assert selected.execution_id == expected
+
+    replay = await dispatcher.handle(
+        channel="TELEGRAM",
+        raw=raw,
+        operator=_operator(),
+        claim_id="claim-1",
+    )
+    assert replay.triggered == ["tpl-invoice"]
+    assert replay.executions == [expected]
+    assert llm.json_calls == 1
+    assert len(starter.calls) == 1
+    assert len(selector.seen) == 1
 
 
 async def test_a_template_the_engine_refuses_propagates_to_the_worker(monkeypatch):

@@ -38,7 +38,7 @@ OPERATOR = {"operator_id": "u-operator", "role": "operator", "email": "operator@
 SENDER = "555"
 
 
-def _raw(update_id: int) -> dict[str, Any]:
+def _raw(update_id: int, *, text: str = "please run the workflow") -> dict[str, Any]:
     return {
         "update_id": update_id,
         "message": {
@@ -46,7 +46,7 @@ def _raw(update_id: int) -> dict[str, Any]:
             "date": int(datetime.now(timezone.utc).timestamp()),
             "chat": {"id": int(SENDER)},
             "from": {"id": int(SENDER), "username": "tester", "first_name": "Tester"},
-            "text": "please run the workflow",
+            "text": text,
         },
     }
 
@@ -80,9 +80,14 @@ class _Whitelist:
         return None
 
 
-def _trigger_steps(kind: str = "trigger_telegram") -> list[WorkflowStep]:
+def _trigger_steps(
+    kind: str = "trigger_telegram", *, trigger_mode: str | None = None
+) -> list[WorkflowStep]:
+    config: dict[str, Any] = {"senderScope": "ANY_WHITELISTED"}
+    if trigger_mode:
+        config["triggerMode"] = trigger_mode
     return [
-        WorkflowStep(id="trigger-1", name="Start", type=kind),
+        WorkflowStep(id="trigger-1", name="Start", type=kind, config=config),
         WorkflowStep(id="review-1", name="Review the case", type="review"),
         WorkflowStep(
             id="send-1",
@@ -93,14 +98,48 @@ def _trigger_steps(kind: str = "trigger_telegram") -> list[WorkflowStep]:
     ]
 
 
-async def _approved_template(stack, user, name: str) -> dict[str, Any]:
-    created = await stack.template_service.create(name, _trigger_steps(), user)
+def _content_steps(topic: str) -> list[WorkflowStep]:
+    return [
+        WorkflowStep(
+            id="trigger-1",
+            name="Start",
+            type="trigger_telegram",
+            config={"senderScope": "ANY_WHITELISTED"},
+        ),
+        WorkflowStep(
+            id="review-1",
+            name=f"Check {topic} request",
+            type="review",
+            description=f"Review the {topic} details",
+        ),
+        WorkflowStep(
+            id="send-1",
+            name="Send the outcome",
+            type="gmail",
+            config={"emailRecipient": "a@example.com"},
+        ),
+    ]
+
+
+async def _approved_template(
+    stack,
+    user,
+    name: str,
+    *,
+    trigger_mode: str | None = None,
+    steps: list[WorkflowStep] | None = None,
+) -> dict[str, Any]:
+    created = await stack.template_service.create(
+        name, steps or _trigger_steps(trigger_mode=trigger_mode), user
+    )
     return await stack.template_service.approve(
         created["templateId"], user, "Approved for the test."
     )
 
 
-def _dispatcher(db, stack, workspace_id: str, start=None) -> IngressDispatcher:
+def _dispatcher(
+    db, stack, workspace_id: str, start=None, template_selector=None
+) -> IngressDispatcher:
     audit = AuditService(PostgresAuditRepository(db))
     return IngressDispatcher(
         workspace_id=workspace_id,
@@ -109,6 +148,7 @@ def _dispatcher(db, stack, workspace_id: str, start=None) -> IngressDispatcher:
         start_workflow=start or stack.instance_service.start,
         existing_workflow=stack.instance_service.detail,
         audit=audit,
+        template_selector=template_selector,
     )
 
 
@@ -261,15 +301,75 @@ async def test_a_crash_after_instance_creation_reuses_the_run_on_replay(
 
 
 # ---------------------------------------------------------------------------
-# B: multiple templates, one message
+# B: multiple templates, one message (explicit multi-trigger fan-out)
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.anyio
-async def test_two_triggered_templates_get_one_run_each_and_are_reused(db, stack, user) -> None:
+async def test_single_best_telegram_starts_one_workflow_and_reuses_it_on_replay(
+    db, stack, user
+) -> None:
     workspace = str(user.workspace_id)
-    first = await _approved_template(stack, user, f"First {uuid4()}")
-    second = await _approved_template(stack, user, f"Second {uuid4()}")
+    invoice = await _approved_template(
+        stack,
+        user,
+        f"Invoice payment approval {uuid4()}",
+        steps=_content_steps("invoice payment"),
+    )
+    leave = await _approved_template(
+        stack,
+        user,
+        f"Staff leave application {uuid4()}",
+        steps=_content_steps("staff leave"),
+    )
+    raw = _raw(9006, text="Please approve invoice payment")
+    dispatcher = _dispatcher(
+        db, stack, workspace, template_selector=stack.template_service
+    )
+    claims = ClaimStore(db, stale_seconds=1, max_attempts=3)
+    claim = await _claim(claims, workspace, raw)
+
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM",
+        raw=raw,
+        operator=OPERATOR,
+        templates=[invoice, leave],
+        claim_id=claim.claim_id,
+    )
+    assert outcome.triggered == [invoice["templateId"]]
+    assert len(outcome.executions) == 1
+    instance_id = outcome.executions[0]
+    assert await _count_instances(db, invoice["templateId"]) == 1
+    assert await _count_instances(db, leave["templateId"]) == 0
+    detail = await stack.instance_service.detail(instance_id)
+    assert detail["instance"]["status"] == "PAUSED"
+    assert detail["pendingApproval"]["step"]["id"] == "gate_1"
+
+    await _expire_claim(db, claim.claim_id)
+    retry = await _claim(claims, workspace, raw)
+    replay = await dispatcher.handle(
+        channel="TELEGRAM",
+        raw=raw,
+        operator=OPERATOR,
+        templates=[invoice, leave],
+        claim_id=retry.claim_id,
+    )
+    assert replay.executions == outcome.executions
+    assert await _count_instances(db, invoice["templateId"]) == 1
+    assert await _count_instances(db, leave["templateId"]) == 0
+    assert await _gate1_count(db, instance_id) == 1
+
+
+# ---------------------------------------------------------------------------
+# B2: explicit multi-trigger fan-out, one message
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_two_explicit_multi_templates_get_one_run_each_and_are_reused(db, stack, user) -> None:
+    workspace = str(user.workspace_id)
+    first = await _approved_template(stack, user, f"First {uuid4()}", trigger_mode="MULTI")
+    second = await _approved_template(stack, user, f"Second {uuid4()}", trigger_mode="MULTI")
     raw = _raw(9002)
     dispatcher = _dispatcher(db, stack, workspace)
     claims = ClaimStore(db, stale_seconds=1, max_attempts=3)

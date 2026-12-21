@@ -421,6 +421,16 @@ def validate_business_rules(
             )
 
         if kind in {"trigger_email", "trigger_telegram"}:
+            if kind == "trigger_telegram" and config.get("triggerMode") is not None:
+                mode = str(config.get("triggerMode") or "").strip().upper()
+                if mode not in {"SINGLE_BEST", "MULTI"}:
+                    issues.append(
+                        _violation(
+                            "trigger-routing-mode",
+                            "Choose single best match or explicit multi-trigger.",
+                            step_id(step),
+                        )
+                    )
             scope = str(config.get("senderScope") or "ANY_WHITELISTED").upper()
             if scope not in {"ANY_WHITELISTED", "SPECIFIC_WHITELISTED"}:
                 issues.append(

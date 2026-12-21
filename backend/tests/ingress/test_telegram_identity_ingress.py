@@ -83,6 +83,7 @@ def _templates() -> list[dict[str, Any]]:
             "name": "Maintenance request",
             "version": 1,
             "isActive": True,
+            "reviewStatus": "APPROVED",
             "steps": [
                 {
                     "id": "step-1",

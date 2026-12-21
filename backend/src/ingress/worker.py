@@ -131,6 +131,7 @@ def build_ingress_runtime(
     workspace_id: str,
     settings: IngressSettings,
     documents: Any | None = None,
+    template_selector: Any | None = None,
 ) -> IngressRuntime:
     gate = IngressGate(WhitelistStore(database), audit=audit, workspace_id=workspace_id)
     dispatcher = IngressDispatcher(
@@ -143,6 +144,7 @@ def build_ingress_runtime(
         audit=audit,
         gmail_auth_required=settings.gmail_auth_required,
         documents=documents,
+        template_selector=template_selector,
         pending_clarifications=DatabaseClarifications(
             database,
             ttl_seconds=settings.clarification_ttl_seconds,
