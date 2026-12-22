@@ -57,6 +57,7 @@ from .schemas import (
     WorkflowStep,
     normalise_purpose,
     normalise_steps,
+    removed_step_details,
     step_to_json,
 )
 from .template_repo import TemplateRepo
@@ -233,6 +234,32 @@ def _grounded_draft_purpose(draft: dict[str, Any], prompt: str) -> dict[str, Any
     return {key: value for key, value in draft.items() if key != "purpose"}
 
 
+def _removed_node_labels(steps: Any) -> list[str]:
+    """Labels of removed workflow nodes in a raw model draft, if any."""
+    if not isinstance(steps, list):
+        return []
+    labels: list[str] = []
+    for item in removed_step_details(steps):
+        if item["label"] not in labels:
+            labels.append(item["label"])
+    return labels
+
+
+def _removed_node_question(labels: list[str]) -> str:
+    names = " and ".join(labels) if labels else "That step"
+    if len(labels) > 1:
+        reason = f"{names} are no longer supported workflow steps."
+    elif labels:
+        reason = f"{names} is no longer a supported workflow step."
+    else:
+        reason = "That step is no longer a supported workflow step."
+    return (
+        f"AI Thinker cannot build this workflow: {reason} "
+        "Gate 1 and Gate 2 still require human approval before any run starts "
+        "or delivers. How do you want to proceed using supported workflow steps?"
+    )
+
+
 def initial_review(origin: str) -> tuple[str, str]:
     """Review state for a newly stored template.
 
@@ -261,7 +288,9 @@ class TemplateService:
 
     # -- helpers -------------------------------------------------------
 
-    def assert_valid(self, name: str, steps: list[WorkflowStep]) -> None:
+    def assert_valid(
+        self, name: str, steps: list[WorkflowStep] | list[dict[str, Any]]
+    ) -> None:
         issues = validate_business_rules(name, steps)
         if issues:
             raise unprocessable(
@@ -294,10 +323,6 @@ class TemplateService:
             execution_id=execution_id,
             session=session,
         )
-
-    @staticmethod
-    def _stored_steps(template: dict[str, Any]) -> list[WorkflowStep]:
-        return [WorkflowStep.model_validate(item) for item in template["steps"]]
 
     @staticmethod
     def _refuse_archived(template: dict[str, Any]) -> None:
@@ -434,6 +459,17 @@ class TemplateService:
         reason = draft.pop("reason", None)
         draft = _grounded_draft_purpose(draft, prompt)
 
+        removed_labels = _removed_node_labels(draft.get("steps"))
+        if removed_labels:
+            logger.info(
+                "template.generate.removed_node_requested labels=%s",
+                ",".join(removed_labels),
+            )
+            return {
+                "needsClarification": True,
+                "question": _removed_node_question(removed_labels),
+            }
+
         try:
             request = CreateTemplateRequest.model_validate(draft)
         except Exception:
@@ -469,6 +505,12 @@ class TemplateService:
                 raise _generation_upstream_error(exc) from None
             if repaired is not None:
                 repaired = _grounded_draft_purpose(repaired, prompt)
+                repaired_removed = _removed_node_labels(repaired.get("steps"))
+                if repaired_removed:
+                    return {
+                        "needsClarification": True,
+                        "question": _removed_node_question(repaired_removed),
+                    }
                 try:
                     candidate = CreateTemplateRequest.model_validate(repaired)
                 except Exception:
@@ -574,6 +616,21 @@ class TemplateService:
                 ) from None
         payload = dict(draft)
         reason = payload.pop("reason", None)
+        removed_labels = _removed_node_labels(payload.get("steps"))
+        if removed_labels:
+            raise unprocessable(
+                _removed_node_question(removed_labels),
+                {
+                    "structural": [],
+                    "businessRules": [
+                        {
+                            "rule": "removed-node",
+                            "message": _removed_node_question(removed_labels),
+                        }
+                    ],
+                    "removedSteps": removed_step_details(payload.get("steps")),
+                },
+            )
         try:
             request = CreateTemplateRequest.model_validate(payload)
         except Exception:
@@ -677,9 +734,24 @@ class TemplateService:
             **_score_fields(match),
         }
 
+    @staticmethod
+    def _without_removed_steps(
+        rows: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Drop stored templates the engine would refuse to run."""
+        return [
+            row for row in rows if not removed_step_details(row.get("steps") or [])
+        ]
+
     async def _candidates(self) -> list[dict[str, Any]]:
-        """Only APPROVED and active templates may ever be matched (D2)."""
-        return await self.list({"is_active": "true", "status": "APPROVED"})
+        """Only APPROVED, active and supported templates may ever be matched (D2).
+
+        Existing templates that still contain a removed node stay in storage and
+        stay visible, but they are not offered to the matcher because the engine
+        refuses to run them.
+        """
+        rows = await self.list({"is_active": "true", "status": "APPROVED"})
+        return self._without_removed_steps(rows)
 
     async def preview(self, request_text: str) -> dict[str, Any]:
         """Which template would be chosen, without recording a decision.
@@ -733,7 +805,7 @@ class TemplateService:
         if candidates is None:
             candidates = await self._candidates()
         else:
-            candidates = list(candidates)
+            candidates = self._without_removed_steps(list(candidates))
         if not (self.settings.selection_conditions_enabled and candidates):
             return await match_template(request_text, candidates, self._llm)
 
@@ -940,7 +1012,7 @@ class TemplateService:
             steps = (
                 patch.steps
                 if patch.steps is not None
-                else [WorkflowStep.model_validate(item) for item in current["steps"]]
+                else current["steps"]
             )
             self.assert_valid(name, steps)
             normalised = normalise_steps(steps)
@@ -1028,7 +1100,7 @@ class TemplateService:
             version_name = (name or source["name"]).strip()
             # A new version is a change to an approved workflow, so it must pass
             # the same structural and business-rule checks as any other save.
-            self.assert_valid(version_name, self._stored_steps(source))
+            self.assert_valid(version_name, source["steps"])
             template_hash = compute_template_hash(steps, source.get("purpose"))
             # A change to an approved workflow is a change: a person reviews it
             # before it can replace the version that is running.
@@ -1080,7 +1152,7 @@ class TemplateService:
                     f"Only PENDING templates can be approved; this template is {current['reviewStatus']}.",
                     {"reviewStatus": current["reviewStatus"]},
                 )
-            self.assert_valid(current["name"], self._stored_steps(current))
+            self.assert_valid(current["name"], current["steps"])
             template_hash = current.get("templateHash") or compute_template_hash(
                 current["steps"], current.get("purpose")
             )

@@ -21,7 +21,7 @@ DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.docu
 
 def _steps() -> list[WorkflowStep]:
     return [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="intake-1",
             name="Upload the letter",
@@ -33,12 +33,6 @@ def _steps() -> list[WorkflowStep]:
             name="Upload the form",
             type="intake",
             config={"acceptedFileTypes": ["docx"], "instruction": "Read the form."},
-        ),
-        WorkflowStep(
-            id="check-1",
-            name="Check both readings",
-            type="validation",
-            config={"requiredFields": ["intake.intake-1", "intake.intake-2"]},
         ),
     ]
 
@@ -99,7 +93,7 @@ async def test_each_intake_step_takes_its_own_document(custom_stack, user) -> No
     assert first["pendingApproval"]["kind"] == "intake"
     assert first["pendingApproval"]["step"]["id"] == "intake-1"
     assert first["pendingApproval"]["acceptedFileTypes"] == ["pdf"]
-    # Step positions count both gates: gate 1, review-1, then intake-1.
+    # Step positions count both gates: gate 1, notice-1, then intake-1.
     assert first["pendingApproval"]["stepNumber"] == 3
     assert first["pendingApproval"]["totalSteps"] == len(_steps()) + 2
 
@@ -157,11 +151,6 @@ async def test_each_intake_step_takes_its_own_document(custom_stack, user) -> No
     assert runs["intake-2"]["result"]["fileHash"] == sha256_hex(docx)
     assert runs["intake-2"]["result"]["fileName"] == "form.docx"
     assert runs["intake-2"]["result"]["method"] == "docx-text"
-    # Both readings reach the step after them.
-    assert runs["check-1"]["result"]["checked"] == [
-        "intake.intake-1",
-        "intake.intake-2",
-    ]
     # One step run per intake node: the refused upload left no record behind.
     assert [
         run["stepId"] for run in final["stepRuns"] if run["stepId"].startswith("intake")

@@ -24,7 +24,7 @@ from .document_engine import DocumentError
 from .document_service import DocumentService
 from .documents import DocumentError as LegacyDocumentError
 from .documents import generate_document as generate_legacy_document
-from .schemas import FILE_TYPES
+from .schemas import FILE_TYPES, removed_step_kind, removed_step_message
 
 QueryRunner = Callable[[str, str, str, int], Awaitable[list[dict[str, Any]]]]
 
@@ -78,9 +78,8 @@ def _automatic_delivery_contract(state: dict[str, Any], current_step: dict[str, 
 class StepFailure(Exception):
     """A deterministic step failure.
 
-    `fields` names the configured case fields that caused the failure (for a
-    validation step, the ones that are missing). It holds field *names*, never
-    their values, so it is safe to return to the caller.
+    `fields` is retained for compatibility with callers that attach safe field
+    names. It never holds values, so it is safe to return to the caller.
     """
 
     def __init__(self, code: str, message: str, fields: list[str] | None = None) -> None:
@@ -115,40 +114,6 @@ def _lookup(step: dict[str, Any], key: str, default: Any = None) -> Any:
     if key in step and step[key] is not None:
         return step[key]
     return _config(step).get(key, default)
-
-
-_MISSING = object()
-
-
-def _resolve_field(case_input: dict[str, Any], field: str) -> Any:
-    """The value of a configured field, or `_MISSING`.
-
-    The complete literal key wins, because the intake step stores its reading
-    as one dotted key such as `intake.intake-1`. Only when that key does not
-    exist is the name treated as a dotted path into nested mappings.
-    """
-    if field in case_input:
-        return case_input[field]
-    value: Any = case_input
-    parts = field.split(".")
-    if len(parts) < 2:
-        return _MISSING
-    for part in parts:
-        if not isinstance(value, dict) or part not in value:
-            return _MISSING
-        value = value[part]
-    return value
-
-
-def _field_present(value: Any) -> bool:
-    """None, blank text and empty containers are missing; everything else is not."""
-    if value is _MISSING or value is None:
-        return False
-    if isinstance(value, str):
-        return bool(value.strip())
-    if isinstance(value, (list, tuple, dict, set)):
-        return bool(value)
-    return True
 
 
 def _input_text(state: dict[str, Any]) -> str:
@@ -218,23 +183,9 @@ async def execute_step(
     config = _config(step)
     case_input = dict(state.get("input") or {})
 
-    if step_type == "review":
-        return _event(step, "COMPLETED", {"note": "Review step executed."})
-
-    if step_type == "validation":
-        required = [str(item) for item in (config.get("requiredFields") or [])]
-        missing = [
-            field
-            for field in required
-            if not _field_present(_resolve_field(case_input, field))
-        ]
-        if missing:
-            raise StepFailure(
-                "VALIDATION_FAILED",
-                f"Required case details are missing: {', '.join(missing)}.",
-                fields=missing,
-            )
-        return _event(step, "COMPLETED", {"note": "All required details are present.", "checked": required})
+    removed = removed_step_kind(step_type)
+    if removed:
+        raise StepFailure("UNSUPPORTED_STEP", removed_step_message(removed))
 
     if step_type == "notification":
         # Deliberately simulated: a template must not send a real message by
@@ -257,7 +208,7 @@ async def execute_step(
     if step_type in {"llm_agent", "agent_react"}:
         instruction = str(config.get("instruction") or "").strip()
         if not instruction:
-            raise StepFailure("LLM_INSTRUCTION_MISSING", "This AI step needs an instruction.")
+            raise StepFailure("LLM_INSTRUCTION_MISSING", "AI Thinker needs an instruction.")
         try:
             text = await llm.generate_text(
                 f"Instruction: {instruction}\n\nCase data:\n{wrap_document(_input_text(state))}"
@@ -454,7 +405,10 @@ async def execute_step(
             {"channel": step_type, "delivered": False, "mode": "simulated"},
         )
 
-    raise StepFailure("UNSUPPORTED_STEP", f"Step type '{step_type}' has no handler.")
+    raise StepFailure(
+        "UNSUPPORTED_STEP",
+        f"Step type '{step_type}' is not supported. Remove it or create a new workflow with supported steps.",
+    )
 
 
 def intake_payload(state: dict[str, Any], step: dict[str, Any]) -> dict[str, Any]:

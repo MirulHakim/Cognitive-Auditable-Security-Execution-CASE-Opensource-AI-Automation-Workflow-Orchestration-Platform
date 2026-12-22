@@ -1,9 +1,9 @@
 """Business rules ("can this workflow actually run?").
 
 Structural validation (Pydantic) proves the payload has the right shape. These
-rules decide whether the *workflow* makes sense: a trigger can only open it, an
-approval needs a validation before it, terminal connectors can only close it, and
-each node's settings are complete enough to execute.
+rules decide whether the *workflow* makes sense: a trigger can only open it,
+terminal connectors can only close it, and each node's settings are complete
+enough to execute. Removed workflow nodes are refused explicitly.
 
 Each violation is returned as ``{rule, message, stepId?}`` — the shape the
 dashboard already renders.
@@ -25,6 +25,8 @@ from .schemas import (
     TERMINAL_TYPES,
     TRIGGER_TYPES,
     WorkflowStep,
+    removed_step_kind,
+    removed_step_message,
 )
 
 
@@ -131,6 +133,18 @@ def validate_business_rules(
                 )
             )
 
+    # --- removed workflow nodes are never available -----------------------
+    for index, kind in enumerate(types):
+        removed = removed_step_kind(kind)
+        if removed:
+            issues.append(
+                _violation(
+                    "removed-node",
+                    removed_step_message(removed),
+                    step_id(steps[index]),
+                )
+            )
+
     # --- where triggers may sit -------------------------------------------
     trigger_positions = [index for index, kind in enumerate(types) if kind in TRIGGER_TYPES]
     if len(trigger_positions) > 1:
@@ -152,9 +166,8 @@ def validate_business_rules(
             )
 
     # --- the opening step --------------------------------------------------
-    # Any step may open a workflow without a starter. The former `review-first`
-    # rule is gone: the engine's two approval gates already stop every run for
-    # a person, so a review step in front added nothing.
+    # Any supported step may open a workflow without a starter. The engine's
+    # two approval gates already stop every run for a person.
 
     # --- terminal connectors close the flow --------------------------------
     for index, kind in enumerate(types):
@@ -295,6 +308,9 @@ def validate_business_rules(
 
     # --- per-node settings -------------------------------------------------
     for step, kind in zip(steps, types):
+        if removed_step_kind(kind):
+            # Already reported as removed-node above; do not add a duplicate.
+            continue
         node = NODE_BY_TYPE.get(kind)  # type: ignore[arg-type]
         if node is None:
             issues.append(_violation("unknown-node", f"This step type is not available ('{kind}').", step_id(step)))
@@ -365,7 +381,7 @@ def validate_business_rules(
 
         if kind in {"llm_agent", "agent_react"} and not str(config.get("instruction") or "").strip():
             issues.append(
-                _violation("llm-instruction", "This AI step needs an instruction.", step_id(step))
+                _violation("llm-instruction", "AI Thinker needs an instruction.", step_id(step))
             )
 
         if kind == "document":
@@ -470,7 +486,7 @@ def validate_ai_draft(
             instruction = str(own.get("instruction") or step.instruction or "").strip()
             if not instruction:
                 issues.append(
-                    _violation("llm-instruction", "This AI step needs an instruction.", step.id)
+                    _violation("llm-instruction", "AI Thinker needs an instruction.", step.id)
                 )
         if step.type == "document":
             template_id = str(own.get("templateId") or "").strip()

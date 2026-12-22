@@ -6,7 +6,6 @@ import {
   FiClock,
   FiFileText,
   FiAlertTriangle,
-  FiRefreshCw,
   FiUploadCloud,
   FiX,
   FiGlobe,
@@ -141,8 +140,6 @@ function AccountWarning({
 }
 
 const STEP_ICON: Partial<Record<StepType, React.ComponentType<{ className?: string }>>> = {
-  review: FiCheckCircle,
-  validation: FiRefreshCw,
   approval: FiClock,
   intake: FiUploadCloud,
   document: FiFileText,

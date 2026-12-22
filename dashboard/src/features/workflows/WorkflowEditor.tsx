@@ -118,16 +118,12 @@ const API_TYPE_BY_UI: Record<string, StepType> = {
   "connector-http": "http_request",
   "connector-gmail": "gmail",
   "connector-telegram": "telegram",
-  review: "review",
-  validation: "validation",
   intake: "intake",
   notification: "notification",
   db_query: "db_query",
 };
 
 const UI_TYPE_BY_API: Partial<Record<StepType, string>> = {
-  review: "review",
-  validation: "validation",
   intake: "intake",
   document: "document-generator",
   notification: "notification",
@@ -197,8 +193,6 @@ const INTAKE_FILE_TYPES: readonly FileType[] = [
 const INTAKE_FILE_TYPE_SET = new Set<string>(INTAKE_FILE_TYPES);
 
 const MANUAL_UI_TYPES = new Set([
-  "review",
-  "validation",
   "intake",
   "notification",
   "db_query",
@@ -467,6 +461,32 @@ function orderedNodes(
     if (!visited.has(node.id)) ordered.push(node);
   }
   return ordered;
+}
+
+/** Removed workflow steps are never offered, edited or saved again. */
+const REMOVED_STEP_LABELS: Record<string, string> = {
+  review: "Human Review",
+  validation: "Validation Check",
+  human_review: "Human Review",
+  validation_check: "Validation Check",
+  check_details: "Validation Check",
+  check_information: "Validation Check",
+};
+
+/** A clear error for a stored workflow that still contains a removed step. */
+export function removedStepError(template: Pick<Template, "steps">): string | null {
+  const labels = new Set<string>();
+  for (const step of template.steps ?? []) {
+    const raw = String(step.type ?? "").trim().toLowerCase().replace(/[- ]/g, "_");
+    if (REMOVED_STEP_LABELS[raw]) labels.add(REMOVED_STEP_LABELS[raw]);
+  }
+  if (labels.size === 0) return null;
+  return (
+    `This workflow contains a removed workflow step (${[...labels].join(
+      ", ",
+    )}). It cannot be edited or run. Remove it or create a new workflow using supported steps. ` +
+    "Gate 1 and Gate 2 approvals and system validation remain active."
+  );
 }
 
 export function graphFromTemplate(template: Pick<Template, "steps">): {
@@ -815,11 +835,12 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   );
 
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
+  const initialRemovedError = workingCopy ? removedStepError(workingCopy) : null;
   // Working-copy mode starts from the run's own steps; template mode loads
   // them from the template API below. A new canvas starts empty: the user adds
   // Start from the node list as the first node.
   const [initialGraph] = useState(() =>
-    workingCopy
+    workingCopy && !initialRemovedError
       ? graphFromTemplate(workingCopy)
       : { nodes: [] as CanvasNodeData[], edges: [] as CanvasEdge[] },
   );
@@ -852,9 +873,12 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     isNew || editingRun ? null : (workflowId ?? null),
   );
   const [template, setTemplate] = useState<Template | null>(null);
+  const [removedError, setRemovedError] = useState<string | null>(initialRemovedError);
   const [loading, setLoading] = useState(!isNew && !editingRun);
   const [busy, setBusy] = useState(false);
-  const [issues, setIssues] = useState<string[]>([]);
+  const [issues, setIssues] = useState<string[]>(
+    initialRemovedError ? [initialRemovedError] : [],
+  );
   const [notice, setNotice] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   // Start Node: one manual run at a time. `starting` keeps a double click to
@@ -893,13 +917,21 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     getTemplate(templateId)
       .then((loaded) => {
         if (cancelled) return;
-        const graph = graphFromTemplate(loaded);
+        const blocked = removedStepError(loaded);
         setTemplate(loaded);
         setWorkflowName(loaded.name);
         setRenameDraft(loaded.name);
         setPurpose(loaded.purpose ?? "");
-        setNodes(graph.nodes);
-        setEdges(graph.edges);
+        setRemovedError(blocked);
+        if (blocked) {
+          setIssues([blocked]);
+          setNodes([]);
+          setEdges([]);
+        } else {
+          const graph = graphFromTemplate(loaded);
+          setNodes(graph.nodes);
+          setEdges(graph.edges);
+        }
         setDirty(false);
       })
       .catch((caught) => {
@@ -931,6 +963,10 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
    */
   const saveWorkingCopy = useCallback(async (): Promise<void> => {
     if (!workingCopy) return;
+    if (removedError) {
+      setIssues([removedError]);
+      return;
+    }
     if (nodes.length === 0) {
       setIssues(["Keep at least one step in this run."]);
       return;
@@ -950,9 +986,13 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     } finally {
       setBusy(false);
     }
-  }, [workingCopy, nodes, edges, onWorkingCopySaved]);
+  }, [workingCopy, nodes, edges, removedError, onWorkingCopySaved]);
 
   const save = useCallback(async (): Promise<Template | null> => {
+    if (removedError) {
+      setIssues([removedError]);
+      return null;
+    }
     if (isArchived) {
       setNotice("This workflow is archived. It cannot be saved or edited.");
       return null;
@@ -1003,7 +1043,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     } finally {
       setBusy(false);
     }
-  }, [workflowName, purpose, nodes, edges, templateId, isArchived, onTemplateIdChange]);
+  }, [workflowName, purpose, nodes, edges, templateId, isArchived, removedError, onTemplateIdChange]);
 
   /**
    * D6: an approved template is frozen. The only way to change its content is
@@ -1013,6 +1053,10 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
    */
   const createVersionFromCanvas = useCallback(async (): Promise<Template | null> => {
     if (!templateId) return null;
+    if (removedError) {
+      setIssues([removedError]);
+      return null;
+    }
     if (isArchived) {
       setNotice("This workflow is archived. It cannot be versioned.");
       return null;
@@ -1058,7 +1102,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     } finally {
       setBusy(false);
     }
-  }, [templateId, workflowName, purpose, nodes, edges, isArchived, onTemplateIdChange]);
+  }, [templateId, workflowName, purpose, nodes, edges, isArchived, removedError, onTemplateIdChange]);
 
   const status = template?.reviewStatus;
   const isApproved = status === "APPROVED";
@@ -1077,7 +1121,9 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
    * with `workflow:start`. The button is a convenience; the backend guard and
    * `require_permission` are the real controls.
    */
-  const startBlockedReason = isArchived
+  const startBlockedReason = removedError
+    ? removedError
+    : isArchived
     ? "This workflow is archived. It cannot be started."
     : !template
     ? "Load an approved workflow first."
@@ -1089,7 +1135,11 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           ? "Save or discard your changes before starting."
           : null;
   const showStartAction =
-    canStart && template !== null && template.reviewStatus === "APPROVED" && template.isActive;
+    canStart &&
+    template !== null &&
+    template.reviewStatus === "APPROVED" &&
+    template.isActive &&
+    !removedError;
 
   const startWorkflow = useCallback(async () => {
     // The ref stops a second request from the same click burst, before React

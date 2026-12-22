@@ -42,7 +42,7 @@ def _template(template_id: str, name: str, *, instruction: str = "") -> dict:
             {
                 "id": "s1",
                 "name": "Review the case",
-                "type": "review",
+                "type": "notification",
                 "description": "An officer checks the case.",
                 "config": {"instruction": instruction} if instruction else {},
             }

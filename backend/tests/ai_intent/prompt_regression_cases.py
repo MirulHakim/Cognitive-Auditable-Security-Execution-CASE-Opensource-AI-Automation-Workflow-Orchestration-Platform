@@ -30,10 +30,10 @@ DRAFT_CASES: list[dict[str, Any]] = [
                 },
                 {
                     "id": "step-2",
-                    "name": "Review the application",
-                    "type": "review",
-                    "description": "An officer checks the leave request.",
-                    "config": {},
+                    "name": "Notify the officer",
+                    "type": "notification",
+                    "description": "A simulated notice is recorded for the officer.",
+                    "config": {"channel": "email"},
                 },
                 {
                     "id": "step-3",
@@ -44,7 +44,7 @@ DRAFT_CASES: list[dict[str, Any]] = [
                 },
             ],
         },
-        "expected_step_types": ["intake", "review", "document"],
+        "expected_step_types": ["intake", "notification", "document"],
     },
     {
         "id": "invoice-payment",
@@ -66,10 +66,10 @@ DRAFT_CASES: list[dict[str, Any]] = [
                 },
                 {
                     "id": "step-2",
-                    "name": "Check the invoice",
-                    "type": "review",
-                    "description": "An officer checks the unpaid invoice.",
-                    "config": {},
+                    "name": "Notify the officer",
+                    "type": "notification",
+                    "description": "A simulated notice is recorded for the officer.",
+                    "config": {"channel": "email"},
                 },
                 {
                     "id": "step-3",
@@ -80,7 +80,7 @@ DRAFT_CASES: list[dict[str, Any]] = [
                 },
             ],
         },
-        "expected_step_types": ["intake", "review", "gmail"],
+        "expected_step_types": ["intake", "notification", "gmail"],
     },
 ]
 

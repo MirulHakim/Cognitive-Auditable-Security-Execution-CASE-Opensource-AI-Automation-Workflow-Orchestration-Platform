@@ -83,7 +83,7 @@ class _Whitelist:
 def _trigger_steps(kind: str = "trigger_telegram") -> list[WorkflowStep]:
     return [
         WorkflowStep(id="trigger-1", name="Start", type=kind),
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="send-1",
             name="Send the outcome",

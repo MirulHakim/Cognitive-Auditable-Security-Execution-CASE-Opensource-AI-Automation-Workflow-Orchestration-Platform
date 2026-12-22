@@ -1,7 +1,6 @@
 import type { ComponentType } from "react";
 import {
   FiAlertTriangle,
-  FiCheckCircle,
   FiClock,
   FiCpu,
   FiDatabase,
@@ -9,7 +8,6 @@ import {
   FiGitBranch,
   FiGlobe,
   FiMail,
-  FiRefreshCw,
   FiSend,
   FiShare2,
   FiTerminal,
@@ -27,8 +25,6 @@ import {
  */
 
 export type StepType =
-  | "review"
-  | "validation"
   | "approval"
   | "intake"
   | "document"
@@ -145,21 +141,6 @@ const DANGER = "text-danger bg-danger/10 border-danger/20";
 /** Icon, colour and copy per node type — shared by the canvas and run detail. */
 export const NODE_META: Record<StepType, NodeMeta> = {
   // manual human steps
-  review: {
-    label: "Review",
-    description: "Someone looks at the case. The run keeps going.",
-    category: "manual",
-    icon: FiCheckCircle,
-    color: WARNING,
-    badge: "HUMAN",
-  },
-  validation: {
-    label: "Check details",
-    description: "Makes sure the case has the details it needs.",
-    category: "manual",
-    icon: FiRefreshCw,
-    color: DEMO,
-  },
   approval: {
     label: "Approval",
     description: "Waits for a person to say yes or no.",
@@ -226,8 +207,8 @@ export const NODE_META: Record<StepType, NodeMeta> = {
   },
   // ai
   llm_agent: {
-    label: "AI step",
-    description: "The AI reads the case and writes an answer.",
+    label: "AI Thinker",
+    description: "AI Thinker reads the case and writes an answer.",
     category: "ai",
     icon: FiCpu,
     color: ACCENT,
@@ -365,34 +346,6 @@ export const FALLBACK_NODES: NodeDefinition[] = [
     ],
   },
   {
-    type: "review",
-    category: "manual",
-    title: "Review",
-    description: NODE_META.review.description,
-    badge: "HUMAN",
-    defaults: { assignedRole: "" },
-    fields: [
-      field("assignedRole", "Who does it", "select", {
-        options: ROLE_OPTIONS,
-        optionLabels: ROLE_LABELS,
-      }),
-    ],
-  },
-  {
-    type: "validation",
-    category: "manual",
-    title: "Check details",
-    description: NODE_META.validation.description,
-    defaults: { requiredFields: [] },
-    fields: [
-      field("requiredFields", "Details that must be filled in", "chips", {
-        default: [],
-        placeholder: "complainant",
-        help: "One per entry. The run stops if one is empty.",
-      }),
-    ],
-  },
-  {
     type: "approval",
     category: "manual",
     title: "Approval",
@@ -447,7 +400,7 @@ export const FALLBACK_NODES: NodeDefinition[] = [
   {
     type: "llm_agent",
     category: "ai",
-    title: "AI step",
+    title: "AI Thinker",
     description: NODE_META.llm_agent.description,
     badge: "AI",
     acceptsInput: true,
@@ -673,10 +626,6 @@ export function summariseConfig(type: StepType, config: Record<string, unknown> 
       return [pick("telegramChatId")].filter(Boolean);
     case "notification":
       return [pick("channel")].filter(Boolean);
-    case "validation": {
-      const required = values.requiredFields;
-      return Array.isArray(required) && required.length > 0 ? [`requires ${required.join(", ")}`] : [];
-    }
     default:
       return [];
   }

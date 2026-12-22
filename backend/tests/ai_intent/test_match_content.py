@@ -255,11 +255,11 @@ def test_step_instruction_distinguishes_otherwise_identical_templates():
 def test_required_fields_contribute_to_the_fallback():
     base = _template(
         "base", "Case Request",
-        [_step(0, "Review", "review", "Handle the case.")],
+        [_step(0, "Notify", "notification", "Handle the case.")],
     )
     with_field = _template(
         "field", "Case Request",
-        [_step(0, "Review", "review", "Handle the case.", {"requiredFields": ["parcel_weight"]})],
+        [_step(0, "Notify", "notification", "Handle the case.", {"requiredFields": ["parcel_weight"]})],
     )
 
     match = match_tokens("Check the parcel weight and hand over the case.", [base, with_field])

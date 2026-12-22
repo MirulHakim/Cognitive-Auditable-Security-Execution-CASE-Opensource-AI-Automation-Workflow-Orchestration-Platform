@@ -210,7 +210,7 @@ def test_a_purpose_alone_cannot_validate_a_model_choice():
     prompt = build_match_prompt("Staff leave application", [_leave()])
     assert "never\ninstead of them" in prompt or "instead of them" in prompt
 
-    drafter_prompt = build_prompt("Handle a staff leave application.", [{"type": "review"}])
+    drafter_prompt = build_prompt("Handle a staff leave application.", [{"type": "notification"}])
     assert "never invent a purpose" in drafter_prompt.lower()
 
 

@@ -23,9 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 # --------------------------------------------------------------------------
 
 STEP_TYPES = (
-    # manual human steps (the original template-module vocabulary)
-    "review",
-    "validation",
+    # supported workflow step types
     "intake",
     "document",
     "notification",
@@ -49,8 +47,6 @@ STEP_TYPES = (
 )
 
 StepType = Literal[
-    "review",
-    "validation",
     "intake",
     "document",
     "notification",
@@ -86,6 +82,59 @@ PURPOSE_MIN_LENGTH = 10
 PURPOSE_MAX_LENGTH = 400
 INSTANCE_STATUSES = ("RUNNING", "PAUSED", "COMPLETED", "REJECTED", "CANCELLED", "FAILED")
 STEP_RUN_STATUSES = ("COMPLETED", "APPROVED", "REJECTED", "SIMULATED", "FAILED")
+# Removed workflow nodes: these identifiers are kept only so old stored templates
+# and old API calls are refused with a clear, actionable error. They are not
+# executable, not in NODE_CATALOGUE and not accepted by WorkflowStep.
+REMOVED_STEP_TYPES: tuple[str, ...] = ("review", "validation")
+REMOVED_STEP_LABELS = {
+    "review": "Human Review",
+    "validation": "Validation Check",
+}
+
+
+def removed_step_kind(value: object) -> str | None:
+    """Return the removed canonical type for an old or alternate identifier."""
+    key = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if key in {"review", "human_review"}:
+        return "review"
+    if key in {"validation", "validation_check", "check_details", "check_information"}:
+        return "validation"
+    return None
+
+
+def removed_step_message(kind: str) -> str:
+    """One clear message for an unsupported removed node."""
+    canonical = removed_step_kind(kind) or kind
+    label = REMOVED_STEP_LABELS.get(canonical, canonical)
+    return (
+        f"{label} ('{canonical}') is not a supported workflow step. "
+        "Remove this step and use supported steps instead. System workflow "
+        "validation and the Gate 1 and Gate 2 human approvals remain active."
+    )
+
+
+def removed_step_details(steps: list[object]) -> list[dict[str, str]]:
+    """Details for every stored step that uses a removed workflow node."""
+    details: list[dict[str, str]] = []
+    for step in steps or []:
+        if isinstance(step, dict):
+            raw_type = step.get("type")
+            step_id = str(step.get("id") or "")
+        else:
+            raw_type = getattr(step, "type", None)
+            step_id = str(getattr(step, "id", "") or "")
+        kind = removed_step_kind(raw_type)
+        if kind:
+            details.append(
+                {
+                    "stepId": step_id,
+                    "type": str(raw_type or kind),
+                    "label": REMOVED_STEP_LABELS[kind],
+                }
+            )
+    return details
+
+
 # D7: the two approval gates are fixed engine pauses, never template steps. They are
 # also absent from STEP_TYPES/NODE_CATALOGUE; this constant lets the business rules
 # refuse one explicitly (and keeps the rule visible if the vocabulary ever changes).
@@ -188,14 +237,6 @@ _CASE_SOURCE_LABELS = {
     "previous_step": "The step before",
     "folder": "A folder",
     "database": "The database",
-}
-
-_ROLE_OPTIONS = ["", "officer", "approver", "coordinator"]
-_ROLE_LABELS = {
-    "": "Anyone",
-    "officer": "Officer",
-    "approver": "Approver",
-    "coordinator": "Coordinator",
 }
 
 _TABLE_LABELS = {
@@ -318,32 +359,6 @@ NODE_CATALOGUE: list[NodeDefinition] = [
     ),
     # ------------------------------------------------------------ manual steps
     NodeDefinition(
-        type="review",
-        category="manual",
-        title="Review",
-        badge="HUMAN",
-        description="Someone looks at the case. The run keeps going.",
-        defaults={"assignedRole": ""},
-        fields=[_f("assignedRole", "Who does it", "select", options=_ROLE_OPTIONS, option_labels=_ROLE_LABELS)],
-    ),
-    NodeDefinition(
-        type="validation",
-        category="manual",
-        title="Check details",
-        description="Makes sure the case has the details it needs.",
-        defaults={"requiredFields": []},
-        fields=[
-            _f(
-                "requiredFields",
-                "Details that must be filled in",
-                "chips",
-                default=[],
-                placeholder="complainant",
-                help="One per entry. The run stops if one is empty.",
-            )
-        ],
-    ),
-    NodeDefinition(
         type="intake",
         category="manual",
         title="Upload file",
@@ -393,9 +408,9 @@ NODE_CATALOGUE: list[NodeDefinition] = [
     NodeDefinition(
         type="llm_agent",
         category="ai",
-        title="AI step",
+        title="AI Thinker",
         badge="AI",
-        description="The AI reads the case and writes an answer.",
+        description="AI Thinker reads the case and writes an answer.",
         accepts_input=True,
         defaults={
             "model": "qwen3.5:9b",
@@ -705,6 +720,14 @@ class WorkflowStep(BaseModel):
     instruction: str | None = None
     config: dict[str, Any] = Field(default_factory=dict)
     position: Position | None = None
+
+    @field_validator("type", mode="before")
+    @classmethod
+    def _removed_node(cls, value: object) -> object:
+        kind = removed_step_kind(value)
+        if kind:
+            raise ValueError(removed_step_message(kind))
+        return value
 
     @field_validator("description")
     @classmethod

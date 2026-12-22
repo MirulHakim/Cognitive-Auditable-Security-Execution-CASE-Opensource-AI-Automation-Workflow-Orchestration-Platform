@@ -46,7 +46,7 @@ async def test_gate1_approval_runs_the_steps_then_pauses_at_gate2(
     assert detail["pendingApproval"]["step"]["id"] == "gate_2"
     runs = {run["stepId"]: run["status"] for run in detail["stepRuns"]}
     assert runs["gate_1"] == "APPROVED"
-    assert runs["review-1"] == "COMPLETED"
+    assert runs["notice-1"] == "COMPLETED"
     assert runs["ai-1"] == "COMPLETED"
 
     actions = await audit_actions(instance_id)
@@ -300,7 +300,7 @@ async def test_the_gate2_preview_says_when_a_recipient_is_not_allowed(
 ) -> None:
     def steps(address: str) -> list[WorkflowStep]:
         return [
-            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
             WorkflowStep(
                 id="send-1",
                 name="Send the outcome",
@@ -336,7 +336,7 @@ async def test_gate2_is_not_blocked_when_no_destination_can_be_resolved(
         stack,
         user,
         [
-            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
             WorkflowStep(
                 id="ai-1",
                 name="Write the answer",
@@ -444,7 +444,7 @@ async def test_failed_ollama_marks_ai_step_degraded_and_never_invents_a_send(
         stack,
         user,
         [
-            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
             WorkflowStep(
                 id="ai-1",
                 name="Write the answer",
@@ -512,7 +512,7 @@ async def test_untrusted_case_input_cannot_change_instruction_or_manual_recipien
         stack,
         user,
         [
-            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
             WorkflowStep(
                 id="ai-1",
                 name="Analyse the case",
@@ -564,7 +564,7 @@ async def test_gate2_refuses_a_configured_recipient_that_is_not_whitelisted(
         stack,
         user,
         [
-            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
             WorkflowStep(
                 id="send-1",
                 name="Send the outcome",
@@ -600,7 +600,7 @@ async def test_gate2_unwhitelisted_gmail_refusal_then_rejection_never_delivers(
         stack,
         user,
         [
-            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
             WorkflowStep(
                 id="send-1",
                 name="Send the outcome",
@@ -655,7 +655,7 @@ async def test_gate2_refuses_an_ai_recipient_that_is_not_whitelisted(
         stack,
         user,
         [
-            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
             WorkflowStep(
                 id="ai-1",
                 name="Write the answer",
@@ -695,7 +695,7 @@ async def test_gate2_lets_the_reviewer_replace_an_unlisted_recipient(
         stack,
         user,
         [
-            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
             WorkflowStep(
                 id="send-1",
                 name="Send the outcome",
@@ -728,7 +728,7 @@ async def test_gate2_refuses_approval_when_the_run_has_no_connected_gmail(
         stack,
         user,
         [
-            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
             WorkflowStep(
                 id="send-1",
                 name="Send the outcome",
@@ -764,7 +764,7 @@ async def test_gate2_refuses_approval_when_gmail_rejects_the_password(
         stack,
         user,
         [
-            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
             WorkflowStep(
                 id="send-1",
                 name="Send the outcome",
@@ -799,7 +799,7 @@ async def test_gate2_refuses_approval_when_gmail_cannot_be_reached(
         stack,
         user,
         [
-            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
             WorkflowStep(
                 id="send-1",
                 name="Send the outcome",
@@ -834,7 +834,7 @@ async def test_the_gate2_preview_shows_the_gmail_account_state(stack, user) -> N
         stack,
         user,
         [
-            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
             WorkflowStep(
                 id="send-1",
                 name="Send the outcome",
@@ -859,7 +859,7 @@ async def test_the_gate2_preview_shows_no_account_state_without_a_vault(stack, u
         stack,
         user,
         [
-            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
             WorkflowStep(
                 id="send-1",
                 name="Send the outcome",
@@ -884,7 +884,7 @@ async def test_the_gate2_preview_shows_the_telegram_account_state(
         stack,
         user,
         [
-            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
             WorkflowStep(
                 id="send-1",
                 name="Send the outcome",
@@ -921,7 +921,7 @@ async def test_the_gate2_preview_shows_no_telegram_state_without_a_vault(stack, 
         stack,
         user,
         [
-            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
             WorkflowStep(
                 id="send-1",
                 name="Send the outcome",
@@ -952,7 +952,7 @@ async def test_gate2_approves_when_the_run_has_a_connected_gmail(
         stack,
         user,
         [
-            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
             WorkflowStep(
                 id="send-1",
                 name="Send the outcome",

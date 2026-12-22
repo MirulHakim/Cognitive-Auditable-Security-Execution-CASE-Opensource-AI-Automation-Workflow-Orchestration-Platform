@@ -224,7 +224,7 @@ export const DocumentNode: React.FC<DocumentNodeProps> = ({
           e.stopPropagation();
           onConnectTarget?.(node.id, "tool");
         }}
-        title="Connect to the right port under an AI step (LLM Reasoner)"
+        title="Connect to the right port under AI Thinker"
         className="connection-handle absolute -top-2 left-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-surface-sunken border-2 border-info hover:scale-125 transition-transform cursor-pointer z-30 shadow-md shadow-info/50"
       />
     </div>

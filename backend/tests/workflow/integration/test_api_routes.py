@@ -137,7 +137,7 @@ def _template_body(name: str = "Refund request") -> dict[str, Any]:
     return {
         "name": name,
         "steps": [
-            {"id": "review-1", "name": "Review the case", "type": "review", "description": ""},
+            {"id": "notice-1", "name": "Notify the case", "type": "notification", "description": "", "config": {}},
             {
                 "id": "send-1",
                 "name": "Send the outcome",
@@ -179,9 +179,10 @@ class _DraftLlm:
             "steps": [
                 {
                     "id": "step-1",
-                    "name": "Review the refund",
-                    "type": "review",
+                    "name": "Notify the requester",
+                    "type": "notification",
                     "description": "",
+                    "config": {},
                     "config": {},
                 }
             ],
@@ -311,7 +312,7 @@ async def test_create_get_list_versions_activate_and_deactivate_a_template(
     assert detail.status_code == 200
     body = detail.json()["template"]
     assert body["templateId"] == template_id
-    assert body["steps"][0]["type"] == "review"
+    assert body["steps"][0]["type"] == "notification"
     assert isinstance(body["reviews"], list) and body["reviews"]
 
     versions = await client.get(f"/api/templates/{template_id}/versions")
@@ -598,7 +599,7 @@ async def test_gate_one_then_gate_two_then_the_run_is_closed(
     assert detail["instance"]["status"] == "PAUSED"
     assert detail["pendingApproval"]["step"]["id"] == "gate_2"
     assert detail["pendingApproval"]["deliveries"][0]["channel"] == "GMAIL"
-    assert {run["stepId"] for run in detail["stepRuns"]} == {"gate_1", "review-1"}
+    assert {run["stepId"] for run in detail["stepRuns"]} == {"gate_1", "notice-1"}
 
     gate_two = await client.post(
         f"/api/instances/{instance_id}/respond",
@@ -686,7 +687,7 @@ async def test_execution_history_and_document_download_are_exposed(
 
     detail = await client.get(f"/api/instances/{instance_id}")
     history = detail.json()["stepRuns"]
-    assert [run["stepId"] for run in history] == ["gate_1", "review-1", "gate_2", "send-1"]
+    assert [run["stepId"] for run in history] == ["gate_1", "notice-1", "gate_2", "send-1"]
     assert detail.json()["provenance"]["status"] in {"UNKNOWN", "SEALED", "PENDING"}
 
     missing = await client.get(f"/api/instances/{instance_id}/documents/not-a-step")

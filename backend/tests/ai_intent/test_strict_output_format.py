@@ -1008,7 +1008,7 @@ async def test_format_survives_gates_checkpoint_resumption_and_retry(
         },
     }
     steps = [
-        {"id": "review-1", "name": "Review", "type": "review", "config": {}},
+        {"id": "notice-1", "name": "Notify", "type": "notification", "config": {}},
         document_step,
         send_step,
     ]

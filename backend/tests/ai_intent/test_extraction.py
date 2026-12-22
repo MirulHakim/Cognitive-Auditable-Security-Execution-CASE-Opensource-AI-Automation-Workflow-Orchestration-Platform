@@ -68,7 +68,7 @@ def _template(name: str = "Road damage complaint handling") -> dict:
         "name": name,
         "version": 1,
         "steps": [
-            {"id": "s1", "name": "Review the complaint", "type": "review", "description": ""}
+            {"id": "s1", "name": "Notify the officer", "type": "notification", "description": ""}
         ],
         "isActive": True,
         "reviewStatus": "APPROVED",

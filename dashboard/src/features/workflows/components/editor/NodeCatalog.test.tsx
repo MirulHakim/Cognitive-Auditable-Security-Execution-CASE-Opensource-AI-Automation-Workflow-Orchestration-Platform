@@ -43,7 +43,7 @@ describe("NodeCatalog palette", () => {
     for (const title of [
       "Email Received",
       "Telegram Bot",
-      "LLM Reasoner",
+      "AI Thinker",
       "File intake",
       "Gmail",
     ]) {
@@ -80,13 +80,16 @@ describe("NodeCatalog palette", () => {
     expect(disabled).toHaveLength(0);
   });
 
-  it("no longer offers Human Review or Check Information", () => {
+  it("no longer offers Human Review or Validation Check and names AI Thinker", () => {
     renderCatalog();
 
     // The engine's two approval gates already stop every run for a person.
     expect(screen.queryByText("Check Information")).not.toBeInTheDocument();
+    expect(screen.queryByText("Check details")).not.toBeInTheDocument();
     expect(screen.queryByText("Human Review")).not.toBeInTheDocument();
-    expect(screen.getByText("LLM Reasoner")).toBeInTheDocument();
+    expect(screen.queryByText("Validation Check")).not.toBeInTheDocument();
+    expect(screen.getByText("AI Thinker")).toBeInTheDocument();
+    expect(screen.queryByText("LLM Reasoner")).not.toBeInTheDocument();
     expect(screen.queryByText("Validation")).not.toBeInTheDocument();
   });
 });

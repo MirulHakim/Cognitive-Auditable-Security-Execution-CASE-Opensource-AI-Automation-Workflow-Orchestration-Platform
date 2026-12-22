@@ -47,9 +47,10 @@ logger = logging.getLogger(__name__)
 
 
 def _step_failure_result(exc: StepFailure) -> dict[str, Any]:
-    """The step result for a failed step: its code, and for a validation
-    failure the missing field names and the safe message."""
+    """The step result for a failed step: its code and safe message."""
     result: dict[str, Any] = {"reason": exc.code}
+    if exc.code == "UNSUPPORTED_STEP":
+        result["message"] = exc.message
     if exc.fields is not None:
         result["missing_fields"] = list(exc.fields)
         result["message"] = exc.message
@@ -430,22 +431,11 @@ def build_execution_graph(
                             }
                         ],
                     }
-                wanted: list[str] = []
-                for candidate in state.get("steps") or []:
-                    if candidate.get("type") != "validation":
-                        continue
-                    config = dict(candidate.get("config") or {})
-                    for name in config.get("requiredFields") or []:
-                        name = str(name).strip()
-                        if name and name not in wanted:
-                            wanted.append(name)
                 facts: dict[str, str] = {}
                 extraction_status = "SKIPPED"
                 if not source_mode:
                     try:
-                        extracted = await extract_request(
-                            combined_text, llm, wanted_fields=wanted or None
-                        )
+                        extracted = await extract_request(combined_text, llm)
                         facts = {fact.field: fact.value for fact in extracted.facts}
                         extraction_status = "EXTRACTED" if facts else "NO_FACTS"
                     except (ExtractionError, LlmUnavailable):

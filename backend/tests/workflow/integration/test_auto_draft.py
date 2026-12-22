@@ -49,23 +49,16 @@ DRAFT = {
     "steps": [
         {
             "id": "step-1",
-            "name": "Review the permit request",
-            "type": "review",
-            "description": "An officer checks the request.",
-            "config": {},
+            "name": "Notify the permit officer",
+            "type": "notification",
+            "description": "Record a simulated notice about the permit at Jalan Ampang.",
+            "config": {"channel": "email"},
         },
         {
             "id": "step-2",
-            "name": "Check the permit details",
-            "type": "validation",
-            "description": "The request must say where the hive is.",
-            "config": {"requiredFields": ["location"]},
-        },
-        {
-            "id": "step-3",
             "name": "Summarise the request",
             "type": "llm_agent",
-            "description": "The AI summarises the request.",
+            "description": "AI Thinker summarises the request.",
             "config": {"instruction": "Summarise the permit request for the approver."},
         },
     ],
@@ -198,11 +191,12 @@ SECOND_REQUEST = "Saya mohon permit sarang lebah kedua di Jalan Ampang untuk bum
 
 
 @pytest.mark.anyio
-async def test_a_later_request_that_matches_the_draft_passes_its_validation(
+async def test_a_later_request_that_matches_the_draft_runs_its_supported_steps(
     custom_stack, user, db
 ):
     """The Test 5 loop: draft, approve the template, then a second request
-    matches it. Its validation step must see the field from the new request."""
+    matches it. The approved draft runs supported steps without extracting
+    fields for the removed Validation Check node."""
     stack = custom_stack(_UnmatchedLlm())
     first_run = str(uuid4())
     drafted = await start_request(
@@ -249,17 +243,19 @@ async def test_a_later_request_that_matches_the_draft_passes_its_validation(
     assert result["status"] == "STARTED"
     assert result["drafted"] is False
     assert result["templateId"] == template_id
-    # The extraction was told which field the template checks.
-    assert "location" in matching.wanted_prompt
+    # The removed validation node no longer drives an extraction pass.
+    assert matching.wanted_prompt == ""
     detail = await stack.instance_service.detail(run_id)
-    assert detail["instance"]["input"]["location"] == "Jalan Ampang"
+    assert "location" not in detail["instance"]["input"]
 
-    # Gate 1 approved: the validation step now passes instead of failing.
+    # Gate 1 approved: supported steps run and the run waits at Gate 2.
     await stack.instance_service.respond(run_id, approved=True, comments=None, user=user)
     detail = await stack.instance_service.detail(run_id)
     statuses = {run["stepId"]: run["status"] for run in detail["stepRuns"]}
+    assert statuses["step-1"] == "SIMULATED"
     assert statuses["step-2"] == "COMPLETED"
-    assert detail["instance"]["status"] != "FAILED"
+    assert detail["instance"]["status"] == "PAUSED"
+    assert detail["pendingApproval"]["step"]["id"] == "gate_2"
 
 
 @pytest.mark.anyio

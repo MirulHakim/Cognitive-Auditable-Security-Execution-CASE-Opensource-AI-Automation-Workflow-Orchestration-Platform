@@ -176,7 +176,7 @@ async def _approved(template_service, user, name: str, steps: list[WorkflowStep]
 
 def _telegram_steps(*, ai_answer: bool = True, chat_id: str = "") -> list[WorkflowStep]:
     return [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="ai-1",
             name="Summarise",

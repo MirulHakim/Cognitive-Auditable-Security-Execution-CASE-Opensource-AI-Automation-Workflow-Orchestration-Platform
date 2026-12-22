@@ -27,7 +27,7 @@ pytestmark = pytest.mark.integration
 
 def _steps(extra: bool = False) -> list[WorkflowStep]:
     steps = [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="ai-1",
             name="Summarise",
@@ -45,10 +45,10 @@ def _steps(extra: bool = False) -> list[WorkflowStep]:
         steps.insert(
             2,
             WorkflowStep(
-                id="check-2",
-                name="Second check",
-                type="validation",
-                config={"requiredFields": []},
+                id="notice-2",
+                name="Second notice",
+                type="notification",
+                config={},
             ),
         )
     return steps
@@ -84,7 +84,7 @@ async def test_a_new_approved_version_does_not_change_a_running_execution(
     instance_id = started["instance"]["instanceId"]
     original_ids = _ids(started)
     assert started["instance"]["templateVersion"] == 1
-    assert "check-2" not in original_ids
+    assert "notice-2" not in original_ids
 
     version_2 = await _second_version(stack.template_service, version_1["templateId"], user)
     assert version_2["version"] == 2
@@ -226,7 +226,7 @@ async def test_two_runs_started_from_different_versions_stay_independent(
     second_id = second["instance"]["instanceId"]
     second_steps = _ids(second)
     assert second["instance"]["templateVersion"] == 2
-    assert "check-2" in second_steps and "check-2" not in first_steps
+    assert "notice-2" in second_steps and "notice-2" not in first_steps
 
     await stack.instance_service.respond(
         first_id, approved=True, comments="Plan.", user=user

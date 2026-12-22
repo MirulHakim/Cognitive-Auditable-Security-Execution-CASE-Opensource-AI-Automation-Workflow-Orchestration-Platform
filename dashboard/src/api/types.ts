@@ -1,8 +1,6 @@
 /* Shapes returned by the unified CASE FastAPI backend. */
 
 export type StepType =
-  | "review"
-  | "validation"
   /** Display-only pseudo-step for the two fixed engine gates; never a template step. */
   | "approval"
   | "intake"

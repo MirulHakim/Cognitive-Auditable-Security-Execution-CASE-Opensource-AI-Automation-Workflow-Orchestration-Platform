@@ -38,10 +38,10 @@ class ResizeObserverStub {
 (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver =
   ResizeObserverStub;
 
-const reviewStep: WorkflowStep = {
-  id: "review-1",
-  name: "Review the case",
-  type: "review",
+const noticeStep: WorkflowStep = {
+  id: "notice-1",
+  name: "Notify the case",
+  type: "notification",
   description: "",
   config: {},
   position: { x: 80, y: 80 },
@@ -53,7 +53,7 @@ function template(overrides: Partial<Template> = {}): Template {
     lineageId: "l-1",
     name: "Frozen case",
     version: 1,
-    steps: [reviewStep],
+    steps: [noticeStep],
     origin: "MANUAL",
     isActive: true,
     createdBy: "u-operator",
@@ -96,7 +96,7 @@ describe("Start canvas card", () => {
     api.getTemplate.mockResolvedValue(template());
     renderEditor();
 
-    await screen.findByText("Review the case");
+    await screen.findByText("Notify the case");
     expect(screen.getAllByTestId("start-node")).toHaveLength(1);
     expect(
       document.querySelector('[data-port-id="__start__-output"]'),
@@ -111,7 +111,7 @@ describe("Start canvas card", () => {
     const user = userEvent.setup();
     renderEditor();
 
-    await screen.findByText("Review the case");
+    await screen.findByText("Notify the case");
     await user.click(screen.getByRole("button", { name: "Add node" }));
 
     expect(await screen.findByText("Node Library")).toBeInTheDocument();
@@ -145,10 +145,10 @@ describe("Start canvas card", () => {
     expect(start.id).toBe(START_NODE_ID);
     const entry = graph.edges.filter((edge) => edge.fromNodeId === START_NODE_ID);
     expect(entry).toHaveLength(1);
-    expect(entry[0].toNodeId).toBe("review-1");
+    expect(entry[0].toNodeId).toBe("notice-1");
 
     const saved = stepsFromGraph(graph.nodes, graph.edges);
-    expect(saved.map((step) => step.id)).toEqual(["review-1"]);
+    expect(saved.map((step) => step.id)).toEqual(["notice-1"]);
     expect(JSON.stringify(saved)).not.toContain(START_NODE_ID);
   });
 
@@ -164,7 +164,7 @@ describe("Start canvas card", () => {
     const payload = api.updateTemplate.mock.calls[0][1] as {
       steps: WorkflowStep[];
     };
-    expect(payload.steps.map((step) => step.type)).toEqual(["review"]);
+    expect(payload.steps.map((step) => step.type)).toEqual(["notification"]);
     expect(JSON.stringify(payload)).not.toContain(START_NODE_ID);
   });
 
@@ -172,22 +172,22 @@ describe("Start canvas card", () => {
     api.getTemplate.mockResolvedValue(template());
     renderEditor();
 
-    await screen.findByText("Review the case");
+    await screen.findByText("Notify the case");
     dragToTrash(screen.getByTestId("start-node"));
     expect(screen.getByTestId("start-node")).toBeInTheDocument();
 
     // Control: the same gesture removes a real card, so the guard is specific.
-    const reviewCard = screen.getByText("Review the case").closest("div[title]");
+    const reviewCard = screen.getByText("Notify the case").closest("div[title]");
     expect(reviewCard).not.toBeNull();
     dragToTrash(reviewCard as HTMLElement);
-    expect(screen.queryByText("Review the case")).not.toBeInTheDocument();
+    expect(screen.queryByText("Notify the case")).not.toBeInTheDocument();
   });
 
   it("does not open the node settings drawer", async () => {
     api.getTemplate.mockResolvedValue(template());
     renderEditor();
 
-    await screen.findByText("Review the case");
+    await screen.findByText("Notify the case");
     fireEvent.doubleClick(screen.getByTestId("start-node"));
     expect(screen.queryByText("Save Settings")).not.toBeInTheDocument();
   });
@@ -211,7 +211,7 @@ describe("Start canvas card", () => {
     expect(api.updateTemplate).not.toHaveBeenCalled();
   });
 
-  it("saves when Start connects straight to an AI step (no review needed)", async () => {
+  it("saves when Start connects straight to an AI Thinker step", async () => {
     const aiStep: WorkflowStep = {
       id: "ai-1",
       name: "Summarise",
@@ -225,7 +225,7 @@ describe("Start canvas card", () => {
     const user = userEvent.setup();
     renderEditor();
 
-    await screen.findByText("LLM Reasoner");
+    await screen.findByText("AI Thinker");
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(api.updateTemplate).toHaveBeenCalled());
@@ -242,8 +242,8 @@ describe("Start canvas card", () => {
       config: {},
       position: { x: 0, y: 0 },
     };
-    // Loaded with the review first, so Start points at the review, not the starter.
-    const graph = graphFromTemplate(pending({ steps: [reviewStep, starter] }));
+    // Loaded with a notice first, so Start points at the notice, not the starter.
+    const graph = graphFromTemplate(pending({ steps: [noticeStep, starter] }));
     expect(startConnectionIssue(graph.nodes, graph.edges)).toBe(
       "Connect Start to the starter (Email Received or Telegram Bot).",
     );
@@ -263,15 +263,15 @@ describe("Start canvas card", () => {
       config: {},
       position: { x: 400, y: 80 },
     };
-    api.getTemplate.mockResolvedValue(pending({ steps: [reviewStep, starter] }));
+    api.getTemplate.mockResolvedValue(pending({ steps: [noticeStep, starter] }));
     renderEditor();
-    await screen.findByText("Review the case");
+    await screen.findByText("Notify the case");
 
     const input = document.querySelector('[data-port-id="mail-in-input"]');
     expect(input).not.toBeNull();
 
     // A step's wire is refused...
-    fireEvent.mouseDown(document.querySelector('[data-port-id="review-1-output"]') as Element);
+    fireEvent.mouseDown(document.querySelector('[data-port-id="notice-1-output"]') as Element);
     fireEvent.mouseUp(input as Element);
     expect(
       await screen.findByText("Only Start can connect into a starter. A starter is always the first step."),
@@ -293,16 +293,16 @@ describe("Start canvas card", () => {
     const user = userEvent.setup();
     renderEditor();
 
-    await screen.findByText("Review the case");
+    await screen.findByText("Notify the case");
     await user.click(screen.getByRole("button", { name: "Add node" }));
-    await user.click(await screen.findByText("LLM Reasoner"));
+    await user.click(await screen.findByText("AI Thinker"));
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(api.updateTemplate).toHaveBeenCalled());
     const payload = api.updateTemplate.mock.calls[0][1] as {
       steps: WorkflowStep[];
     };
-    expect(payload.steps[0].id).toBe("review-1");
+    expect(payload.steps[0].id).toBe("notice-1");
     expect(payload.steps.map((step) => step.id)).not.toContain(START_NODE_ID);
   });
 
@@ -314,12 +314,12 @@ describe("Start canvas card", () => {
 
     // Delete the only real step. Start stays, and its entry wire is removed
     // with the step; the editor never borrows another node as the entry.
-    const reviewCard = (await screen.findByText("Review the case")).closest(
+    const reviewCard = (await screen.findByText("Notify the case")).closest(
       "div[title]",
     );
     expect(reviewCard).not.toBeNull();
     dragToTrash(reviewCard as HTMLElement);
-    expect(screen.queryByText("Review the case")).not.toBeInTheDocument();
+    expect(screen.queryByText("Notify the case")).not.toBeInTheDocument();
     expect(screen.getByTestId("start-node")).toBeInTheDocument();
 
     // With no real step left, the existing step-count rule reports it; the
@@ -333,7 +333,7 @@ describe("Start canvas card", () => {
     // A new node is never wired to Start on its own, even when it could open a
     // plan. The entry error stays until the user connects it by hand.
     await user.click(screen.getByRole("button", { name: "Add node" }));
-    await user.click(await screen.findByText("LLM Reasoner"));
+    await user.click(await screen.findByText("AI Thinker"));
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(api.updateTemplate).not.toHaveBeenCalled();
     expect(
@@ -344,7 +344,7 @@ describe("Start canvas card", () => {
     // step's input port. Any step may open the workflow; now it saves.
     const output = document.querySelector('[data-port-id="__start__-output"]');
     expect(output).not.toBeNull();
-    const input = (screen.getByText("LLM Reasoner").closest("div[title]") as HTMLElement)
+    const input = (screen.getByText("AI Thinker").closest("div[title]") as HTMLElement)
       .querySelector('[data-port-id$="-input"]');
     expect(input).not.toBeNull();
     fireEvent.mouseDown(output as Element);
@@ -362,21 +362,21 @@ describe("Start canvas card", () => {
 
   it("orders the Start target first even when another root is further left", () => {
     const left: WorkflowStep = {
-      ...reviewStep,
+      ...noticeStep,
       id: "db-1",
       name: "Look up",
       type: "db_query",
       position: { x: 0, y: 0 },
     };
-    const right: WorkflowStep = { ...reviewStep, position: { x: 600, y: 0 } };
+    const right: WorkflowStep = { ...noticeStep, position: { x: 600, y: 0 } };
     const graph = graphFromTemplate(pending({ steps: [left, right] }));
     // Pretend the stored array opens elsewhere and Start names `right`.
     const edges = graph.edges.map((edge) => ({
       ...edge,
-      toNodeId: "review-1",
+      toNodeId: "notice-1",
     }));
     const saved = stepsFromGraph(graph.nodes, edges);
-    expect(saved[0].id).toBe("review-1");
+    expect(saved[0].id).toBe("notice-1");
   });
 
   it("finds no start issue for a valid entry and names a missing one", () => {

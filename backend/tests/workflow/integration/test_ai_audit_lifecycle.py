@@ -93,7 +93,7 @@ def _message(
 
 def _review_steps() -> list[WorkflowStep]:
     return [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="send-1",
             name="Send the outcome",
@@ -105,7 +105,7 @@ def _review_steps() -> list[WorkflowStep]:
 
 def _content_steps() -> list[WorkflowStep]:
     return [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="ai-1",
             name="Summarise the case",
@@ -157,8 +157,9 @@ class _DraftLlm(_StubLlm):
             "steps": [
                 {
                     "id": "step-1",
-                    "name": "Review the complaint",
-                    "type": "review",
+                    "name": "Notify the officer",
+                    "type": "notification",
+                    "config": {},
                     "description": "An officer reads the complaint.",
                     "config": {},
                 }

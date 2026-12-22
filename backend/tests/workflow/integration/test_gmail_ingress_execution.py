@@ -65,7 +65,7 @@ def _raw_gmail(subject: str, *, attachment: bytes | None = None) -> dict:
 def _steps() -> list[WorkflowStep]:
     return [
         WorkflowStep(id="trigger-1", name="Email arrives", type="trigger_email"),
-        WorkflowStep(id="review-1", name="Review the request", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the officer", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="send-1",
             name="Send the decision",
@@ -84,7 +84,7 @@ def _intake_steps() -> list[WorkflowStep]:
             type="intake",
             config={"acceptedFileTypes": ["txt"], "instruction": ""},
         ),
-        WorkflowStep(id="review-1", name="Review the request", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the officer", type="logic_condition", config={"expression": "subject != ''"}),
     ]
 
 

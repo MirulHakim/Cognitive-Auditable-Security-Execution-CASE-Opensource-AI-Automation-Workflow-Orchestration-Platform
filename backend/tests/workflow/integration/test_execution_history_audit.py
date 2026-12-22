@@ -73,7 +73,7 @@ class _TraceLlm:
             return {
                 "name": "Drain flooding case",
                 "steps": [
-                    {"id": "review-1", "name": "Review the case", "type": "review"},
+                    {"id": "notice-1", "name": "Notify the case", "type": "logic_condition", "config": {"expression": "subject != ''"}},
                     {
                         "id": "ai-1",
                         "name": "Summarise",
@@ -185,7 +185,7 @@ async def _approved(stack, user, name: str, steps: list[WorkflowStep]) -> dict:
 
 def _steps(document_format: str = "HTML") -> list[WorkflowStep]:
     return [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="ai-1",
             name="Summarise",
@@ -242,10 +242,10 @@ async def test_a_delivered_run_keeps_its_history_and_survives_a_restart(
     assert instance["cursor_index"] == len(approved_template["steps"])
 
     runs = history["runs"]
-    assert set(runs) == {"gate_1", "review-1", "ai-1", "gate_2", "send-1"}
+    assert set(runs) == {"gate_1", "notice-1", "ai-1", "gate_2", "send-1"}
     assert runs["gate_1"]["status"] == "APPROVED"
     assert runs["gate_2"]["status"] == "APPROVED"
-    for step_id in ("review-1", "ai-1", "send-1"):
+    for step_id in ("notice-1", "ai-1", "send-1"):
         assert runs[step_id]["status"] == "COMPLETED"
     for run in runs.values():
         assert run["started_at"] is not None and run["finished_at"] is not None
@@ -332,7 +332,7 @@ async def test_a_cancelled_run_is_history_as_cancelled_and_never_as_success(
     assert instance["current_step"] is None
     assert instance["closed_at"] is not None
     # The steps that ran before Gate 2 are kept; Gate 2 never decided.
-    assert set(history["runs"]) == {"gate_1", "review-1", "ai-1"}
+    assert set(history["runs"]) == {"gate_1", "notice-1", "ai-1"}
     assert history["runs"]["gate_1"]["status"] == "APPROVED"
 
     async with restart_stack() as restarted:
@@ -387,7 +387,7 @@ async def test_the_history_records_the_template_version_that_executed(
 
 @pytest.mark.anyio
 async def test_ai_template_selection_uses_the_exact_contract(
-    custom_stack, user, db
+    custom_stack, user, db, fresh_candidates
 ) -> None:
     stack = custom_stack(_ChooseLlm())
     # The name shares words with REQUEST_BODY so the model choice is grounded
@@ -439,9 +439,24 @@ async def test_ai_template_selection_uses_the_exact_contract(
 
 @pytest.mark.anyio
 async def test_a_request_is_traceable_from_its_draft_to_its_simulated_delivery(
-    custom_stack, user, db
+    custom_stack, user, db, fresh_candidates
 ) -> None:
     stack = custom_stack(_TraceLlm())
+    # One unrelated active template keeps the matcher on its model path with a
+    # NO_CONFIDENT_MATCH decision, instead of earlier test files' leftovers.
+    await _approved(
+        stack,
+        user,
+        "Unrelated holiday booking case",
+        [
+            WorkflowStep(
+                id="notice-1",
+                name="Notify the holiday desk",
+                type="notification",
+                config={},
+            )
+        ],
+    )
     message = _message()
     run_id = str(uuid4())
     path: Path | None = None

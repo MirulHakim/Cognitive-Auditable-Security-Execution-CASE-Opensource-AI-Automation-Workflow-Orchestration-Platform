@@ -2,6 +2,11 @@
 
 **Status:** historical snapshot, written 2026-12-13 against `2fc899d7`. The body below is
 unchanged, and later work is not covered.  
+> **Current update (2026-12-22):** `Validation Check` (`validation`) and `Human Review` (`review`)
+> were removed from the workflow builder, schema, drafting and execution engine after this
+> snapshot. The `llm_agent` step is named **AI Thinker**. Gate 1, Gate 2 and system-level
+> validation remain. See [`PHASE6_NODE_REMOVAL.md`](PHASE6_NODE_REMOVAL.md).
+
 **Date written:** 2026-12-13  
 **Reviewed commit:** `2fc899d7 feat(workflow): improve bilingual AI intent matching`  
 **Current HEAD:** `49c4a5be` — feat(ai-intent): harden Ollama context and response handling

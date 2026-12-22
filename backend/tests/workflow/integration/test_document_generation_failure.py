@@ -32,7 +32,7 @@ async def _approved(stack, user, steps, name: str):
 
 def _document_steps(template_format: str) -> list[WorkflowStep]:
     return [
-        WorkflowStep(id="review-1", name="Review", type="review"),
+        WorkflowStep(id="notice-1", name="Notify", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="doc-1",
             name="Write the report",
@@ -69,7 +69,7 @@ async def test_an_unsupported_format_fails_the_run_and_delivers_nothing(
     assert detail["instance"]["failureCode"] == "UNSUPPORTED_DOCUMENT_FORMAT"
 
     runs = {run["stepId"]: run for run in detail["stepRuns"]}
-    assert runs["review-1"]["status"] == "COMPLETED"
+    assert runs["notice-1"]["status"] == "COMPLETED"
     assert runs["doc-1"]["status"] == "FAILED"
     assert runs["doc-1"]["result"]["reason"] == "UNSUPPORTED_DOCUMENT_FORMAT"
     # The failure stops the run before the terminal connector.

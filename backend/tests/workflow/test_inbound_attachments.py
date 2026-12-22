@@ -40,7 +40,7 @@ class _StubLlm:
 
 
 def _state(instance_id: str, refs: list[dict], *, with_intake: bool = True) -> dict:
-    steps = [{"id": "review-1", "name": "Review", "type": "review", "description": "", "config": {}}]
+    steps = [{"id": "notice-1", "name": "Notify", "type": "notification", "description": "", "config": {}}]
     if with_intake:
         steps.insert(
             0,

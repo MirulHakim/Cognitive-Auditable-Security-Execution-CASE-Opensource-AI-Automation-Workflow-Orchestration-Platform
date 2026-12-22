@@ -121,7 +121,7 @@ def _pdf_with_text() -> bytes:
 
 def _intake_steps() -> list[WorkflowStep]:
     return [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="intake-1",
             name="Upload the letter",
@@ -153,7 +153,7 @@ async def _paused_intake(stack, user: CurrentUser) -> str:
     )
     detail = await stack.instance_service.detail(instance_id)
     assert detail["instance"]["currentStep"] == "intake-1"
-    # Gate 1 comes first, then review-1, so this pause is the third position.
+    # Gate 1 comes first, then notice-1, so this pause is the third position.
     assert detail["pendingApproval"]["stepNumber"] == 3
     assert detail["pendingApproval"]["totalSteps"] == len(_intake_steps()) + 2
     return instance_id
@@ -207,7 +207,7 @@ async def test_create_version_returns_the_next_version_waiting_for_review(
         json={
             "name": "Versioned workflow",
             "steps": [
-                {"id": "review-1", "name": "Review", "type": "review"},
+                {"id": "notice-1", "name": "Notify", "type": "notification", "config": {}},
                 {
                     "id": "send-1",
                     "name": "Send",
@@ -266,7 +266,7 @@ async def test_create_version_returns_the_next_version_waiting_for_review(
 async def test_template_purpose_round_trip_and_freeze(client: httpx.AsyncClient) -> None:
     """C4.2: purpose reaches the API, follows lifecycle rules, and is versioned."""
     steps = [
-        {"id": "review-1", "name": "Review", "type": "review"},
+        {"id": "notice-1", "name": "Notify", "type": "notification", "config": {}},
         {
             "id": "send-1",
             "name": "Send",

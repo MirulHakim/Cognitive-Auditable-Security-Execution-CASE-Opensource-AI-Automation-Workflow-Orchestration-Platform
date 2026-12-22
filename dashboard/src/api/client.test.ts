@@ -138,7 +138,7 @@ describe("templates", () => {
 
     const template = await createTemplate({
       name: "Refund",
-      steps: [{ id: "review-1", type: "review" }],
+      steps: [{ id: "notice-1", type: "notification" }],
     });
 
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -146,7 +146,7 @@ describe("templates", () => {
     expect(init.method).toBe("POST");
     expect(JSON.parse(String(init.body))).toEqual({
       name: "Refund",
-      steps: [{ id: "review-1", type: "review" }],
+      steps: [{ id: "notice-1", type: "notification" }],
     });
     expect(template.templateId).toBe("t-2");
   });

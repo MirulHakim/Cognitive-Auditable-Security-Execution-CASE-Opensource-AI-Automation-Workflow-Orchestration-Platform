@@ -278,56 +278,6 @@ def drafted_decision_of(
     }
 
 
-def required_fields(steps: Sequence[Mapping[str, Any]]) -> list[str]:
-    """The case fields a template's validation steps check, in order, once each."""
-    wanted: list[str] = []
-    for step in steps:
-        if step.get("type") != "validation":
-            continue
-        for name in (step.get("config") or {}).get("requiredFields") or []:
-            name = str(name).strip()
-            if name and name not in wanted:
-                wanted.append(name)
-    return wanted
-
-
-async def template_facts(
-    *,
-    templates: "TemplateService",
-    llm: "LlmClient",
-    template_id: str,
-    text: str,
-    has_attachments: bool = False,
-) -> dict[str, str]:
-    """Facts for the fields a matched template checks, read from this request.
-
-    A template the AI drafted for an earlier request names the fields that
-    request stated; a later request that matches it must have them read from
-    its own text, or its validation step can never pass. Only values the
-    request states are returned; a field it does not give stays absent and the
-    validation step reports it. Any failure here returns no facts: the run
-    still starts, exactly as it would have without this lookup.
-    """
-    try:
-        template = await templates.get(template_id)
-    except WorkflowError:
-        return {}
-    wanted = required_fields(template.get("steps") or [])
-    if not wanted or (
-        len((text or "").strip()) < MIN_REQUEST_CHARS and not has_attachments
-    ):
-        return {}
-    try:
-        extraction = await extract_request(text, llm, wanted_fields=wanted)
-    except ExtractionError as exc:
-        logger.info("request.template_facts.skipped reason=%s", exc.code)
-        return {}
-    except LlmUnavailable as exc:
-        logger.info("request.template_facts.skipped reason=%s", exc.reason_code)
-        return {}
-    return extraction.fields()
-
-
 async def _generate_grounded_draft(
     templates: Any,
     draft: dict[str, Any],
@@ -814,9 +764,8 @@ async def start_request(
 
     `request_llm` lets the flow read the request itself (inbound requests):
     a NO_MATCH is drafted, and the draft runs once and waits at Gate 1 like a
-    hand-made draft; a MATCH gets the fields its template validates read from
-    this request. Without it, a NO_MATCH starts nothing and a MATCH starts with
-    the plain case input.
+    hand-made draft. Without it, a NO_MATCH starts nothing and a MATCH starts
+    with the plain case input.
     """
     # Validate the id before any audit write: an AI decision recorded under an
     # id that cannot be an execution id would be an orphan in the chain.
@@ -1208,8 +1157,7 @@ async def start_request(
             )
             if made is not None:
                 draft_template_id = str(made.template["templateId"])
-                # Each grounded fact is also a run input field, as for a
-                # hand-made draft, so a drafted validation step can execute.
+                # Each grounded fact is also available to later run steps.
                 # The message's own subject, body and source always win over a
                 # fact the model named the same way.
                 run_input = {**made.facts, **run_input}
@@ -1258,17 +1206,6 @@ async def start_request(
                 run_input["_document_payload"] = document.payload
         if spreadsheet.intent and spreadsheet.complete and spreadsheet.payload is not None:
             run_input["_xlsx_payload"] = spreadsheet.payload
-        if request_llm is not None and input_override is None:
-            facts = await template_facts(
-                templates=templates,
-                llm=request_llm,
-                template_id=template_id,
-                text=text,
-                has_attachments=has_attachments,
-            )
-            # The message's own subject, body and source always win over a
-            # fact the model named the same way.
-            run_input = {**facts, **run_input}
 
     start_kwargs: dict[str, Any] = {
         "template_id": template_id,

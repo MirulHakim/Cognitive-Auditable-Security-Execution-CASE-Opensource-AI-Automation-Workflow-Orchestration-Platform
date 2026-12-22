@@ -60,6 +60,7 @@ from .schemas import (
     StartInstanceRequest,
     WorkflowStep,
     normalise_steps,
+    removed_step_details,
     step_to_json,
 )
 from .start_guard import refuse_active_manual_start
@@ -75,6 +76,20 @@ GATE_STEPS = {"gate_1", "gate_2"}
 # existing record), so a short retry cannot write a second record.
 SEAL_ATTEMPTS = 3
 SEAL_RETRY_DELAY_SECONDS = 0.2
+
+
+def _refuse_removed_steps(steps: list[Any]) -> None:
+    """Stop a stored workflow that still contains a removed node."""
+    details = removed_step_details(steps)
+    if not details:
+        return
+    labels = sorted({item["label"] for item in details})
+    raise unprocessable(
+        "This workflow contains a removed workflow step ("
+        + ", ".join(labels)
+        + "). It cannot run. Remove it or create a new workflow using supported steps.",
+        {"reasonCode": "UNSUPPORTED_STEP", "unsupportedSteps": details},
+    )
 
 
 def template_executable(template: dict[str, Any], *, run_once: bool = False) -> bool:
@@ -435,8 +450,7 @@ class InstanceService:
     async def _extract_facts(self, text: str) -> tuple[dict[str, str], str]:
         """Read grounded facts from the intake text; never fail the upload.
 
-        Only facts the extractor could find in the text itself are kept, so a
-        validation step can still refuse a detail the document never stated.
+        Only facts the extractor could find in the text itself are kept.
         """
         try:
             extraction = await extract_request(text, self._llm)
@@ -1115,6 +1129,7 @@ class InstanceService:
                     {"templateId": template["templateId"]},
                 )
 
+        _refuse_removed_steps(template["steps"])
         steps = [step_to_json(item) for item in template["steps"]]
         source_hash = template.get("templateHash") or compute_template_hash(
             steps, template.get("purpose")
@@ -1149,6 +1164,7 @@ class InstanceService:
                         },
                     )
                 template = current
+                _refuse_removed_steps(template["steps"])
                 steps = [step_to_json(item) for item in template["steps"]]
                 source_hash = template.get("templateHash") or compute_template_hash(
                     steps, template.get("purpose")

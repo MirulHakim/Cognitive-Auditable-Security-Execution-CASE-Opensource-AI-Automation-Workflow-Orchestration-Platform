@@ -85,7 +85,7 @@ def document_stack(db, checkpointer):
 
 def _custom_steps(fmt: str) -> list[WorkflowStep]:
     return [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="doc-1",
             name="Write the report",
@@ -302,7 +302,7 @@ async def test_a_stopped_model_generates_the_document_without_a_false_ai_status(
 def _auto_steps(fmt: str) -> list[WorkflowStep]:
     """A Document node with no pattern, so the file name comes from the request."""
     return [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="doc-1",
             name="Write the report",

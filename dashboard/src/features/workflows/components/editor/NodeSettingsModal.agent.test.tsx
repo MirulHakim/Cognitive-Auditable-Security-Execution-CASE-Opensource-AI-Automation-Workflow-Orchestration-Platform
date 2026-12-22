@@ -28,7 +28,7 @@ describe("AI step settings", () => {
 
   it("warns when the instruction is empty", () => {
     renderAgent("agent-llm", { instruction: "" });
-    expect(screen.getByText("This AI step needs an instruction.")).toBeInTheDocument();
+    expect(screen.getByText("AI Thinker needs an instruction.")).toBeInTheDocument();
   });
 
   it("offers no model or data-source field the server would ignore", () => {

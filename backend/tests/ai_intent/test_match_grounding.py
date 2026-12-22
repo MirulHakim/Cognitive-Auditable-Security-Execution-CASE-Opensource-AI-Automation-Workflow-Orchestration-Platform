@@ -39,7 +39,7 @@ def _template(template_id: str, name: str) -> dict:
         "name": name,
         "version": 3,
         "steps": [
-            {"id": "s1", "name": "Review the case", "type": "review", "description": ""}
+            {"id": "s1", "name": "Notify the case", "type": "notification", "description": ""}
         ],
         "isActive": True,
         "reviewStatus": "APPROVED",

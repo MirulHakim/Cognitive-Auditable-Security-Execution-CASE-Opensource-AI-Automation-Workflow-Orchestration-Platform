@@ -54,13 +54,11 @@ const REVIEW_ICON: Record<ReviewStatus, React.ComponentType<{ className?: string
 
 /** Plain words for a node type, so a reviewer need not read the canvas id. */
 const STEP_TYPE_LABEL: Record<string, string> = {
-  review: "Human review",
-  validation: "Checks the details",
   approval: "Approval",
   intake: "Uploads a file",
   document: "Makes a document",
   notification: "Sends a notice",
-  llm_agent: "AI answer",
+  llm_agent: "AI Thinker answer",
   agent_react: "AI agent",
   logic_condition: "Decision",
   http_request: "Calls a website",
@@ -105,7 +103,17 @@ const CONFIG_LABEL: Record<string, string> = {
 /** Config keys that only repeat what the row already shows. */
 const HIDDEN_CONFIG = new Set(["name", "description", "mapping"]);
 
+const REMOVED_STEP_LABEL: Record<string, string> = {
+  review: "Unsupported removed step: Human Review",
+  human_review: "Unsupported removed step: Human Review",
+  validation: "Unsupported removed step: Validation Check",
+  validation_check: "Unsupported removed step: Validation Check",
+  check_details: "Unsupported removed step: Validation Check",
+  check_information: "Unsupported removed step: Validation Check",
+};
+
 function friendlyType(type: string): string {
+  if (REMOVED_STEP_LABEL[type]) return REMOVED_STEP_LABEL[type];
   const known = STEP_TYPE_LABEL[type];
   if (known) return known;
   const words = type.replace(/[_-]+/g, " ").trim();

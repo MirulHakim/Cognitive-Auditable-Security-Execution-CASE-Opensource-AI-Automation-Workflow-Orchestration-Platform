@@ -95,7 +95,7 @@ async def _second_template(stack, user: CurrentUser, name: str) -> dict[str, Any
     created = await stack.template_service.create(
         name,
         [
-            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
             WorkflowStep(id="ai-1", name="Summarise", type="llm_agent"),
         ],
         user,

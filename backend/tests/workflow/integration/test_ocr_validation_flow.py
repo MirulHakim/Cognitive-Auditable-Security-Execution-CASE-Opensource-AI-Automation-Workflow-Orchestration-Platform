@@ -1,4 +1,4 @@
-"""Priority — PNG/JPG intake through OCR, extraction, validation and the report.
+"""Priority — PNG/JPG intake through OCR, extraction and the report.
 
 Real PostgreSQL, real checkpointer, real `read_upload`, real `extract_request`
 grounding, real document builder. The Tesseract engine and Ollama are doubled:
@@ -7,7 +7,9 @@ absent on a developer machine).
 
 The double for OCR returns three lines of "maintenance" text; the Ollama double
 returns facts that are present in that text, so the case exercises the real
-grounding rule rather than bypassing it.
+grounding rule rather than bypassing it. Validation Check is no longer a
+workflow step: system validation still protects the workflow, while the OCR
+reading flows directly to the AI Thinker and document steps.
 """
 
 from __future__ import annotations
@@ -26,7 +28,6 @@ from src.workflow.schemas import WorkflowStep
 
 pytestmark = pytest.mark.integration
 
-DOCUMENTS_ROOT = get_workflow_settings().documents_root
 OCR_TEXT = "Maintenance request\nEquipment: Air conditioner\nLocation: Level 3"
 
 
@@ -114,9 +115,14 @@ def _png(size: tuple[int, int] = (120, 60)) -> bytes:
     return buffer.getvalue()
 
 
-def _steps(required: list[str]) -> list[WorkflowStep]:
+def _steps() -> list[WorkflowStep]:
     return [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(
+            id="notice-1",
+            name="Notify the case",
+            type="logic_condition",
+            config={"expression": "subject != ''"},
+        ),
         WorkflowStep(
             id="intake-1",
             name="Upload the document",
@@ -127,14 +133,8 @@ def _steps(required: list[str]) -> list[WorkflowStep]:
             },
         ),
         WorkflowStep(
-            id="check-1",
-            name="Validate Details",
-            type="validation",
-            config={"requiredFields": required},
-        ),
-        WorkflowStep(
             id="ai-1",
-            name="AI Summary",
+            name="AI Thinker summary",
             type="llm_agent",
             config={"instruction": "Summarise the case."},
         ),
@@ -153,9 +153,9 @@ def _steps(required: list[str]) -> list[WorkflowStep]:
     ]
 
 
-async def _template(stack, user, required: list[str]) -> dict:
+async def _template(stack, user) -> dict:
     created = await stack.template_service.create(
-        "Maintenance OCR case", _steps(required), user
+        "Maintenance OCR case", _steps(), user
     )
     return await stack.template_service.approve(
         created["templateId"], user, "Approved for the test."
@@ -163,12 +163,12 @@ async def _template(stack, user, required: list[str]) -> dict:
 
 
 @pytest.mark.anyio
-async def test_a_png_reaches_validation_and_the_report_is_generated(
+async def test_a_png_reaches_ocr_and_the_report_is_generated(
     custom_stack, user, audit_actions, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     llm = _FlowLlm()
     stack = custom_stack(llm)
-    template = await _template(stack, user, ["equipment", "location"])
+    template = await _template(stack, user)
     started = await stack.instance_service.start(
         template_id=template["templateId"], case_input={}, user=user
     )
@@ -189,14 +189,11 @@ async def test_a_png_reaches_validation_and_the_report_is_generated(
         )
 
         runs = {run["stepId"]: run for run in detail["stepRuns"]}
-        # The grounded facts became real case fields: the validation step found
-        # both of them, and the later AI step was prompted with their values.
-        assert runs["check-1"]["result"]["checked"] == ["equipment", "location"]
+        # The grounded facts are available to later AI steps.
         assert any(
             "Air conditioner" in call["prompt"] and "Level 3" in call["prompt"]
             for call in llm.text_calls
         )
-        assert runs["check-1"]["status"] == "COMPLETED"
         assert runs["ai-1"]["status"] == "COMPLETED"
         assert runs["doc-1"]["status"] == "COMPLETED"
         assert runs["intake-1"]["result"]["factCount"] == 2
@@ -233,13 +230,13 @@ async def test_a_png_reaches_validation_and_the_report_is_generated(
 
 
 @pytest.mark.anyio
-async def test_a_missing_essential_field_fails_before_the_report(
+async def test_an_absent_detail_still_allows_the_report(
     custom_stack, user, audit_actions, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Removing Validation Check means a missing case field no longer blocks."""
     llm = _FlowLlm()
     stack = custom_stack(llm)
-    # `case_id` is not in the document, so it can never be grounded.
-    template = await _template(stack, user, ["equipment", "case_id"])
+    template = await _template(stack, user)
     started = await stack.instance_service.start(
         template_id=template["templateId"], case_input={}, user=user
     )
@@ -257,36 +254,20 @@ async def test_a_missing_essential_field_fails_before_the_report(
         user=user,
     )
 
-    assert detail["instance"]["status"] == "FAILED"
-    assert detail["instance"]["failureCode"] == "VALIDATION_FAILED"
-
+    assert detail["instance"]["status"] == "PAUSED"
+    assert detail["pendingApproval"]["step"]["id"] == "gate_2"
+    assert detail["instance"]["failureCode"] is None
     runs = {run["stepId"]: run for run in detail["stepRuns"]}
-    failure = runs["check-1"]["result"]
-    assert failure["reason"] == "VALIDATION_FAILED"
-    assert failure["missing_fields"] == ["case_id"]
-    assert "case_id" in failure["message"]
-
-    # The run never produced a document and never delivered one.
-    assert "doc-1" not in runs
-    assert "send-1" not in runs
+    assert runs["doc-1"]["status"] == "COMPLETED"
     actions = await audit_actions(instance_id)
-    assert "DOCUMENT_GENERATED" not in actions
+    assert "DOCUMENT_GENERATED" in actions
     assert "JOB_DELIVERED" not in actions
 
 
 @pytest.mark.anyio
-async def test_a_run_started_with_empty_input_still_fails_validation(
-    custom_stack, user
-) -> None:
-    """The original `validationFailed` condition, pinned as a regression test."""
+async def test_empty_input_has_no_validation_node_failure(custom_stack, user) -> None:
     steps = [
-        WorkflowStep(id="review-1", name="Review", type="review"),
-        WorkflowStep(
-            id="check-1",
-            name="Validate Details",
-            type="validation",
-            config={"requiredFields": ["equipment"]},
-        ),
+        WorkflowStep(id="notice-1", name="Notify", type="notification", config={}),
         WorkflowStep(
             id="send-1",
             name="Send",
@@ -308,6 +289,7 @@ async def test_a_run_started_with_empty_input_still_fails_validation(
         instance_id, approved=True, comments="Run it.", user=user
     )
 
-    assert detail["instance"]["status"] == "FAILED"
-    runs = {run["stepId"]: run for run in detail["stepRuns"]}
-    assert runs["check-1"]["result"]["missing_fields"] == ["equipment"]
+    assert detail["instance"]["status"] == "PAUSED"
+    assert detail["pendingApproval"]["step"]["id"] == "gate_2"
+    runs = {run["stepId"]: run["status"] for run in detail["stepRuns"]}
+    assert runs["notice-1"] == "SIMULATED"

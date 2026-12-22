@@ -75,7 +75,7 @@ from .gmail_auth import evaluate_gmail_auth
 from ..workflow.config import get_workflow_settings
 from ..workflow.errors import WorkflowError
 from ..workflow.inbound_attachments import discard_staged_attachments
-from ..workflow.schemas import NODE_BY_TYPE, WorkflowStep
+from ..workflow.schemas import NODE_BY_TYPE, WorkflowStep, removed_step_details
 from .clarifications import (
     DEFAULT_CLARIFICATION_QUESTION,
     PendingClarifications,
@@ -719,6 +719,11 @@ class IngressDispatcher:
             if trigger is None:
                 continue
             template_id = str(template.get("templateId") or template.get("template_id") or "")
+            if removed_step_details(template.get("steps") or []):
+                # Keep legacy workflows out of ingress routing; they cannot run.
+                if template_id:
+                    skipped.append(template_id)
+                continue
             if document_request.intent and (
                 document_needs_clarification
                 or not _template_can_generate_document(

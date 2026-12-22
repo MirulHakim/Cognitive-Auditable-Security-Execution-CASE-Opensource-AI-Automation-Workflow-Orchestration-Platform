@@ -53,7 +53,7 @@ def _template(template_id: str, name: str, step_name: str = "Review the case") -
         "name": name,
         "version": 1,
         "steps": [
-            {"id": "s1", "name": step_name, "type": "review", "description": ""}
+            {"id": "s1", "name": step_name, "type": "notification", "description": ""}
         ],
         "isActive": True,
         "reviewStatus": "APPROVED",

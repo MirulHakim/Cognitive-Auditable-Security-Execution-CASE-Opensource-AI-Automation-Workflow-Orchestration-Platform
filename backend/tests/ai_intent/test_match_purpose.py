@@ -39,7 +39,7 @@ STEPS = [
     {
         "id": "s1",
         "name": "Human Review",
-        "type": "review",
+        "type": "notification",
         "description": "An officer checks the case.",
         "config": {},
     }
@@ -277,7 +277,7 @@ def test_similar_purposes_with_incompatible_requirements_pick_the_compatible_one
             {
                 "id": "s1",
                 "name": "Check leave details",
-                "type": "validation",
+                "type": "notification",
                 "description": "Read the staff leave application and employee id.",
                 "config": {"requiredFields": ["employee_id"]},
             }
@@ -291,7 +291,7 @@ def test_similar_purposes_with_incompatible_requirements_pick_the_compatible_one
             {
                 "id": "s1",
                 "name": "Check the invoice",
-                "type": "validation",
+                "type": "notification",
                 "description": "Check the supplier invoice number.",
                 "config": {"requiredFields": ["invoice_number"]},
             }
@@ -333,7 +333,7 @@ async def test_an_ai_choice_grounded_only_in_purpose_is_not_used():
             {
                 "id": "s1",
                 "name": "Check the invoice",
-                "type": "validation",
+                "type": "notification",
                 "description": "Check the supplier invoice number.",
                 "config": {"requiredFields": ["invoice_number"]},
             }
@@ -373,7 +373,7 @@ def test_purpose_alone_does_not_ground_an_ai_choice():
             {
                 "id": "s1",
                 "name": "Check the invoice",
-                "type": "validation",
+                "type": "notification",
                 "description": "Check the supplier invoice number.",
                 "config": {"requiredFields": ["invoice_number"]},
             }
@@ -418,7 +418,7 @@ def test_an_unrelated_request_is_no_match_even_with_a_purpose():
 
 
 def test_drafter_prompt_asks_for_a_grounded_purpose():
-    prompt = build_prompt("Handle a staff leave application.", [{"type": "review"}])
+    prompt = build_prompt("Handle a staff leave application.", [{"type": "notification"}])
 
     assert '"purpose"' in prompt
     assert "never invent a purpose" in prompt.lower()

@@ -48,7 +48,7 @@ BRANCH_CONFIG = {
 
 def _steps() -> list[dict]:
     return [
-        _step("review-1", "review"),
+        _step("notice-1", "notification"),
         _step("decide", "logic_condition", config=copy.deepcopy(BRANCH_CONFIG)),
         _step("notify-urgent", "notification", config={"channel": "email", "message": "urgent"}),
         _step("notify-normal", "notification", config={"channel": "email", "message": "normal"}),
@@ -87,7 +87,7 @@ async def test_true_condition_runs_only_the_true_block_then_the_join():
     engine = WorkflowEngine(checkpointer=MemorySaver(), llm=_StubLlm(), vault=None)
     result = await _run_to_gate2(engine, "branch-true", "HIGH")
 
-    assert _executed(result) == ["review-1", "decide", "notify-urgent"]
+    assert _executed(result) == ["notice-1", "decide", "notify-urgent"]
     decision = next(event for event in result["events"] if event["stepId"] == "decide")
     assert decision["status"] == "COMPLETED"
     assert decision["result"] == {"branch": "True", "matched": True}
@@ -99,7 +99,7 @@ async def test_false_condition_runs_only_the_false_block_then_the_join():
     engine = WorkflowEngine(checkpointer=MemorySaver(), llm=_StubLlm(), vault=None)
     result = await _run_to_gate2(engine, "branch-false", "LOW")
 
-    assert _executed(result) == ["review-1", "decide", "notify-normal"]
+    assert _executed(result) == ["notice-1", "decide", "notify-normal"]
     decision = next(event for event in result["events"] if event["stepId"] == "decide")
     assert decision["result"] == {"branch": "False", "matched": False}
 
@@ -127,7 +127,7 @@ async def test_a_missing_condition_field_takes_the_false_path_without_crashing()
     result = await engine.resume(
         "branch-missing", {"approved": True, "by": "u-1", "comments": "ok"}
     )
-    assert _executed(result) == ["review-1", "decide", "notify-normal"]
+    assert _executed(result) == ["notice-1", "decide", "notify-normal"]
     assert result["finalStatus"] is None  # still paused at gate 2
 
 
@@ -151,7 +151,7 @@ async def test_a_retry_reaches_the_same_branch():
     second = WorkflowEngine(checkpointer=MemorySaver(), llm=_StubLlm(), vault=None)
     one = await _run_to_gate2(first, "retry-a", "LOW")
     two = await _run_to_gate2(second, "retry-b", "LOW")
-    assert _executed(one) == _executed(two) == ["review-1", "decide", "notify-normal"]
+    assert _executed(one) == _executed(two) == ["notice-1", "decide", "notify-normal"]
 
 
 @pytest.mark.anyio
@@ -165,8 +165,8 @@ async def test_an_invalid_expression_fails_the_run_instead_of_picking_a_path():
     )
     assert result["finalStatus"] == "FAILED"
     assert result["failureCode"] == "CONDITION_INVALID"
-    # The review before the condition ran; no branch step did.
-    assert _executed(result) == ["review-1", "decide"]
+    # The notice before the condition ran; no branch step did.
+    assert _executed(result) == ["notice-1", "decide"]
     decide = next(event for event in result["events"] if event["stepId"] == "decide")
     assert decide["status"] == "FAILED"
     assert decide["result"]["reason"] == "CONDITION_INVALID"
@@ -184,7 +184,7 @@ async def test_an_informational_condition_still_runs_as_a_normal_step():
     )
     # Both notification steps follow in order, because nothing routed.
     assert _executed(result) == [
-        "review-1",
+        "notice-1",
         "decide",
         "notify-urgent",
         "notify-normal",
@@ -258,7 +258,7 @@ def test_a_branch_mode_step_still_needs_a_condition():
 
 def test_a_workflow_without_a_condition_still_passes():
     steps = [
-        _step("review-1", "review"),
+        _step("notice-1", "notification"),
         _step("notify-1", "notification", config={"channel": "email", "message": "hi"}),
         _step("send", "gmail", config={"recipientMode": "manual", "emailRecipient": "ops@example.com"}),
     ]

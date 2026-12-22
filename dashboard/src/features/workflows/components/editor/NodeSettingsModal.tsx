@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { FiX, FiSave, FiZap, FiTrash2, FiFileText, FiStar, FiCheck, FiShield, FiUploadCloud, FiInfo } from "react-icons/fi";
+import { FiX, FiSave, FiZap, FiTrash2, FiFileText, FiShield, FiUploadCloud, FiInfo } from "react-icons/fi";
 import {
   LOGIC_MODE_OPTIONS,
   NODE_REGISTRY,
@@ -50,7 +50,7 @@ interface SettingsConfig {
   outputScope?: DocumentScope;
   filenamePattern?: string;
   instructions?: string;
-  /** AI step only: what the model must do with the case. Required by the server. */
+  /** AI Thinker only: what the model must do with the case. Required by the server. */
   instruction?: string;
   /** AI step only: 0 = strict, 1 = free. */
   temperature?: number;
@@ -61,7 +61,6 @@ interface SettingsConfig {
   service?: ConnectorService;
   mapping?: FieldMapping[];
   aiSummary?: string;
-  reviewDecision?: "approved" | "rejected";
   emailRecipient?: string;
   subject?: string;
   body?: string;
@@ -376,8 +375,8 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
               {recipientMode === "manual"
                 ? "You set the destination below. The final approval shows it again before anything is sent."
                 : isGmail
-                  ? "The last AI step decides the destination and writes the message. It must end its answer with JSON. Final approval shows the recipient and files."
-                  : "The last AI step writes the message. The workflow resolves the Telegram recipient from the configured chat id or the authorised whitelist. Final approval shows the recipient and files."}
+                  ? "The last AI Thinker step decides the destination and writes the message. It must end its answer with JSON. Final approval shows the recipient and files."
+                  : "The last AI Thinker step writes the message. The workflow resolves the Telegram recipient from the configured chat id or the authorised whitelist. Final approval shows the recipient and files."}
             </p>
           </div>
 
@@ -397,7 +396,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
           ) : (
             <div className="mb-3 rounded-lg border border-accent-primary/25 bg-accent-primary/[0.06] p-2.5">
               <p className="text-[11px] font-semibold text-accent-primary">
-                Ask the AI step to end with this JSON
+                Ask AI Thinker to end with this JSON
               </p>
               <pre className="mt-1.5 overflow-x-auto whitespace-pre-wrap break-all font-mono text-[10px] text-secondary">
                 {jsonContract}
@@ -598,7 +597,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
       );
     }
 
-    // The server reads only `instruction` and `temperature` for an AI step: it
+    // The server reads only `instruction` and `temperature` for AI Thinker: it
     // always sends the case details and always uses the model chosen in
     // Workspace Settings, so no model or data-source field is offered here.
     if (isAgent) {
@@ -629,7 +628,7 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
               </p>
             ) : (
               <p className="mt-1.5 text-[10px] text-danger">
-                This AI step needs an instruction.
+                AI Thinker needs an instruction.
               </p>
             )}
           </div>
@@ -830,36 +829,6 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
               })()}
             </div>
           )}
-        </div>
-      );
-    }
-
-    if (node.type === "approval-human") {
-      return (
-        <div className="space-y-4">
-          {/* AI Request Summary — synthesized intent, shown before the
-              operator reviews whitelisted payloads (e.g. long emails). */}
-          <div className="rounded-lg border border-accent-primary/25 bg-accent-primary/[0.07] p-3.5">
-            <div className="flex items-center gap-1.5 text-accent-primary mb-1.5">
-              <FiStar className="w-3.5 h-3.5 fill-current shrink-0" />
-              <span className="text-[11px] font-semibold uppercase tracking-wider">
-                AI Request Summary
-              </span>
-            </div>
-            <p className="text-xs text-secondary leading-relaxed">
-              {config.aiSummary ||
-                "Finance Ops requested release of the Q3 vendor payment of $12,450 to Northwind Traders. The AI verified the invoice against the purchase order and found no policy conflicts. Recommended action: approve."}
-            </p>
-            <p className="text-[10px] text-faint mt-2 flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-success shrink-0" />
-              Sender verified against whitelist · email condensed from 1,240 words
-            </p>
-          </div>
-
-          <p className="text-xs text-muted">
-            This step pauses workflow execution until a human reviews and clicks <strong className="text-primary">Approve</strong> or <strong className="text-primary">Reject</strong>.
-          </p>
-          {renderTextField("description", "Reviewer Instructions", "Review the AI output and approve or reject.", "")}
         </div>
       );
     }
@@ -1357,57 +1326,21 @@ export const NodeSettingsModal: React.FC<NodeSettingsModalProps> = ({
 
         {!isPanel && (
         <div className="p-3 border-t border-subtle flex flex-col-reverse sm:flex-row sm:flex-wrap sm:justify-end gap-2 shrink-0 bg-surface-sunken/30">
-          {node.type === "approval-human" ? (
-            <>
-              <button
-                type="button"
-                onClick={onClose}
-                className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center px-4 py-2 rounded-lg border border-subtle text-xs font-medium text-muted hover:text-secondary hover:bg-surface-hover transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  updateFieldValue("reviewDecision", "rejected");
-                  onClose();
-                }}
-                className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center gap-1.5 px-4 py-2 rounded-lg border border-danger/50 text-danger hover:bg-danger/10 font-semibold text-xs transition-colors"
-              >
-                <FiX className="w-3.5 h-3.5" />
-                Reject
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  updateFieldValue("reviewDecision", "approved");
-                  onClose();
-                }}
-                className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-success hover:bg-success/85 text-black font-semibold text-xs transition-colors shadow-sm shadow-success/40"
-              >
-                <FiCheck className="w-3.5 h-3.5 stroke-[3]" />
-                Approve
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={onClose}
-                className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center px-4 py-2 rounded-lg border border-subtle text-xs font-medium text-muted hover:text-secondary hover:bg-surface-hover transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleSave}
-                className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast font-semibold text-xs transition-colors shadow-sm shadow-accent-primary/40"
-              >
-                <FiSave className="w-3.5 h-3.5" />
-                Save Settings
-              </button>
-            </>
-                    )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center px-4 py-2 rounded-lg border border-subtle text-xs font-medium text-muted hover:text-secondary hover:bg-surface-hover transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleSave}
+            className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary-hover text-accent-contrast font-semibold text-xs transition-colors shadow-sm shadow-accent-primary/40"
+          >
+            <FiSave className="w-3.5 h-3.5" />
+            Save Settings
+          </button>
         </div>
         )}
       </div>

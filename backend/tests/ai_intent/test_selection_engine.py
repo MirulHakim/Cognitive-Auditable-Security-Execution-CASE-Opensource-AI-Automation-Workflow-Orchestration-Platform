@@ -59,7 +59,7 @@ def _template(
     expression: str | None = None,
     created_at: str = "2026-01-01T00:00:00.000Z",
 ) -> dict:
-    steps = [{"id": "s1", "name": "Review", "type": "review", "description": "", "config": {}}]
+    steps = [{"id": "s1", "name": "Notify", "type": "notification", "description": "", "config": {}}]
     if expression is not None:
         steps.insert(
             0,

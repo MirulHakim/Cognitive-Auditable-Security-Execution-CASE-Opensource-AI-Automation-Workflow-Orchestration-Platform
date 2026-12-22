@@ -196,7 +196,7 @@ def _template(
             "description": "",
             "config": {"senderScope": scope, "whitelistEntryId": entry_id},
         },
-        {"id": "step-2", "name": "Review", "type": "review", "description": "", "config": {}},
+        {"id": "step-2", "name": "Notify", "type": "logic_condition", "description": "", "config": {"expression": "subject != ''"}},
     ]
     if expression is not None:
         # P3.4-C: a selection condition sits right after the starter.
@@ -362,6 +362,30 @@ async def test_telegram_any_whitelisted_sender_triggers_the_active_workflow():
     assert case_input["sender"] == "tg:555"
     assert case_input["sender_name"] == "Tester"
     assert case_input["sender_username"] == "@tester"
+
+
+async def test_a_legacy_template_with_removed_steps_is_skipped_at_ingress():
+    legacy = _template()
+    legacy["steps"].append(
+        {
+            "id": "check-1",
+            "name": "Validate the details",
+            "type": "validation",
+            "description": "",
+            "config": {"requiredFields": ["location"]},
+        }
+    )
+    dispatcher, starter, _ = _dispatcher(
+        rows=[_row(channel="TELEGRAM", match_type="EXACT", value="555")],
+        templates=[legacy],
+    )
+    outcome = await dispatcher.handle(
+        channel="TELEGRAM", raw=_telegram_update(555), operator=_operator()
+    )
+    assert outcome.blocked is False
+    assert outcome.triggered == []
+    assert outcome.skipped == ["tpl-1"]
+    assert starter.calls == []
 
 
 async def test_unwhitelisted_sender_is_blocked_with_an_audited_rejection():
@@ -666,7 +690,7 @@ def _terminal_state(instance_id: str, step_type: str) -> dict[str, Any]:
         "templateName": "Delivery",
         "input": {"subject": "Invoice approval"},
         "steps": [
-            {"id": "review-1", "name": "Review", "type": "review", "description": "", "config": {}},
+            {"id": "notice-1", "name": "Notify", "type": "logic_condition", "description": "", "config": {"expression": "subject != ''"}},
             {"id": "send-1", "name": "Send", "type": step_type, "description": "", "config": config},
         ],
         "cursor": 0,
@@ -1395,7 +1419,7 @@ class _StartTemplates:
             "reviewStatus": "APPROVED",
             "isActive": True,
             "templateHash": "d" * 64,
-            "steps": [{"id": "step-2", "name": "Review", "type": "review", "description": "", "config": {}}],
+            "steps": [{"id": "step-2", "name": "Notify", "type": "notification", "description": "", "config": {}}],
         }
 
 
@@ -1603,9 +1627,9 @@ def _ai_template(
         "steps": [
             {
                 "id": "step-1",
-                "name": "Review the invoice",
-                "type": "review",
-                "description": "Check the invoice",
+                "name": "Notify finance",
+                "type": "notification",
+                "description": "Record a simulated notice for finance.",
                 "config": {},
             }
         ],

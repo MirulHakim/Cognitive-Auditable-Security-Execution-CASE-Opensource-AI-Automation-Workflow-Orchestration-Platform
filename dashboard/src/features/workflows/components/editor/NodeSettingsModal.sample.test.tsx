@@ -214,8 +214,8 @@ describe("File Intake sample document", () => {
 
   it("does not show the sample section on another node type", () => {
     renderModal({
-      id: "review-1",
-      type: "review",
+      id: "notice-1",
+      type: "notification",
       position: { x: 0, y: 0 },
       config: {},
     } as unknown as CanvasNodeData);

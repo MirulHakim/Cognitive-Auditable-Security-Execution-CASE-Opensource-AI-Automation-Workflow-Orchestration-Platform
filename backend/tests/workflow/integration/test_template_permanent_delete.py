@@ -28,7 +28,7 @@ A = AuditAction
 
 def _steps() -> list[WorkflowStep]:
     return [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="send-1",
             name="Send the result",
@@ -38,14 +38,16 @@ def _steps() -> list[WorkflowStep]:
     ]
 
 
-def _validation_steps() -> list[WorkflowStep]:
+def _failing_steps() -> list[WorkflowStep]:
+    from uuid import uuid4
+
     return [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
-            id="check-1",
-            name="Check the complainant",
-            type="validation",
-            config={"requiredFields": ["complainant"]},
+            id="doc-1",
+            name="Write the report",
+            type="document",
+            config={"title": "Report", "templateId": str(uuid4())},
         ),
         WorkflowStep(
             id="send-1",
@@ -58,7 +60,7 @@ def _validation_steps() -> list[WorkflowStep]:
 
 def _intake_steps() -> list[WorkflowStep]:
     return [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="intake-1",
             name="Read the form",
@@ -341,7 +343,7 @@ async def test_completed_history_step_runs_checkpoints_documents_and_audit_remai
 @pytest.mark.anyio
 async def test_failed_execution_history_remains_readable(stack, db, user, approver) -> None:
     template = await _approved(
-        stack, approver, f"Failed delete {uuid4()}", _validation_steps()
+        stack, approver, f"Failed delete {uuid4()}", _failing_steps()
     )
     instance_id = (
         await stack.instance_service.start(
