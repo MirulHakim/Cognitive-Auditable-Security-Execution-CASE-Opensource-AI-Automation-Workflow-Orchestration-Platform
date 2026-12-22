@@ -42,6 +42,19 @@ describe("whitelist label suggestion", () => {
     expect(suggestLabel("GMAIL", "EXACT", "  ")).toBe("");
   });
 
+  it("uses a human sender example, not a bot handle, in the Telegram placeholder", async () => {
+    const user = userEvent.setup();
+    render(<WhitelistView />);
+
+    const identifier = await screen.findByLabelText("Gmail address");
+    expect(identifier).toHaveAttribute("placeholder", "finance@company.com");
+
+    await user.click(screen.getByRole("button", { name: /telegram/i }));
+    const telegramIdentifier = screen.getByLabelText("Chat ID or @username");
+    expect(telegramIdentifier).toHaveAttribute("placeholder", "123456789 or @alice");
+    expect(telegramIdentifier.getAttribute("placeholder")).not.toContain("bot");
+  });
+
   it("fills the label field and never overwrites a manual edit", async () => {
     const user = userEvent.setup();
     render(<WhitelistView />);
