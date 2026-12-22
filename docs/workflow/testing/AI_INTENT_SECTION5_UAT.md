@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-22
 **Branch:** `branch/develop-2`
-**HEAD:** `5c9b3140` (no commits made)
+**HEAD:** `3ecc2bfe` (commits made)
 **Model:** `qwen3.5:9b`, temperature `0.0`, timeout `60 s`
 **Scope:** Section 5 UAT cases TC-AI-01 to TC-AI-09.
 **Evidence rule:** live model results, deterministic results, and automated ingress tests are reported separately.
