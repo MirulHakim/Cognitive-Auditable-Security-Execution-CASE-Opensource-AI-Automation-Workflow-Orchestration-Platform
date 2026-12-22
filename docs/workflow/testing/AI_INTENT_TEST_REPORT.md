@@ -13,6 +13,11 @@ No stage, commit, push, reset, rebase or stash was done.
 > 108-case run now passes 108/108 with 12/12 required assertions. See section 10 for
 > the correction summary and revalidation evidence. The original Prompt 1 findings
 > are kept below as history.
+>
+> **Phase 5 update (2026-12-22):** the `ev-ms-26` deterministic fallback regression
+> was fixed, live checks were rerun, and Section 5 UAT evidence was added. See
+> section 11 and `AI_INTENT_SECTION5_UAT.md`. Original Prompt 1 and Prompt 1B evidence
+> are preserved.
 
 ## 1. Overall verdict (Prompt 1)
 
@@ -223,7 +228,7 @@ positive `it-M-05`.
 | Duplicate messages produce one decision | PASS | 4/4 identical on live repeat |
 | AI draft remains PENDING and inactive | PASS | `test_draft_is_created_as_pending_inactive_and_ai_drafted`, `test_run_once_allows_only_a_pending_ai_draft`; live draft shape valid |
 | AI service unavailable falls back safely | PASS | 10-case real unreachable endpoint (`127.0.0.1:9`): all `method=TOKENS`, reason recorded, same as deterministic baseline, negative cases safe |
-| AI-generated draft has no approval step | PASS | live draft: `intake`, `review`, `notification`; 0 forbidden/unknown types; 0 validation issues; purpose grounded |
+| AI-generated draft has no approval step | PASS | live draft: `intake`, `review`, `notification`; 0 forbidden/unknown types; 0 validation issues; purpose grounded (historical run: `review` was still a supported step at that time; it was removed on 2026-12-22) |
 
 ---
 
@@ -447,3 +452,90 @@ duplicate-content ambiguity guard was reached.
 - No file in `backend/src/audit/` or `docs/audit/` changed. No commit, stage, push,
   reset, rebase or stash was done.
 - Investigation record: `docs/workflow/testing/AI_INTENT_1B_INVESTIGATION.md`.
+
+---
+
+## 11. Phase 5 — ev-ms-26 fix, final live validation and UAT documentation (2026-12-22)
+
+### Correction
+
+The confidence check found one accepted wrong match: `ev-ms-26`
+(`Saya ingin memohon belanjawan untuk membeli komputer riba tambahan`, expected
+`procurement`) fell back to `onboarding` because the request had no `purchase`
+token. Two Malay vocabulary mappings were added in `backend/src/ai_intent/concepts.py`:
+`membeli -> purchase buy` and `belanjawan -> budget spending`. Thresholds, safety
+rules, datasets and labels were not changed.
+
+- New regression tests in `backend/tests/ai_intent/test_section5_regressions.py`:
+  - `test_malay_budget_laptop_request_matches_procurement_not_onboarding`
+  - `test_ungrounded_model_fallback_keeps_malay_budget_request_as_procurement`
+- Deterministic diffs on frozen sets: `ev-ms-26` and `ev-ms-24` now select
+  `procurement`; `it-B-16` now selects `procurement`; no other prediction changed.
+- `ev-ms-26` now returns `procurement` with confidence `0.26` and 4 matched terms.
+
+### Live revalidation (`qwen3.5:9b`, temperature 0.0, timeout 60 s)
+
+- 108-case dataset: **108/108 correct**, accuracy/precision/recall/F1 `1.0000`,
+  FP `0/30`, multiple selections `0/108`, ambiguity safe `6/6`, NO_MATCH safe
+  `24/24`. 12/12 required assertions passed. Methods: `LLM 104`, `TOKENS 4`.
+- Focused deterministic tests after the fix: **175 passed**.
+- Ingress automated tests: **208 passed** (see `AI_INTENT_INTEGRATION_RESULTS.md`).
+- C4.4 live: dev `0.968` accuracy/F1 `1.000`; validation `0.984`/`1.000`;
+  holdout `0.968`/`1.000`; holdout_v2 `0.971`/`1.000`. All MATCH cases correct;
+  remaining non-accuracy cases are ambiguous cases rejected with a different reason.
+- Holdout_v2 had one `OLLAMA_TRUNCATED` model error on `x-en-03`; the safe TOKENS
+  fallback selected the correct workflow.
+- Confidence set: **94/104 correct (0.904)**, precision `1.0000`, recall `0.8810`,
+  F1 `0.9367`, FP `0`. MATCH 74/84 correct, NO_MATCH 12/12, AMBIGUOUS 4/4,
+  CLARIFY 4/4. Accepted LLM matches 67/67 correct; evidence ECE `0.5427`, Brier
+  `0.3118`; keyword reference ECE `0.6833`.
+- C4.3 deterministic unchanged: dev F1 `0.949`, heldout `0.909`, FP rate `0.000`,
+  grounding `8/8`.
+
+### Before-and-after summary
+
+| Dataset | Original/recorded baseline | Phase 4 before fix | After fix |
+|---|---:|---:|---:|
+| 108-case live | acc `0.8889`, F1 `0.9178` (Prompt 1) | 108/108, F1 `1.0000` | 108/108, F1 `1.0000` |
+| C4.3 deterministic | dev F1 `0.949`, heldout F1 `0.909` | same | same |
+| C4.4 live dev | acc `0.839`, F1 `0.875` | acc `0.968`, F1 `1.000` | acc `0.968`, F1 `1.000` |
+| C4.4 live validation | acc `0.952`, F1 `0.976` | acc `0.984`, F1 `1.000` | acc `0.984`, F1 `1.000` |
+| C4.4 live holdout | acc `0.774`, F1 `0.822` | acc `0.968`, F1 `1.000` | acc `0.968`, F1 `1.000` |
+| C4.4 live holdout_v2 | acc `0.800`, F1 `0.875` | acc `0.943`, F1 `0.981` | acc `0.971`, F1 `1.000` |
+| Confidence live | acc `0.875`, MATCH 74/84 | acc `0.885`, 1 FP | acc `0.904`, FP `0` |
+
+### UAT result summary
+
+| Case | Status |
+|---|---|
+| TC-AI-01 Classify Incoming Requests | PASS |
+| TC-AI-02 Understand Different Languages | PASS |
+| TC-AI-03 Select Best Matching Workflow | PASS |
+| TC-AI-04 Handle Ambiguous Requests | PARTIAL PASS |
+| TC-AI-05 Handle Requests Without a Matching Workflow | PARTIAL PASS |
+| TC-AI-06 Evaluate Matching Confidence | PARTIAL PASS |
+| TC-AI-07 Prevent Multiple Workflow Executions | PASS (classifier + automated ingress) |
+| TC-AI-08 Handle AI Service Failure | PASS |
+| TC-AI-09 Protect AI Classification Against Prompt Injection | PASS |
+
+Full steps, expected/actual results and evidence references are in
+`docs/workflow/testing/AI_INTENT_SECTION5_UAT.md`.
+
+### Remaining limitations
+
+- Real Gmail/Telegram live integration UAT is NOT TESTED/BLOCKED; only automated/in-process tests ran (208 passed). No real messages were sent.
+- Ambiguous cases are always rejected safely, but `AMBIGUOUS_MATCH` reason code is incomplete on C4.4 live (dev 2/4, validation 3/4, holdout 2/4, holdout_v2 2/3).
+- Evidence confidence remains underconfident (ECE `0.5427` live, `0.6833` keyword reference); model self-confidence remains near-constant `0.95`.
+- Deterministic C4.4 still has unsafe false positives (FP rate dev `0.1053`, validation `0.1000`, holdout `0.0500`, holdout_v2 `0.1250`).
+- Deterministic keyword reference still misroutes 2/72 selected cases (`ev-ms-17`, `ev-en-26`); live model path has 0 wrong selections.
+- No dataset, label, threshold, audit file or workflow engine file was changed. Nothing was staged, committed or pushed.
+
+### Evidence files
+
+- `docs/workflow/testing/AI_INTENT_TEST_RESULTS.json` (new 108 live run)
+- `docs/workflow/testing/AI_INTENT_ASSERTIONS.json` (new assertions, 12/12)
+- `docs/workflow/testing/AI_INTENT_TEST_RESULTS_PROMPT1B_BASELINE.json` (preserved baseline)
+- `docs/workflow/testing/AI_INTENT_ASSERTIONS_PROMPT1B_BASELINE.json` (preserved baseline)
+- `docs/workflow/testing/AI_INTENT_SECTION5_UAT.md`
+- `docs/workflow/testing/AI_INTENT_MULTILINGUAL_RESULTS.md`
+- `docs/workflow/testing/AI_INTENT_INTEGRATION_RESULTS.md`

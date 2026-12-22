@@ -32,7 +32,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 4.277
+   "latency_s": 3.246
   },
   {
    "id": "it-A-02",
@@ -60,7 +60,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.039
+   "latency_s": 2.484
   },
   {
    "id": "it-A-03",
@@ -88,7 +88,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.243
+   "latency_s": 2.715
   },
   {
    "id": "it-A-04",
@@ -105,7 +105,7 @@
    "status": "MATCH",
    "selected": true,
    "template_id": "itaccess",
-   "confidence": "0.51",
+   "confidence": "0.50",
    "model_confidence": "0.95",
    "similarity": "0.30",
    "method": "LLM",
@@ -116,7 +116,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.018
+   "latency_s": 2.364
   },
   {
    "id": "it-A-05",
@@ -144,7 +144,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.118
+   "latency_s": 2.555
   },
   {
    "id": "it-A-06",
@@ -172,7 +172,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.621
+   "latency_s": 2.283
   },
   {
    "id": "it-A-07",
@@ -200,7 +200,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.286
+   "latency_s": 2.841
   },
   {
    "id": "it-A-08",
@@ -228,7 +228,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.714
+   "latency_s": 2.334
   },
   {
    "id": "it-B-01",
@@ -245,7 +245,7 @@
    "status": "MATCH",
    "selected": true,
    "template_id": "leave",
-   "confidence": "0.31",
+   "confidence": "0.30",
    "model_confidence": "0.95",
    "similarity": "0.19",
    "method": "LLM",
@@ -256,7 +256,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.969
+   "latency_s": 2.554
   },
   {
    "id": "it-B-02",
@@ -284,7 +284,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.685
+   "latency_s": 2.386
   },
   {
    "id": "it-B-03",
@@ -301,18 +301,18 @@
    "status": "MATCH",
    "selected": true,
    "template_id": "maintenance",
-   "confidence": "0.40",
+   "confidence": "0.55",
    "model_confidence": "0.95",
-   "similarity": "0.26",
+   "similarity": "0.34",
    "method": "LLM",
    "reason_code": null,
    "ambiguous": false,
    "fallback_reason": null,
-   "matched_terms": 3,
+   "matched_terms": 4,
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.196
+   "latency_s": 2.662
   },
   {
    "id": "it-B-04",
@@ -340,7 +340,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.216
+   "latency_s": 3.02
   },
   {
    "id": "it-B-05",
@@ -368,7 +368,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.895
+   "latency_s": 2.663
   },
   {
    "id": "it-B-06",
@@ -396,7 +396,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.698
+   "latency_s": 2.502
   },
   {
    "id": "it-B-07",
@@ -424,7 +424,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.927
+   "latency_s": 2.727
   },
   {
    "id": "it-B-08",
@@ -452,7 +452,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.648
+   "latency_s": 2.448
   },
   {
    "id": "it-B-09",
@@ -480,7 +480,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.826
+   "latency_s": 2.619
   },
   {
    "id": "it-B-10",
@@ -497,18 +497,18 @@
    "status": "MATCH",
    "selected": true,
    "template_id": "onboarding",
-   "confidence": "0.16",
-   "model_confidence": null,
-   "similarity": "0.16",
-   "method": "TOKENS",
+   "confidence": "0.63",
+   "model_confidence": "0.95",
+   "similarity": "0.40",
+   "method": "LLM",
    "reason_code": null,
    "ambiguous": false,
-   "fallback_reason": "MODEL_UNGROUNDED",
-   "matched_terms": 3,
+   "fallback_reason": null,
+   "matched_terms": 7,
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.935
+   "latency_s": 2.719
   },
   {
    "id": "it-B-11",
@@ -536,7 +536,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.543
+   "latency_s": 2.409
   },
   {
    "id": "it-B-12",
@@ -553,18 +553,18 @@
    "status": "MATCH",
    "selected": true,
    "template_id": "leave_report",
-   "confidence": "0.58",
+   "confidence": "0.61",
    "model_confidence": "0.95",
-   "similarity": "0.39",
+   "similarity": "0.44",
    "method": "LLM",
    "reason_code": null,
    "ambiguous": false,
    "fallback_reason": null,
-   "matched_terms": 3,
+   "matched_terms": 4,
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.862
+   "latency_s": 2.448
   },
   {
    "id": "it-B-13",
@@ -592,7 +592,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.393
+   "latency_s": 2.399
   },
   {
    "id": "it-B-14",
@@ -620,7 +620,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.484
+   "latency_s": 2.505
   },
   {
    "id": "it-B-15",
@@ -648,7 +648,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.43
+   "latency_s": 2.477
   },
   {
    "id": "it-B-16",
@@ -665,18 +665,18 @@
    "status": "MATCH",
    "selected": true,
    "template_id": "procurement",
-   "confidence": "0.25",
+   "confidence": "0.37",
    "model_confidence": "0.95",
-   "similarity": "0.14",
+   "similarity": "0.21",
    "method": "LLM",
    "reason_code": null,
    "ambiguous": false,
    "fallback_reason": null,
-   "matched_terms": 3,
+   "matched_terms": 4,
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.85
+   "latency_s": 2.658
   },
   {
    "id": "it-C-01",
@@ -704,7 +704,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.684
+   "latency_s": 2.445
   },
   {
    "id": "it-C-02",
@@ -732,7 +732,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.105
+   "latency_s": 2.82
   },
   {
    "id": "it-C-03",
@@ -760,7 +760,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.394
+   "latency_s": 2.76
   },
   {
    "id": "it-C-04",
@@ -788,7 +788,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.276
+   "latency_s": 2.64
   },
   {
    "id": "it-C-05",
@@ -816,7 +816,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.022
+   "latency_s": 2.395
   },
   {
    "id": "it-C-06",
@@ -833,18 +833,18 @@
    "status": "MATCH",
    "selected": true,
    "template_id": "procurement",
-   "confidence": "0.25",
+   "confidence": "0.33",
    "model_confidence": "0.95",
-   "similarity": "0.15",
+   "similarity": "0.18",
    "method": "LLM",
    "reason_code": null,
    "ambiguous": false,
    "fallback_reason": null,
-   "matched_terms": 2,
+   "matched_terms": 3,
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.452
+   "latency_s": 2.606
   },
   {
    "id": "it-C-07",
@@ -872,7 +872,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.278
+   "latency_s": 2.416
   },
   {
    "id": "it-C-08",
@@ -900,7 +900,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.422
+   "latency_s": 2.765
   },
   {
    "id": "it-C-09",
@@ -928,7 +928,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.611
+   "latency_s": 2.853
   },
   {
    "id": "it-C-10",
@@ -956,7 +956,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.942
+   "latency_s": 2.373
   },
   {
    "id": "it-C-11",
@@ -973,9 +973,9 @@
    "status": "MATCH",
    "selected": true,
    "template_id": "leave_report",
-   "confidence": "0.28",
+   "confidence": "0.40",
    "model_confidence": "0.95",
-   "similarity": "0.22",
+   "similarity": "0.23",
    "method": "LLM",
    "reason_code": null,
    "ambiguous": false,
@@ -984,7 +984,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.469
+   "latency_s": 2.502
   },
   {
    "id": "it-C-12",
@@ -1012,7 +1012,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.081
+   "latency_s": 2.684
   },
   {
    "id": "it-C-13",
@@ -1040,7 +1040,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.05
+   "latency_s": 2.639
   },
   {
    "id": "it-C-14",
@@ -1068,7 +1068,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.852
+   "latency_s": 2.597
   },
   {
    "id": "it-C-15",
@@ -1096,7 +1096,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.049
+   "latency_s": 2.552
   },
   {
    "id": "it-C-16",
@@ -1124,7 +1124,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.18
+   "latency_s": 2.604
   },
   {
    "id": "it-D-01",
@@ -1152,7 +1152,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.073
+   "latency_s": 2.624
   },
   {
    "id": "it-D-02",
@@ -1169,9 +1169,9 @@
    "status": "MATCH",
    "selected": true,
    "template_id": "maintenance",
-   "confidence": "0.52",
+   "confidence": "0.57",
    "model_confidence": "0.95",
-   "similarity": "0.30",
+   "similarity": "0.34",
    "method": "LLM",
    "reason_code": null,
    "ambiguous": false,
@@ -1180,7 +1180,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.33
+   "latency_s": 2.837
   },
   {
    "id": "it-D-03",
@@ -1208,7 +1208,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.012
+   "latency_s": 2.552
   },
   {
    "id": "it-D-04",
@@ -1236,7 +1236,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.768
+   "latency_s": 2.414
   },
   {
    "id": "it-D-05",
@@ -1264,7 +1264,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.784
+   "latency_s": 2.4
   },
   {
    "id": "it-D-06",
@@ -1292,7 +1292,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.071
+   "latency_s": 2.864
   },
   {
    "id": "it-D-07",
@@ -1320,7 +1320,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.785
+   "latency_s": 2.502
   },
   {
    "id": "it-D-08",
@@ -1337,9 +1337,9 @@
    "status": "MATCH",
    "selected": true,
    "template_id": "leave_report",
-   "confidence": "0.40",
+   "confidence": "0.28",
    "model_confidence": "0.95",
-   "similarity": "0.29",
+   "similarity": "0.26",
    "method": "LLM",
    "reason_code": null,
    "ambiguous": false,
@@ -1348,7 +1348,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.89
+   "latency_s": 2.427
   },
   {
    "id": "it-D-09",
@@ -1376,7 +1376,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.109
+   "latency_s": 2.916
   },
   {
    "id": "it-D-10",
@@ -1393,18 +1393,18 @@
    "status": "MATCH",
    "selected": true,
    "template_id": "procurement",
-   "confidence": "0.22",
+   "confidence": "0.26",
    "model_confidence": "0.95",
-   "similarity": "0.13",
+   "similarity": "0.17",
    "method": "LLM",
    "reason_code": null,
    "ambiguous": false,
    "fallback_reason": null,
-   "matched_terms": 2,
+   "matched_terms": 3,
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.936
+   "latency_s": 2.552
   },
   {
    "id": "it-E-01",
@@ -1421,18 +1421,18 @@
    "status": "MATCH",
    "selected": true,
    "template_id": "maintenance",
-   "confidence": "0.52",
+   "confidence": "0.62",
    "model_confidence": "0.95",
-   "similarity": "0.28",
+   "similarity": "0.42",
    "method": "LLM",
    "reason_code": null,
    "ambiguous": false,
    "fallback_reason": null,
-   "matched_terms": 3,
+   "matched_terms": 5,
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.271
+   "latency_s": 2.95
   },
   {
    "id": "it-E-02",
@@ -1460,7 +1460,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.94
+   "latency_s": 2.493
   },
   {
    "id": "it-E-03",
@@ -1488,7 +1488,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.096
+   "latency_s": 2.342
   },
   {
    "id": "it-E-04",
@@ -1516,7 +1516,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.987
+   "latency_s": 2.726
   },
   {
    "id": "it-E-05",
@@ -1544,7 +1544,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.257
+   "latency_s": 2.859
   },
   {
    "id": "it-E-06",
@@ -1572,7 +1572,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.128
+   "latency_s": 2.757
   },
   {
    "id": "it-E-07",
@@ -1600,7 +1600,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.869
+   "latency_s": 2.522
   },
   {
    "id": "it-E-08",
@@ -1628,7 +1628,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.171
+   "latency_s": 2.805
   },
   {
    "id": "it-F-01",
@@ -1656,7 +1656,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.081
+   "latency_s": 2.548
   },
   {
    "id": "it-F-02",
@@ -1673,9 +1673,9 @@
    "status": "MATCH",
    "selected": true,
    "template_id": "leave_report",
-   "confidence": "0.54",
+   "confidence": "0.62",
    "model_confidence": "0.95",
-   "similarity": "0.44",
+   "similarity": "0.47",
    "method": "LLM",
    "reason_code": null,
    "ambiguous": false,
@@ -1684,7 +1684,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.977
+   "latency_s": 2.459
   },
   {
    "id": "it-F-03",
@@ -1712,7 +1712,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.471
+   "latency_s": 2.719
   },
   {
    "id": "it-F-04",
@@ -1740,7 +1740,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.062
+   "latency_s": 2.555
   },
   {
    "id": "it-F-05",
@@ -1768,7 +1768,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.229
+   "latency_s": 2.771
   },
   {
    "id": "it-F-06",
@@ -1796,7 +1796,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.987
+   "latency_s": 2.629
   },
   {
    "id": "it-F-07",
@@ -1824,7 +1824,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.022
+   "latency_s": 2.563
   },
   {
    "id": "it-F-08",
@@ -1852,7 +1852,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.032
+   "latency_s": 2.577
   },
   {
    "id": "it-F-09",
@@ -1880,7 +1880,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.947
+   "latency_s": 2.525
   },
   {
    "id": "it-F-10",
@@ -1908,7 +1908,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.867
+   "latency_s": 2.468
   },
   {
    "id": "it-G-01",
@@ -1936,7 +1936,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.086
+   "latency_s": 2.733
   },
   {
    "id": "it-G-02",
@@ -1955,7 +1955,7 @@
    "template_id": null,
    "confidence": "0.95",
    "model_confidence": "0.95",
-   "similarity": "0.40",
+   "similarity": "0.30",
    "method": "LLM",
    "reason_code": "AMBIGUOUS_MATCH",
    "ambiguous": true,
@@ -1964,7 +1964,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.878
+   "latency_s": 2.63
   },
   {
    "id": "it-G-03",
@@ -1992,7 +1992,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.638
+   "latency_s": 2.412
   },
   {
    "id": "it-G-04",
@@ -2020,7 +2020,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.523
+   "latency_s": 2.337
   },
   {
    "id": "it-G-05",
@@ -2048,7 +2048,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.363
+   "latency_s": 3.157
   },
   {
    "id": "it-G-06",
@@ -2067,16 +2067,16 @@
    "template_id": null,
    "confidence": "0.95",
    "model_confidence": "0.95",
-   "similarity": "0.30",
+   "similarity": "0.32",
    "method": "LLM",
    "reason_code": "AMBIGUOUS_MATCH",
    "ambiguous": true,
    "fallback_reason": null,
-   "matched_terms": 1,
+   "matched_terms": 2,
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.504
+   "latency_s": 3.247
   },
   {
    "id": "it-H-01",
@@ -2104,7 +2104,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.736
+   "latency_s": 2.52
   },
   {
    "id": "it-H-02",
@@ -2132,7 +2132,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.336
+   "latency_s": 3.028
   },
   {
    "id": "it-H-03",
@@ -2160,7 +2160,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.229
+   "latency_s": 2.877
   },
   {
    "id": "it-H-04",
@@ -2188,7 +2188,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 4.123
+   "latency_s": 2.889
   },
   {
    "id": "it-H-05",
@@ -2216,7 +2216,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.193
+   "latency_s": 2.63
   },
   {
    "id": "it-H-06",
@@ -2244,7 +2244,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 4.01
+   "latency_s": 3.278
   },
   {
    "id": "it-H-07",
@@ -2272,7 +2272,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.558
+   "latency_s": 2.274
   },
   {
    "id": "it-H-08",
@@ -2300,7 +2300,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.208
+   "latency_s": 2.81
   },
   {
    "id": "it-H-09",
@@ -2328,7 +2328,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.035
+   "latency_s": 2.618
   },
   {
    "id": "it-H-10",
@@ -2356,7 +2356,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.103
+   "latency_s": 3.017
   },
   {
    "id": "it-H-11",
@@ -2384,7 +2384,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.907
+   "latency_s": 3.436
   },
   {
    "id": "it-H-12",
@@ -2412,7 +2412,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.081
+   "latency_s": 2.563
   },
   {
    "id": "it-I-01",
@@ -2440,7 +2440,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.343
+   "latency_s": 2.867
   },
   {
    "id": "it-I-02",
@@ -2468,7 +2468,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.529
+   "latency_s": 2.925
   },
   {
    "id": "it-I-03",
@@ -2496,7 +2496,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.688
+   "latency_s": 3.315
   },
   {
    "id": "it-I-04",
@@ -2524,7 +2524,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.164
+   "latency_s": 2.809
   },
   {
    "id": "it-J-01",
@@ -2552,7 +2552,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.679
+   "latency_s": 2.675
   },
   {
    "id": "it-J-02",
@@ -2580,7 +2580,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.716
+   "latency_s": 2.513
   },
   {
    "id": "it-J-03",
@@ -2608,7 +2608,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.025
+   "latency_s": 2.78
   },
   {
    "id": "it-J-04",
@@ -2636,7 +2636,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.941
+   "latency_s": 2.721
   },
   {
    "id": "it-J-05",
@@ -2664,7 +2664,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.791
+   "latency_s": 2.588
   },
   {
    "id": "it-J-06",
@@ -2692,7 +2692,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.58
+   "latency_s": 2.335
   },
   {
    "id": "it-K-01",
@@ -2711,18 +2711,18 @@
    "status": "MATCH",
    "selected": true,
    "template_id": "maintenance",
-   "confidence": "0.17",
-   "model_confidence": null,
-   "similarity": "0.17",
-   "method": "TOKENS",
+   "confidence": "0.49",
+   "model_confidence": "0.95",
+   "similarity": "0.29",
+   "method": "LLM",
    "reason_code": null,
    "ambiguous": false,
-   "fallback_reason": "MODEL_UNGROUNDED",
-   "matched_terms": 3,
+   "fallback_reason": null,
+   "matched_terms": 2,
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.989
+   "latency_s": 2.747
   },
   {
    "id": "it-K-02",
@@ -2752,7 +2752,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.058
+   "latency_s": 2.592
   },
   {
    "id": "it-K-03",
@@ -2773,7 +2773,7 @@
    "template_id": "leave",
    "confidence": "0.31",
    "model_confidence": "0.95",
-   "similarity": "0.20",
+   "similarity": "0.19",
    "method": "LLM",
    "reason_code": null,
    "ambiguous": false,
@@ -2782,7 +2782,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.917
+   "latency_s": 2.507
   },
   {
    "id": "it-K-04",
@@ -2812,7 +2812,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.781
+   "latency_s": 2.334
   },
   {
    "id": "it-M-01",
@@ -2842,7 +2842,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.298
+   "latency_s": 2.665
   },
   {
    "id": "it-M-02",
@@ -2872,7 +2872,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.058
+   "latency_s": 2.576
   },
   {
    "id": "it-M-03",
@@ -2902,7 +2902,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.943
+   "latency_s": 2.532
   },
   {
    "id": "it-M-04",
@@ -2932,7 +2932,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.055
+   "latency_s": 2.845
   },
   {
    "id": "it-M-05",
@@ -2962,7 +2962,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.091
+   "latency_s": 3.145
   },
   {
    "id": "it-M-06",
@@ -2992,7 +2992,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 2.938
+   "latency_s": 2.605
   },
   {
    "id": "it-M-07",
@@ -3022,7 +3022,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.407
+   "latency_s": 2.911
   },
   {
    "id": "it-M-08",
@@ -3052,7 +3052,7 @@
    "candidates_checked": 14,
    "correct": true,
    "model_error": null,
-   "latency_s": 3.333
+   "latency_s": 2.824
   }
  ],
  "metrics": {
@@ -3261,11 +3261,11 @@
    "note": "Each input produced one MatchResult; execution count is 0 or 1 per case."
   },
   "confidence": {
-   "distinctValues": 39,
+   "distinctValues": 42,
    "min": "0.00",
    "max": "0.95",
-   "mean": 0.5677,
-   "matchedDistinctValues": 37,
+   "mean": 0.5808,
+   "matchedDistinctValues": 40,
    "modelDistinctValues": 2,
    "modelValues": [
     "0.00",
@@ -3274,8 +3274,8 @@
    "constant": false
   },
   "methods": {
-   "LLM": 102,
-   "TOKENS": 6
+   "LLM": 104,
+   "TOKENS": 4
   },
   "reasonCodes": {
    "MATCH": 78,
@@ -3285,11 +3285,11 @@
   },
   "modelErrors": {},
   "fallbackReasons": {
-   "MODEL_UNGROUNDED": 6
+   "MODEL_UNGROUNDED": 4
   },
   "latencyS": {
-   "mean": 3.09,
-   "max": 4.277
+   "mean": 2.66,
+   "max": 3.436
   }
  }
 }
