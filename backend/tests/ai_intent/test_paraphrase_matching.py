@@ -301,7 +301,7 @@ async def test_model_null_uses_strong_unambiguous_baseline() -> None:
 @pytest.mark.parametrize(
     "request_text, weak_template",
     [
-        ("invoice payment please", "invoice"),
+        ("book room", "room"),
         ("Arrange a team photo for the newsletter", "pothole"),
     ],
 )
