@@ -77,7 +77,7 @@ async def test_gate2_survives_a_restart_and_delivers_exactly_once(
         assert ai_after["status"] == "COMPLETED"
         assert {run["stepId"] for run in delivered["stepRuns"]} == {
             "gate_1",
-            "review-1",
+            "notice-1",
             "ai-1",
             "gate_2",
             "send-1",

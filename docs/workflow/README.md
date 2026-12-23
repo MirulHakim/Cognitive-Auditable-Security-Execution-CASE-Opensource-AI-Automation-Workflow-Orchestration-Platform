@@ -13,6 +13,16 @@ no trigger template accepts that channel, `backend/server.py` injects the shared
 records `AI_TEMPLATE_NO_MATCH` and starts nothing. Content matching never bypasses a
 scoped trigger.
 
+**Removed workflow nodes:** `Validation Check` (`validation`) and `Human Review` (`review`)
+are no longer supported workflow steps in the palette, schema, drafting or engine. System-level
+input, schema, security, configuration and workflow-structure validation remain. Existing
+templates and runs that contain either removed node stay in storage and are never offered to
+the matcher or run: startup and edits return a clear `UNSUPPORTED_STEP` / `removed-node`
+error, and a paused legacy step fails explicitly when resumed. Gate 1, Gate 2 and human
+approval of AI-generated drafts remain mandatory. The product name for the `llm_agent` step
+is **AI Thinker**. See [`PHASE6_NODE_REMOVAL.md`](PHASE6_NODE_REMOVAL.md) for the
+compatibility behaviour and stored-data findings.
+
 ## 1. Request matching (`ai_intent/request_flow.py`, `ai_intent/matcher.py`)
 
 An inbound `StandardMessage` (Gmail, Telegram, web form) is turned into a request
@@ -106,12 +116,14 @@ START → Gate 1 → automatic steps (intake may pause) → Gate 2 → deliver �
 * Steps run **in template order**. Each step returns one `step_runs` event; the
   state's `events` list is append-only, so a later step reads what earlier
   steps produced (the `document` step is handed the last AI answer through
-  `ai_output`). A `validation` step reads the run's `input`, which includes the
-  key the intake step wrote.
-* The first step must be a trigger or a `review` (`review-first`), terminal
-  connectors (`gmail`, `telegram`) must be last (`terminal-last`), only one
-  trigger is allowed and it must be first, and an intake step must declare
-  `acceptedFileTypes`.
+  `ai_output`). An intake step writes its reading under `input["intake.<step-id>"]`,
+  which later supported steps (for example a `logic_condition` step) can read.
+* Trigger steps must be first (`trigger-first`), terminal connectors (`gmail`,
+  `telegram`) must be last (`terminal-last`), and only one trigger is allowed.
+  A selection condition must be the first step or immediately after a starter.
+  An intake step must declare `acceptedFileTypes`. `Validation Check` and
+  `Human Review` are removed step types and are rejected with `removed-node` /
+  `UNSUPPORTED_STEP`; they can never be saved as supported steps or executed.
 * **A failed step stops the run.** The remaining steps do not execute, the
   terminal connector never runs, and exactly one `EXECUTION_FAILED` row is
   logged followed by `EXECUTION_CLOSED`.
@@ -167,8 +179,8 @@ run before it moves.
   audited as `AI_CONTENT_GENERATED` with a hash and length only. If Ollama is
   down the intake still completes, without AI content.
 * The engine then resumes and stores the reading under
-  `input["intake.<step-id>"]`, so the following steps — including a
-  `validation` step that requires that field — receive it. A refused upload
+  `input["intake.<step-id>"]`, so the following supported steps — for example a
+  `logic_condition` checking that field — receive it. A refused upload
   leaves the run `PAUSED` at the intake step, records nothing, and a later
   supported upload still resumes it.
 * A Gmail or Telegram request can also arrive with its own attachments. After

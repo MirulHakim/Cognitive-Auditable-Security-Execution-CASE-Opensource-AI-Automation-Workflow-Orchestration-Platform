@@ -15,6 +15,7 @@ version row (`based_on_version`) that goes back through review.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -56,6 +57,7 @@ from .schemas import (
     WorkflowStep,
     normalise_purpose,
     normalise_steps,
+    removed_step_details,
     step_to_json,
 )
 from .template_repo import TemplateRepo
@@ -232,6 +234,32 @@ def _grounded_draft_purpose(draft: dict[str, Any], prompt: str) -> dict[str, Any
     return {key: value for key, value in draft.items() if key != "purpose"}
 
 
+def _removed_node_labels(steps: Any) -> list[str]:
+    """Labels of removed workflow nodes in a raw model draft, if any."""
+    if not isinstance(steps, list):
+        return []
+    labels: list[str] = []
+    for item in removed_step_details(steps):
+        if item["label"] not in labels:
+            labels.append(item["label"])
+    return labels
+
+
+def _removed_node_question(labels: list[str]) -> str:
+    names = " and ".join(labels) if labels else "That step"
+    if len(labels) > 1:
+        reason = f"{names} are no longer supported workflow steps."
+    elif labels:
+        reason = f"{names} is no longer a supported workflow step."
+    else:
+        reason = "That step is no longer a supported workflow step."
+    return (
+        f"AI Thinker cannot build this workflow: {reason} "
+        "Gate 1 and Gate 2 still require human approval before any run starts "
+        "or delivers. How do you want to proceed using supported workflow steps?"
+    )
+
+
 def initial_review(origin: str) -> tuple[str, str]:
     """Review state for a newly stored template.
 
@@ -260,7 +288,9 @@ class TemplateService:
 
     # -- helpers -------------------------------------------------------
 
-    def assert_valid(self, name: str, steps: list[WorkflowStep]) -> None:
+    def assert_valid(
+        self, name: str, steps: list[WorkflowStep] | list[dict[str, Any]]
+    ) -> None:
         issues = validate_business_rules(name, steps)
         if issues:
             raise unprocessable(
@@ -293,10 +323,6 @@ class TemplateService:
             execution_id=execution_id,
             session=session,
         )
-
-    @staticmethod
-    def _stored_steps(template: dict[str, Any]) -> list[WorkflowStep]:
-        return [WorkflowStep.model_validate(item) for item in template["steps"]]
 
     @staticmethod
     def _refuse_archived(template: dict[str, Any]) -> None:
@@ -433,6 +459,17 @@ class TemplateService:
         reason = draft.pop("reason", None)
         draft = _grounded_draft_purpose(draft, prompt)
 
+        removed_labels = _removed_node_labels(draft.get("steps"))
+        if removed_labels:
+            logger.info(
+                "template.generate.removed_node_requested labels=%s",
+                ",".join(removed_labels),
+            )
+            return {
+                "needsClarification": True,
+                "question": _removed_node_question(removed_labels),
+            }
+
         try:
             request = CreateTemplateRequest.model_validate(draft)
         except Exception:
@@ -468,6 +505,12 @@ class TemplateService:
                 raise _generation_upstream_error(exc) from None
             if repaired is not None:
                 repaired = _grounded_draft_purpose(repaired, prompt)
+                repaired_removed = _removed_node_labels(repaired.get("steps"))
+                if repaired_removed:
+                    return {
+                        "needsClarification": True,
+                        "question": _removed_node_question(repaired_removed),
+                    }
                 try:
                     candidate = CreateTemplateRequest.model_validate(repaired)
                 except Exception:
@@ -485,6 +528,20 @@ class TemplateService:
 
         # The engine reads the stored config, so the model's own settings were
         # validated above; nothing is filled in on its behalf.
+        return await self._persist_ai_draft(
+            request, prompt, user, run_id=run_id, reason=reason
+        )
+
+    async def _persist_ai_draft(
+        self,
+        request: CreateTemplateRequest,
+        prompt: str,
+        user: CurrentUser,
+        *,
+        run_id: str | None,
+        reason: Any,
+    ) -> dict[str, Any]:
+        """Save one validated AI draft and write its shared audit events."""
         self.assert_valid(request.name, request.steps)
         normalised = normalise_steps(request.steps)
         template_hash = compute_template_hash(normalised, request.purpose)
@@ -532,6 +589,91 @@ class TemplateService:
                 execution_id=run_id,
             )
         return {"template": template, "reason": reason}
+
+    async def generate_ai_draft(
+        self,
+        draft: dict[str, Any],
+        prompt: str,
+        user: CurrentUser,
+        *,
+        execution_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Persist one grounded AI draft without asking the model again.
+
+        Used when the request itself already carries structured, grounded
+        content (for example an Excel request with named worksheets, columns
+        and rows).  The same validation, PENDING/inactive review state and
+        audit events as `generate` apply; only the model call is skipped.
+        """
+        run_id: str | None = None
+        if execution_id:
+            try:
+                run_id = str(UUID(str(execution_id)))
+            except (TypeError, ValueError):
+                raise unprocessable(
+                    "The request id is not a valid execution id.",
+                    {"executionId": str(execution_id)},
+                ) from None
+        payload = dict(draft)
+        reason = payload.pop("reason", None)
+        removed_labels = _removed_node_labels(payload.get("steps"))
+        if removed_labels:
+            raise unprocessable(
+                _removed_node_question(removed_labels),
+                {
+                    "structural": [],
+                    "businessRules": [
+                        {
+                            "rule": "removed-node",
+                            "message": _removed_node_question(removed_labels),
+                        }
+                    ],
+                    "removedSteps": removed_step_details(payload.get("steps")),
+                },
+            )
+        try:
+            request = CreateTemplateRequest.model_validate(payload)
+        except Exception:
+            raise unprocessable(
+                "The AI response did not match the required template structure.",
+                {
+                    "structural": [
+                        {
+                            "path": "(root)",
+                            "message": "invalid template JSON",
+                            "code": "invalid",
+                        }
+                    ],
+                    "businessRules": [],
+                },
+            ) from None
+        unknown = sorted(
+            {step.type for step in request.steps if step.type not in NODE_BY_TYPE}
+        )
+        if unknown:
+            raise unprocessable(
+                "The AI response used a step type that is not in the node catalogue.",
+                {
+                    "structural": [
+                        {
+                            "path": "steps",
+                            "message": f"unknown step type: {kind}",
+                            "code": "unknown-node",
+                        }
+                        for kind in unknown
+                    ],
+                    "businessRules": [],
+                },
+            )
+        issues = validate_ai_draft(request.name, request.steps, prompt)
+        if issues:
+            raise unprocessable(
+                "The AI draft did not contain executable step configurations.",
+                {"structural": [], "businessRules": issues},
+            )
+        return await self._persist_ai_draft(
+            request, prompt, user, run_id=run_id, reason=reason
+        )
 
     # -- reads ---------------------------------------------------------
 
@@ -592,9 +734,24 @@ class TemplateService:
             **_score_fields(match),
         }
 
+    @staticmethod
+    def _without_removed_steps(
+        rows: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Drop stored templates the engine would refuse to run."""
+        return [
+            row for row in rows if not removed_step_details(row.get("steps") or [])
+        ]
+
     async def _candidates(self) -> list[dict[str, Any]]:
-        """Only APPROVED and active templates may ever be matched (D2)."""
-        return await self.list({"is_active": "true", "status": "APPROVED"})
+        """Only APPROVED, active and supported templates may ever be matched (D2).
+
+        Existing templates that still contain a removed node stay in storage and
+        stay visible, but they are not offered to the matcher because the engine
+        refuses to run them.
+        """
+        rows = await self.list({"is_active": "true", "status": "APPROVED"})
+        return self._without_removed_steps(rows)
 
     async def preview(self, request_text: str) -> dict[str, Any]:
         """Which template would be chosen, without recording a decision.
@@ -606,19 +763,49 @@ class TemplateService:
         match = await match_template(request_text, await self._candidates(), self._llm)
         return self._selected_payload(match) if match.matched else self._no_match_payload(match)
 
+    async def match_candidates(
+        self,
+        request_text: str,
+        templates: list[dict[str, Any]],
+        *,
+        selection_values: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Pick one best template from an eligible trigger subset, no audit.
+
+        The caller has already enforced whitelist, sender scope and approval.
+        The existing matcher applies the same confidence, grounding and
+        ambiguity rules. The caller records the decision with `record_selected`
+        or `record_no_match` once the execution id is known.
+        """
+        match = await self._match_for_selection(
+            request_text, selection_values, candidates=templates
+        )
+        return (
+            self._selected_payload(match)
+            if match.matched
+            else self._no_match_payload(match)
+        )
+
     async def _match_for_selection(
         self,
         request_text: str,
         selection_values: dict[str, str] | None,
+        *,
+        candidates: list[dict[str, Any]] | None = None,
     ) -> MatchResult:
         """The candidates the matcher sees, after the selection filter.
 
         With the flag off this is exactly today's path: one query, the same
         repository order, no evaluation. With it on, a template whose selection
         condition is false (or cannot be answered) is removed before the matcher
-        runs, so the matcher can never choose it.
+        runs, so the matcher can never choose it. A caller that already built
+        an eligible subset passes it in; the same filter and matcher then apply
+        to that subset only.
         """
-        candidates = await self._candidates()
+        if candidates is None:
+            candidates = await self._candidates()
+        else:
+            candidates = self._without_removed_steps(list(candidates))
         if not (self.settings.selection_conditions_enabled and candidates):
             return await match_template(request_text, candidates, self._llm)
 
@@ -654,6 +841,7 @@ class TemplateService:
         *,
         execution_id: str | None = None,
         selection_values: dict[str, str] | None = None,
+        defer_selected_audit: bool = False,
     ) -> dict[str, Any]:
         """Pick an active template and record the AI decision (§S3).
 
@@ -664,54 +852,141 @@ class TemplateService:
         `selection_values` are the normalized message's source, subject and body
         (see `ai_intent.selection.message_values`), built once per request. They
         are read only when selection conditions are enabled.
+
+        With `defer_selected_audit=True`, a match is returned without writing
+        `AI_TEMPLATE_SELECTED`. The caller must then call `record_selected` only
+        after it accepts the match. A request refused for a format conflict must
+        not carry a successful selection event, or its rejection cannot close it.
+        A no-match event is still recorded as usual.
         """
         match = await self._match_for_selection(request_text, selection_values)
         if not match.matched:
-            details: dict[str, Any] = {
-                "candidates_checked": max(0, int(match.candidates_checked)),
-                "reason_code": match.reason_code or "NO_CONFIDENT_MATCH",
-            }
-            # Optional classification objective (docs/audit README §7): a label,
-            # never the request text. Omitted when the model gave none.
-            if match.intent_label:
-                details["intent_label"] = match.intent_label
-            await self._audit.log_event(
-                workspace_id=str(self.settings.workspace_id),
-                actor=self._llm.model_name,
-                role="AI",
-                action=AuditAction.AI_TEMPLATE_NO_MATCH.value,
-                target="template:none",
-                source="SYSTEM",
-                outcome="FAILURE",
-                details=details,
+            await self._audit_no_match(
+                candidates_checked=match.candidates_checked,
+                reason_code=match.reason_code or "NO_CONFIDENT_MATCH",
+                intent_label=match.intent_label,
                 execution_id=execution_id,
             )
             return self._no_match_payload(match)
 
-        template = await self._templates.get(str(match.template_id))
-        source_hash = (template or {}).get("templateHash") or compute_template_hash(
+        if not defer_selected_audit:
+            await self._audit_selected(
+                template_id=str(match.template_id),
+                template_version=match.template_version,
+                confidence=match.confidence_string(),
+                intent_label=match.intent_label,
+                execution_id=execution_id,
+            )
+        return self._selected_payload(match)
+
+    async def _source_template_hash(self, template_id: str) -> str:
+        template = await self._templates.get(template_id)
+        return (template or {}).get("templateHash") or compute_template_hash(
             (template or {}).get("steps") or []
         )
-        selected_details: dict[str, Any] = {
-            "template_id": match.template_id,
-            "template_version": match.template_version,
-            "source_template_hash": source_hash,
-            "confidence": match.confidence_string(),
+
+    async def _audit_no_match(
+        self,
+        *,
+        candidates_checked: Any,
+        reason_code: str,
+        intent_label: str | None,
+        execution_id: str | None,
+    ) -> None:
+        details: dict[str, Any] = {
+            "candidates_checked": max(0, int(candidates_checked or 0)),
+            "reason_code": str(reason_code or "NO_CONFIDENT_MATCH"),
         }
-        if match.intent_label:
-            selected_details["intent_label"] = match.intent_label
+        # Optional classification objective (docs/audit README §7): a label,
+        # never the request text. Omitted when the model gave none.
+        if intent_label:
+            details["intent_label"] = intent_label
+        await self._audit.log_event(
+            workspace_id=str(self.settings.workspace_id),
+            actor=self._llm.model_name,
+            role="AI",
+            action=AuditAction.AI_TEMPLATE_NO_MATCH.value,
+            target="template:none",
+            source="SYSTEM",
+            outcome="FAILURE",
+            details=details,
+            execution_id=execution_id,
+        )
+
+    async def _audit_selected(
+        self,
+        *,
+        template_id: str,
+        template_version: Any,
+        confidence: str,
+        intent_label: str | None,
+        execution_id: str | None,
+    ) -> None:
+        source_hash = await self._source_template_hash(template_id)
+        selected_details: dict[str, Any] = {
+            "template_id": template_id,
+            "template_version": template_version,
+            "source_template_hash": source_hash,
+            "confidence": confidence,
+        }
+        if intent_label:
+            selected_details["intent_label"] = intent_label
         await self._audit.log_event(
             workspace_id=str(self.settings.workspace_id),
             actor=self._llm.model_name,
             role="AI",
             action=AuditAction.AI_TEMPLATE_SELECTED.value,
-            target=f"template:{match.template_id}",
+            target=f"template:{template_id}",
             source="SYSTEM",
             outcome="SUCCESS",
             details=selected_details,
             execution_id=execution_id,
         )
-        return self._selected_payload(match)
+
+    async def record_selected(
+        self,
+        decision: Mapping[str, Any],
+        *,
+        execution_id: str | None = None,
+    ) -> None:
+        """Record AI_TEMPLATE_SELECTED for a match the caller accepted.
+
+        Matches the deferred path in `select(defer_selected_audit=True)`. A
+        non-match decision is ignored; `select` already recorded AI_TEMPLATE_NO_MATCH.
+        """
+        if not decision.get("matched"):
+            return
+        template_id = str(decision.get("templateId") or "").strip()
+        if not template_id:
+            return
+        await self._audit_selected(
+            template_id=template_id,
+            template_version=decision.get("templateVersion"),
+            confidence=str(decision.get("confidence") or "0.00"),
+            intent_label=decision.get("intentLabel"),
+            execution_id=execution_id,
+        )
+
+    async def record_no_match(
+        self,
+        decision: Mapping[str, Any],
+        *,
+        execution_id: str | None = None,
+    ) -> None:
+        """Record AI_TEMPLATE_NO_MATCH for a deferred match the caller rejected.
+
+        Used when a semantic match cannot satisfy the request (for example a
+        matched template without a document step). A match decision is ignored
+        because `record_selected` owns that case.
+        """
+        if decision.get("matched"):
+            return
+        await self._audit_no_match(
+            candidates_checked=decision.get("candidatesChecked"),
+            reason_code=str(decision.get("reason") or "NO_DOCUMENT_STEP"),
+            intent_label=decision.get("intentLabel"),
+            execution_id=execution_id,
+        )
 
     # -- edit / versions -----------------------------------------------
 
@@ -737,7 +1012,7 @@ class TemplateService:
             steps = (
                 patch.steps
                 if patch.steps is not None
-                else [WorkflowStep.model_validate(item) for item in current["steps"]]
+                else current["steps"]
             )
             self.assert_valid(name, steps)
             normalised = normalise_steps(steps)
@@ -825,7 +1100,7 @@ class TemplateService:
             version_name = (name or source["name"]).strip()
             # A new version is a change to an approved workflow, so it must pass
             # the same structural and business-rule checks as any other save.
-            self.assert_valid(version_name, self._stored_steps(source))
+            self.assert_valid(version_name, source["steps"])
             template_hash = compute_template_hash(steps, source.get("purpose"))
             # A change to an approved workflow is a change: a person reviews it
             # before it can replace the version that is running.
@@ -877,7 +1152,7 @@ class TemplateService:
                     f"Only PENDING templates can be approved; this template is {current['reviewStatus']}.",
                     {"reviewStatus": current["reviewStatus"]},
                 )
-            self.assert_valid(current["name"], self._stored_steps(current))
+            self.assert_valid(current["name"], current["steps"])
             template_hash = current.get("templateHash") or compute_template_hash(
                 current["steps"], current.get("purpose")
             )

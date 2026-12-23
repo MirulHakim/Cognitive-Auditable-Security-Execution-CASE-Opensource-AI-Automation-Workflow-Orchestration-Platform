@@ -21,7 +21,7 @@ TEMPLATE = {
     "templateId": "t-1",
     "name": "Invoice payment approval",
     "version": 1,
-    "steps": [{"id": "s1", "name": "Review", "type": "review"}],
+    "steps": [{"id": "s1", "name": "Notify", "type": "notification"}],
 }
 
 

@@ -31,10 +31,10 @@ class ResizeObserverStub {
 (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver =
   ResizeObserverStub;
 
-const reviewStep: WorkflowStep = {
-  id: "review-1",
-  name: "Check the request",
-  type: "review",
+const noticeStep: WorkflowStep = {
+  id: "notice-1",
+  name: "Notify the case",
+  type: "notification",
   description: "",
   config: {},
   position: { x: 80, y: 80 },
@@ -55,7 +55,7 @@ function template(overrides: Partial<Template> = {}): Template {
     lineageId: "l-1",
     name: "Sidebar case",
     version: 2,
-    steps: [reviewStep, agentStep],
+    steps: [noticeStep, agentStep],
     origin: "MANUAL",
     isActive: false,
     createdBy: "u-operator",
@@ -110,18 +110,18 @@ describe("Workflow sidebar", () => {
     api.getTemplate.mockResolvedValue(template());
     renderEditor();
 
-    await screen.findAllByText("Check the request");
-    fireEvent.click(screen.getByText("Check the request"));
+    await screen.findAllByText("Notify the case");
+    fireEvent.click(screen.getByText("Notify the case"));
 
     const panel = within(await screen.findByTestId("node-settings-panel"));
-    expect(panel.getByText("Human Review")).toBeInTheDocument();
+    expect(panel.getByText("Notification")).toBeInTheDocument();
     expect(details()).toBeNull();
 
-    fireEvent.click(screen.getByText("LLM Reasoner"));
+    fireEvent.click(screen.getByText("AI Thinker"));
     await waitFor(() =>
       expect(
         within(screen.getByTestId("node-settings-panel")).getByText(
-          "LLM Reasoner",
+          "AI Thinker",
         ),
       ).toBeInTheDocument(),
     );
@@ -135,7 +135,7 @@ describe("Workflow sidebar", () => {
     api.getTemplate.mockResolvedValue(template());
     renderEditor();
 
-    await screen.findAllByText("Check the request");
+    await screen.findAllByText("Notify the case");
     fireEvent.click(screen.getByTestId("start-node"));
 
     expect(details()).toBeInTheDocument();
@@ -147,8 +147,8 @@ describe("Workflow sidebar", () => {
     api.getTemplate.mockResolvedValue(template());
     renderEditor();
 
-    await screen.findAllByText("Check the request");
-    const card = screen.getByText("Check the request").closest("div[title]") as HTMLElement;
+    await screen.findAllByText("Notify the case");
+    const card = screen.getByText("Notify the case").closest("div[title]") as HTMLElement;
     fireEvent.click(card);
     expect(await screen.findByTestId("node-settings-panel")).toBeInTheDocument();
 
@@ -165,11 +165,11 @@ describe("Workflow sidebar", () => {
     api.getTemplate.mockResolvedValue(template());
     renderEditor();
 
-    await screen.findAllByText("Check the request");
+    await screen.findAllByText("Notify the case");
     expect(
       screen.getByText("PENDING — not active until a person approves it"),
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByText("Check the request"));
+    fireEvent.click(screen.getByText("Notify the case"));
 
     await screen.findByTestId("node-settings-panel");
     expect(
@@ -182,9 +182,9 @@ describe("Workflow sidebar", () => {
     api.getTemplate.mockResolvedValue(template());
     renderEditor();
 
-    await screen.findAllByText("Check the request");
+    await screen.findAllByText("Notify the case");
     fireEvent.doubleClick(
-      screen.getByText("Check the request").closest("div[title]") as HTMLElement,
+      screen.getByText("Notify the case").closest("div[title]") as HTMLElement,
     );
 
     expect(await screen.findByTestId("node-settings-panel")).toBeInTheDocument();
@@ -197,13 +197,13 @@ describe("Workflow sidebar", () => {
     const user = userEvent.setup();
     renderEditor();
 
-    await screen.findAllByText("Check the request");
-    fireEvent.click(screen.getByText("Check the request"));
+    await screen.findAllByText("Notify the case");
+    fireEvent.click(screen.getByText("Notify the case"));
     const panel = within(await screen.findByTestId("node-settings-panel"));
-    // The review node exposes its Description field in the same form the modal
+    // The notification node exposes its Description field in the same form the modal
     // uses; edits go straight to the canvas node.
     const description = panel.getByDisplayValue(
-      "Someone looks at the case. The run keeps going.",
+      "Sends a simulated message to email or Telegram.",
     );
     await user.clear(description);
     await user.type(description, "Check the form");
@@ -223,8 +223,8 @@ describe("Workflow sidebar", () => {
     api.getTemplate.mockResolvedValue(template());
     renderEditor();
 
-    await screen.findAllByText("Check the request");
-    fireEvent.click(screen.getByText("Check the request"));
+    await screen.findAllByText("Notify the case");
+    fireEvent.click(screen.getByText("Notify the case"));
     expect(await screen.findByTestId("node-settings-panel")).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("start-node"));
@@ -241,11 +241,11 @@ describe("Workflow sidebar", () => {
     api.getTemplate.mockResolvedValue(template());
     renderEditor();
 
-    await screen.findAllByText("Check the request");
+    await screen.findAllByText("Notify the case");
     const panel = screen.getByTestId("workflow-sidebar");
     expect(panel.className).toContain("hidden");
 
-    fireEvent.click(screen.getByText("Check the request"));
+    fireEvent.click(screen.getByText("Notify the case"));
 
     await screen.findByTestId("node-settings-panel");
     expect(panel.className).toContain("flex");
@@ -261,8 +261,8 @@ describe("Workflow sidebar", () => {
     const user = userEvent.setup();
     renderEditor();
 
-    await screen.findAllByText("Check the request");
-    fireEvent.click(screen.getByText("Check the request"));
+    await screen.findAllByText("Notify the case");
+    fireEvent.click(screen.getByText("Notify the case"));
     await screen.findByTestId("node-settings-panel");
 
     await user.click(screen.getByRole("button", { name: "Zoom in" }));
@@ -278,25 +278,25 @@ describe("Workflow sidebar", () => {
     const user = userEvent.setup();
     renderEditor();
 
-    await screen.findAllByText("Check the request");
-    fireEvent.click(screen.getByText("Check the request"));
+    await screen.findAllByText("Notify the case");
+    fireEvent.click(screen.getByText("Notify the case"));
     const firstPanel = within(await screen.findByTestId("node-settings-panel"));
     const description = firstPanel.getByDisplayValue(
-      "Someone looks at the case. The run keeps going.",
+      "Sends a simulated message to email or Telegram.",
     );
     await user.type(description, " extra");
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText("LLM Reasoner"));
+    fireEvent.click(screen.getByText("AI Thinker"));
     await waitFor(() =>
       expect(
         within(screen.getByTestId("node-settings-panel")).getByText(
-          "LLM Reasoner",
+          "AI Thinker",
         ),
       ).toBeInTheDocument(),
     );
 
-    fireEvent.click(screen.getByText("Check the request"));
+    fireEvent.click(screen.getByText("Notify the case"));
     const back = within(await screen.findByTestId("node-settings-panel"));
     expect(back.getByDisplayValue(/extra$/)).toBeInTheDocument();
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
@@ -314,12 +314,12 @@ describe("Workflow sidebar", () => {
     api.getTemplate.mockResolvedValue(template());
     renderEditor();
 
-    await screen.findAllByText("Check the request");
-    fireEvent.click(screen.getByText("Check the request"));
+    await screen.findAllByText("Notify the case");
+    fireEvent.click(screen.getByText("Notify the case"));
     await screen.findByTestId("node-settings-panel");
 
     const card = screen
-      .getByText("Check the request")
+      .getByText("Notify the case")
       .closest("[data-node-id]") as HTMLElement;
     fireEvent.mouseDown(card, { clientX: 100, clientY: 100 });
     fireEvent.mouseMove(window, { clientX: 0, clientY: 0 });

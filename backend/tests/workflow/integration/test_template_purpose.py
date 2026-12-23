@@ -20,7 +20,7 @@ PURPOSE = "Handle staff leave applications and send the decision letter."
 
 def _steps() -> list[WorkflowStep]:
     return [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="doc-1",
             name="Write the letter",

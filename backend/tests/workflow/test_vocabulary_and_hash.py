@@ -17,16 +17,16 @@ from src.workflow.template_service import compute_template_hash
 def test_d7_approval_is_not_a_template_step():
     assert "approval" not in STEP_TYPES
     assert "approval" not in NODE_BY_TYPE
-    assert len(STEP_TYPES) == 17
+    assert len(STEP_TYPES) == 15
     with pytest.raises(ValidationError):
         WorkflowStep.model_validate(
             {"id": "a", "name": "Approval", "type": "approval", "config": {}}
         )
 
 
-def test_rules_accept_a_review_document_and_terminal_step():
+def test_rules_accept_a_notification_document_and_terminal_step():
     steps = [
-        WorkflowStep.model_validate({"id": "r", "name": "Review", "type": "review", "config": {}}),
+        WorkflowStep.model_validate({"id": "r", "name": "Notify", "type": "notification", "config": {}}),
         WorkflowStep.model_validate(
             {"id": "d", "name": "Report", "type": "document", "config": {"title": "Report"}}
         ),
@@ -41,8 +41,8 @@ def test_template_hash_ignores_canvas_position_and_wiring():
     plain = [
         {
             "id": "s1",
-            "name": "Review",
-            "type": "review",
+            "name": "Notify",
+            "type": "notification",
             "description": "",
             "config": {},
         }
@@ -50,8 +50,8 @@ def test_template_hash_ignores_canvas_position_and_wiring():
     canvas = [
         {
             "id": "s1",
-            "name": "Review",
-            "type": "review",
+            "name": "Notify",
+            "type": "notification",
             "description": "",
             "config": {"__outgoing": ["s2"]},
             "position": {"x": 100, "y": 200},
@@ -59,7 +59,7 @@ def test_template_hash_ignores_canvas_position_and_wiring():
     ]
     assert compute_template_hash(plain) == compute_template_hash(canvas)
 
-    changed = [{**plain[0], "config": {"assignedRole": "officer"}}]
+    changed = [{**plain[0], "config": {"channel": "telegram"}}]
     assert compute_template_hash(plain) != compute_template_hash(changed)
 
 
@@ -67,18 +67,18 @@ def test_template_hash_ignores_json_key_order_in_steps_and_config():
     first = [
         {
             "id": "s1",
-            "name": "Review",
-            "type": "review",
+            "name": "Notify",
+            "type": "notification",
             "description": "",
-            "config": {"assignedRole": "officer", "instruction": "Check"},
+            "config": {"channel": "email", "note": "Check"},
         }
     ]
     reordered = [
         {
-            "config": {"instruction": "Check", "assignedRole": "officer"},
+            "config": {"note": "Check", "channel": "email"},
             "description": "",
-            "type": "review",
-            "name": "Review",
+            "type": "notification",
+            "name": "Notify",
             "id": "s1",
         }
     ]
@@ -89,8 +89,8 @@ def test_template_hash_ignores_json_key_order_in_steps_and_config():
 
 
 def test_missing_and_explicit_empty_config_use_the_same_stored_schema():
-    omitted = WorkflowStep(id="r", name="Review", type="review")
-    explicit = WorkflowStep(id="r", name="Review", type="review", config={})
+    omitted = WorkflowStep(id="r", name="Notify", type="notification")
+    explicit = WorkflowStep(id="r", name="Notify", type="notification", config={})
 
     assert step_to_json(omitted) == step_to_json(explicit)
     assert normalise_steps([omitted]) == normalise_steps([explicit])
@@ -98,11 +98,11 @@ def test_missing_and_explicit_empty_config_use_the_same_stored_schema():
 
 
 def test_effective_node_defaults_do_not_mutate_stored_step_content():
-    step = WorkflowStep(id="r", name="Review", type="review")
+    step = WorkflowStep(id="r", name="Notify", type="notification")
     before = step_to_json(step)
     before_hash = compute_template_hash([step])
 
-    assert step.effective_config()["assignedRole"] == ""
+    assert step.effective_config()["channel"] == "email"
     # Runtime defaults are derived for execution; the stored approved content is unchanged.
     assert step_to_json(step) == before
     assert compute_template_hash([step]) == before_hash

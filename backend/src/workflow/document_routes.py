@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -19,8 +19,9 @@ from ..audit.port import AuditLogger
 from ..security.deps import get_audit, require_permission
 from ..security.models import CurrentUser
 from ..security.whitelist import log_pending_mapping
+from ..storage.database import Database
 from .context import WorkflowContext, get_workflow_context
-from .document_engine import MAX_TEMPLATE_BYTES, DocumentError
+from .document_engine import MAX_TEMPLATE_BYTES, DocumentError, remove_stored_file
 from .errors import WorkflowError
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
@@ -36,6 +37,19 @@ class TestGenerateBody(BaseModel):
     templateId: str = Field(min_length=1, max_length=64)
     values: dict[str, Any] = Field(default_factory=dict)
     name: str | None = Field(default=None, max_length=200)
+
+
+def get_document_database(
+    request: Request,
+    context: WorkflowContext = Depends(get_workflow_context),
+) -> Database:
+    """Use the app database, or the one the document service was built with."""
+    database = getattr(context.document_service, "database", None)
+    if database is None:
+        database = getattr(request.app.state, "database", None)
+    if database is None:
+        raise WorkflowError(503, "DATABASE_UNAVAILABLE", "Database is not ready.")
+    return database
 
 
 def _no_store(response: Any) -> Any:
@@ -55,6 +69,8 @@ async def _audit(
     target: str,
     details: dict[str, Any],
     outcome: str = "SUCCESS",
+    session: Any = None,
+    fail_closed: bool = False,
 ) -> None:
     """Pattern A for a library action, with the catalogue fallback if needed."""
     try:
@@ -82,11 +98,14 @@ async def _audit(
             outcome=outcome,
             details=details,
             execution_id=None,
+            session=session,
         )
     except Exception:
-        # A stored file/row is the primary result; an audit outage is reported
-        # without pretending the action itself failed.
         logger.warning("document audit write failed action=%s", action_name)
+        if fail_closed:
+            # The caller's transaction is rolled back and the failure is raised.
+            raise
+        # Read-only actions stay available; an audit outage is only reported.
 
 
 @router.get("")
@@ -106,22 +125,44 @@ async def upload_template(
     scope: str = Form("PERSONAL"),
     name: str | None = Form(None),
     description: str | None = Form(None),
+    db: Database = Depends(get_document_database),
 ):
     data = await file.read(MAX_TEMPLATE_BYTES + 1)
     if len(data) > MAX_TEMPLATE_BYTES:
         raise WorkflowError(413, "DOCUMENT_TOO_LARGE", "Templates must be 15 MB or smaller.")
     filename = file.filename or "template"
     safe_details = {"scope": (scope or "PERSONAL").upper(), "size_bytes": len(data)}
+    storage_path = ""
     try:
-        template = await context.document_service.upload_template(
-            user,
-            filename=filename,
-            data=data,
-            scope=scope,
-            name=name,
-            description=description,
-        )
+        async with db.transaction() as tx:
+            template = await context.document_service.upload_template(
+                user,
+                filename=filename,
+                data=data,
+                scope=scope,
+                name=name,
+                description=description,
+                session=tx,
+            )
+            storage_path = str(template.get("storagePath") or "")
+            details = {
+                "template_id": template["id"],
+                "scope": template["scope"],
+                "format": template["format"],
+                "size_bytes": template["sizeBytes"],
+                "placeholder_count": template["placeholderCount"],
+            }
+            await _audit(
+                audit,
+                user,
+                "DOCUMENT_TEMPLATE_UPLOADED",
+                target=f"document_template:{template['id']}",
+                details=details,
+                session=tx,
+                fail_closed=True,
+            )
     except DocumentError as exc:
+        remove_stored_file(storage_path)
         await _audit(
             audit,
             user,
@@ -131,20 +172,9 @@ async def upload_template(
             outcome="FAILURE",
         )
         raise WorkflowError(exc.status_code, exc.code, exc.message) from None
-    details = {
-        "template_id": template["id"],
-        "scope": template["scope"],
-        "format": template["format"],
-        "size_bytes": template["sizeBytes"],
-        "placeholder_count": template["placeholderCount"],
-    }
-    await _audit(
-        audit,
-        user,
-        "DOCUMENT_TEMPLATE_UPLOADED",
-        target=f"document_template:{template['id']}",
-        details=details,
-    )
+    except Exception:
+        remove_stored_file(storage_path)
+        raise
     return _payload({"template": template}, status=201)
 
 
@@ -154,23 +184,31 @@ async def delete_template(
     user: CurrentUser = Depends(require_permission(EDIT_DOCUMENTS)),
     audit: AuditLogger = Depends(get_audit),
     context: WorkflowContext = Depends(get_workflow_context),
+    db: Database = Depends(get_document_database),
 ):
     try:
-        template = await context.document_service.delete_template(template_id, user)
+        async with db.transaction() as tx:
+            template = await context.document_service.delete_template(
+                template_id, user, session=tx, remove_file=False
+            )
+            storage_path = str(template.get("storagePath") or "")
+            await _audit(
+                audit,
+                user,
+                "DOCUMENT_TEMPLATE_DELETED",
+                target=f"document_template:{template_id}",
+                details={
+                    "template_id": template_id,
+                    "scope": template.get("scope"),
+                    "format": template.get("format"),
+                    "size_bytes": template.get("sizeBytes", 0),
+                },
+                session=tx,
+                fail_closed=True,
+            )
     except DocumentError as exc:
         raise WorkflowError(exc.status_code, exc.code, exc.message) from None
-    await _audit(
-        audit,
-        user,
-        "DOCUMENT_TEMPLATE_DELETED",
-        target=f"document_template:{template_id}",
-        details={
-            "template_id": template_id,
-            "scope": template.get("scope"),
-            "format": template.get("format"),
-            "size_bytes": template.get("sizeBytes", 0),
-        },
-    )
+    remove_stored_file(storage_path)
     return _payload({"deleted": True, "templateId": template_id})
 
 
@@ -180,15 +218,37 @@ async def test_generate(
     user: CurrentUser = Depends(require_permission(EDIT_DOCUMENTS)),
     audit: AuditLogger = Depends(get_audit),
     context: WorkflowContext = Depends(get_workflow_context),
+    db: Database = Depends(get_document_database),
 ):
+    storage_path = ""
     try:
-        document = await context.document_service.test_generate(
-            user,
-            template_id=body.templateId,
-            values=body.values,
-            name=body.name,
-        )
+        async with db.transaction() as tx:
+            document = await context.document_service.test_generate(
+                user,
+                template_id=body.templateId,
+                values=body.values,
+                name=body.name,
+                session=tx,
+            )
+            storage_path = str(document.get("storagePath") or "")
+            await _audit(
+                audit,
+                user,
+                "DOCUMENT_GENERATED",
+                target=f"generated_document:{document['id']}",
+                details={
+                    "document_id": document["id"],
+                    "template_id": body.templateId,
+                    "scope": document["scope"],
+                    "format": document["format"],
+                    "size_bytes": document["sizeBytes"],
+                    "placeholder_count": document["placeholderCount"],
+                },
+                session=tx,
+                fail_closed=True,
+            )
     except DocumentError as exc:
+        remove_stored_file(storage_path)
         await _audit(
             audit,
             user,
@@ -198,21 +258,39 @@ async def test_generate(
             outcome="FAILURE",
         )
         raise WorkflowError(exc.status_code, exc.code, exc.message) from None
+    except Exception:
+        remove_stored_file(storage_path)
+        raise
+    return _payload({"document": document}, status=201)
+
+
+@router.get("/templates/{template_id}/preview")
+async def preview_template_document(
+    template_id: str,
+    user: CurrentUser = Depends(require_permission(READ_DOCUMENTS)),
+    audit: AuditLogger = Depends(get_audit),
+    context: WorkflowContext = Depends(get_workflow_context),
+):
+    try:
+        preview = await context.document_service.preview_template(template_id, user)
+    except DocumentError as exc:
+        raise WorkflowError(exc.status_code, exc.code, exc.message) from None
     await _audit(
         audit,
         user,
-        "DOCUMENT_GENERATED",
-        target=f"generated_document:{document['id']}",
+        "DOCUMENT_PREVIEWED",
+        target=f"document_template:{template_id}",
         details={
-            "document_id": document["id"],
-            "template_id": body.templateId,
-            "scope": document["scope"],
-            "format": document["format"],
-            "size_bytes": document["sizeBytes"],
-            "placeholder_count": document["placeholderCount"],
+            # A template preview has no generated document id; the target
+            # distinguishes document templates from generated documents.
+            "document_id": template_id,
+            "template_id": template_id,
+            "scope": preview.get("scope"),
+            "format": preview.get("format"),
+            "size_bytes": preview.get("sizeBytes", 0),
         },
     )
-    return _payload({"document": document}, status=201)
+    return _payload({"preview": preview})
 
 
 @router.get("/generated/{document_id}/preview")
@@ -249,24 +327,32 @@ async def delete_generated_document(
     user: CurrentUser = Depends(require_permission(EDIT_DOCUMENTS)),
     audit: AuditLogger = Depends(get_audit),
     context: WorkflowContext = Depends(get_workflow_context),
+    db: Database = Depends(get_document_database),
 ):
     try:
-        document = await context.document_service.delete_generated(document_id, user)
+        async with db.transaction() as tx:
+            document = await context.document_service.delete_generated(
+                document_id, user, session=tx, remove_file=False
+            )
+            storage_path = str(document.get("storagePath") or "")
+            await _audit(
+                audit,
+                user,
+                "DOCUMENT_DELETED",
+                target=f"generated_document:{document_id}",
+                details={
+                    "document_id": document_id,
+                    "template_id": document.get("templateId"),
+                    "scope": document.get("scope"),
+                    "format": document.get("format"),
+                    "size_bytes": document.get("sizeBytes", 0),
+                },
+                session=tx,
+                fail_closed=True,
+            )
     except DocumentError as exc:
         raise WorkflowError(exc.status_code, exc.code, exc.message) from None
-    await _audit(
-        audit,
-        user,
-        "DOCUMENT_DELETED",
-        target=f"generated_document:{document_id}",
-        details={
-            "document_id": document_id,
-            "template_id": document.get("templateId"),
-            "scope": document.get("scope"),
-            "format": document.get("format"),
-            "size_bytes": document.get("sizeBytes", 0),
-        },
-    )
+    remove_stored_file(storage_path)
     return _payload({"deleted": True, "documentId": document_id})
 
 

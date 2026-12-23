@@ -85,11 +85,10 @@ def _extraction(*, missing: list[str] | None = None, question: str | None = None
 @pytest.fixture
 def extracted(monkeypatch):
     """Patch the extraction call; the value can be swapped per test."""
-    state = {"result": _extraction(), "calls": 0, "wanted": None}
+    state = {"result": _extraction(), "calls": 0}
 
-    async def fake_extract(text, llm, *, wanted_fields=None):
+    async def fake_extract(text, llm):
         state["calls"] += 1
-        state["wanted"] = wanted_fields
         result = state["result"]
         if isinstance(result, Exception):
             raise result
@@ -347,7 +346,7 @@ async def test_attachment_metadata_reaches_matching(extracted):
 
 
 @pytest.mark.anyio
-async def test_a_match_with_an_attachment_reads_the_validated_fields(extracted):
+async def test_a_match_with_an_attachment_does_not_extract_removed_validation_fields(extracted):
     instances = _Instances()
     message = _attachment_message(body=".")
 
@@ -361,9 +360,8 @@ async def test_a_match_with_an_attachment_reads_the_validated_fields(extracted):
     )
 
     assert result["status"] == "STARTED"
-    assert extracted["calls"] == 1
-    assert extracted["wanted"] == ["location", "leave_end_date"]
-    assert instances.calls[0]["case_input"]["location"] == "Jalan Ampang"
+    assert extracted["calls"] == 0
+    assert "location" not in instances.calls[0]["case_input"]
 
 
 @pytest.mark.anyio
@@ -434,7 +432,7 @@ async def test_an_active_draft_is_refused(extracted):
 
 
 # ---------------------------------------------------------------------------
-# A MATCH reads the fields its template validates from this request
+# A MATCH never extracts removed Validation Check fields
 # ---------------------------------------------------------------------------
 
 MATCH_DECISION = {
@@ -454,14 +452,7 @@ class _MatchingTemplates:
 
     def __init__(self, steps=None, *, missing: bool = False) -> None:
         self._steps = (
-            [
-                {"id": "s1", "type": "review", "config": {}},
-                {
-                    "id": "s2",
-                    "type": "validation",
-                    "config": {"requiredFields": ["location", "leave_end_date", "location"]},
-                },
-            ]
+            [{"id": "s1", "type": "notification", "config": {}}]
             if steps is None
             else steps
         )
@@ -479,41 +470,18 @@ class _MatchingTemplates:
 
 
 @pytest.mark.anyio
-async def test_a_match_reads_the_fields_its_template_validates(extracted):
+async def test_a_match_does_not_extract_removed_validation_fields(extracted):
     instances = _Instances()
 
     result = await _start(_MatchingTemplates(), instances)
 
     assert result["status"] == "STARTED"
     assert result["drafted"] is False
-    # The model is told the exact names the validation step checks, once each.
-    assert extracted["wanted"] == ["location", "leave_end_date"]
+    assert extracted["calls"] == 0
     case_input = instances.calls[0]["case_input"]
-    assert case_input["location"] == "Jalan Ampang"
-    # The message itself is never replaced by a fact.
+    assert "location" not in case_input
     assert case_input["subject"] == "Permit"
     assert case_input["source"] == "GMAIL"
-
-
-@pytest.mark.anyio
-async def test_a_match_without_a_validation_step_does_not_read_the_request(extracted):
-    instances = _Instances()
-
-    await _start(_MatchingTemplates(steps=[{"id": "s1", "type": "review", "config": {}}]), instances)
-
-    assert extracted["calls"] == 0
-    assert "location" not in instances.calls[0]["case_input"]
-
-
-@pytest.mark.anyio
-async def test_a_match_still_starts_when_the_request_cannot_be_read(extracted):
-    extracted["result"] = LlmUnavailable("OLLAMA_UNAVAILABLE")
-    instances = _Instances()
-
-    result = await _start(_MatchingTemplates(), instances)
-
-    assert result["status"] == "STARTED"
-    assert "location" not in instances.calls[0]["case_input"]
 
 
 @pytest.mark.anyio
@@ -524,26 +492,6 @@ async def test_a_match_without_request_llm_keeps_the_plain_input(extracted):
 
     assert extracted["calls"] == 0
     assert set(instances.calls[0]["case_input"]) == {"subject", "message", "source"}
-
-
-def test_required_fields_reads_every_validation_step_once():
-    steps = [
-        {"type": "validation", "config": {"requiredFields": ["a", " b ", ""]}},
-        {"type": "review", "config": {"requiredFields": ["ignored"]}},
-        {"type": "validation", "config": {"requiredFields": ["b", "c"]}},
-        {"type": "validation"},
-    ]
-
-    assert request_flow.required_fields(steps) == ["a", "b", "c"]
-
-
-def test_the_extraction_prompt_names_the_wanted_fields():
-    from src.ai_intent.extraction import build_extraction_prompt
-
-    prompt = build_extraction_prompt("Saya mohon cuti 2 hari.", ["leave_end_date", "location"])
-    assert "leave_end_date, location" in prompt
-    assert "use exactly that field name" in prompt
-    assert "use exactly that field name" not in build_extraction_prompt("Saya mohon cuti 2 hari.")
 
 
 # ---------------------------------------------------------------------------

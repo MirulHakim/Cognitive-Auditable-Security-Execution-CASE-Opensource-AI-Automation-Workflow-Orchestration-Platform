@@ -1,5 +1,9 @@
 # C4.4 — Phase 0 Baseline Review (read-only)
 
+> **Historical note (2026-12-22):** this baseline describes the system before the
+> `Validation Check` (`validation`) and `Human Review` (`review`) workflow steps were
+> removed. Those steps are no longer available; see [`PHASE6_NODE_REMOVAL.md`](PHASE6_NODE_REMOVAL.md).
+
 **Date:** 2026-12-13
 **Branch:** `feature/ai-intent-2`
 **HEAD:** `75c6ccd8 Merge pull request #77 from MirulHakim/feature/ai-intent-2`

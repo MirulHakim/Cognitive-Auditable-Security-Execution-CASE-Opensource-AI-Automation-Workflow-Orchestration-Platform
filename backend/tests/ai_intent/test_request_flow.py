@@ -90,7 +90,7 @@ def _template(
         "name": name,
         "version": 1,
         "steps": [
-            {"id": "s1", "name": "Review invoice", "type": "review", "description": "Check it"}
+            {"id": "s1", "name": "Notify finance", "type": "notification", "description": "Record a simulated notice"}
         ],
         "isActive": active,
         "reviewStatus": status,
@@ -353,7 +353,7 @@ def test_ai_content_audit_uses_hash_and_counts_not_the_text():
         "result": {"text": "", "usedAi": False, "degraded": True},
     }
     assert ai_content_details(degraded) is None
-    assert ai_content_details({"stepId": "s2", "stepType": "review", "status": "COMPLETED"}) is None
+    assert ai_content_details({"stepId": "s2", "stepType": "notification", "status": "COMPLETED"}) is None
 
 
 def test_a_document_step_records_the_hash_of_the_ai_payload():

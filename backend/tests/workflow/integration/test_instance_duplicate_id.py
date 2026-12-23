@@ -28,7 +28,7 @@ async def _other_approved_template(stack, user) -> dict:
     created = await stack.template_service.create(
         "Second refund request",
         [
-            WorkflowStep(id="review-1", name="Review the case", type="review"),
+            WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
             WorkflowStep(id="ai-1", name="Summarise", type="llm_agent"),
         ],
         user,

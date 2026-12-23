@@ -18,7 +18,7 @@ from src.workflow.schemas import (
 )
 
 STEPS = [
-    {"id": "review-1", "name": "Review", "type": "review", "config": {}},
+    {"id": "notify-1", "name": "Notify", "type": "notification", "config": {}},
     {"id": "doc-1", "name": "Write", "type": "document", "config": {"title": "Letter"}},
     {
         "id": "send-1",
@@ -32,7 +32,7 @@ STEPS = [
 def test_a_valid_create_request_is_accepted() -> None:
     request = CreateTemplateRequest.model_validate({"name": "Case", "steps": STEPS})
 
-    assert [step.type for step in request.steps] == ["review", "document", "gmail"]
+    assert [step.type for step in request.steps] == ["notification", "document", "gmail"]
     # The document node's catalogue default is overlaid with what was sent.
     assert request.steps[1].effective_config()["title"] == "Letter"
     # develop's document node now describes its output with outputFormat.
@@ -45,7 +45,7 @@ def test_a_valid_create_request_is_accepted() -> None:
         {"name": "Case"},  # no steps at all
         {"name": "Case", "steps": []},  # empty step list
         {"name": "Case", "steps": STEPS, "owner": "someone"},  # unknown field
-        {"name": "Case", "steps": [{"id": "", "name": "x", "type": "review"}]},  # blank id
+        {"name": "Case", "steps": [{"id": "", "name": "x", "type": "notification"}]},  # blank id
     ],
 )
 def test_a_malformed_create_request_is_refused(payload) -> None:
@@ -85,8 +85,8 @@ def test_the_request_cannot_carry_an_approval_step() -> None:
 
 
 def test_creation_rules_accept_any_opening_step() -> None:
-    # `review-first` is gone: the engine's approval gates already stop every
-    # run for a person, so a workflow may open with any step.
+    # The engine's approval gates already stop every run for a person, so a
+    # workflow may open with any supported step.
     issues = validate_business_rules(
         "Document first",
         [
@@ -107,14 +107,14 @@ def test_creation_rules_refuse_a_terminal_step_that_is_not_last() -> None:
     issues = validate_business_rules(
         "Terminal first",
         [
-            {"id": "review-1", "name": "Review", "type": "review", "config": {}},
+            {"id": "notify-1", "name": "Notify", "type": "notification", "config": {}},
             {
                 "id": "send-1",
                 "name": "Send",
                 "type": "gmail",
                 "config": {"emailRecipient": "ops@example.com"},
             },
-            {"id": "review-2", "name": "Second review", "type": "review", "config": {}},
+            {"id": "notify-2", "name": "Second notice", "type": "notification", "config": {}},
         ],
     )
 
@@ -125,8 +125,8 @@ def test_creation_rules_refuse_two_steps_with_the_same_id() -> None:
     issues = validate_business_rules(
         "Duplicated ids",
         [
-            {"id": "review-1", "name": "Review", "type": "review", "config": {}},
-            {"id": "review-1", "name": "Review again", "type": "review", "config": {}},
+            {"id": "notify-1", "name": "Notify", "type": "notification", "config": {}},
+            {"id": "notify-1", "name": "Notify again", "type": "notification", "config": {}},
         ],
     )
 
@@ -135,7 +135,7 @@ def test_creation_rules_refuse_two_steps_with_the_same_id() -> None:
 
 def test_creation_rules_refuse_more_steps_than_the_limit() -> None:
     steps = [
-        {"id": f"review-{index}", "name": "Review", "type": "review", "config": {}}
+        {"id": f"notify-{index}", "name": "Notify", "type": "notification", "config": {}}
         for index in range(3)
     ]
     issues = validate_business_rules("Too many", steps, max_steps=2)
@@ -146,7 +146,7 @@ def test_creation_rules_refuse_more_steps_than_the_limit() -> None:
 def test_a_manual_gmail_step_needs_a_usable_recipient() -> None:
     def steps(recipient: str) -> list[dict]:
         return [
-            {"id": "review-1", "name": "Review", "type": "review", "config": {}},
+            {"id": "notify-1", "name": "Notify", "type": "notification", "config": {}},
             {
                 "id": "send-1",
                 "name": "Send",
@@ -168,7 +168,7 @@ def test_an_ai_gmail_step_names_its_recipient_at_run_time() -> None:
     issues = validate_business_rules(
         "Case",
         [
-            {"id": "review-1", "name": "Review", "type": "review", "config": {}},
+            {"id": "notify-1", "name": "Notify", "type": "notification", "config": {}},
             {
                 "id": "send-1",
                 "name": "Send",
@@ -185,7 +185,7 @@ def test_a_starter_has_to_be_the_first_step() -> None:
     issues = validate_business_rules(
         "Starter late",
         [
-            {"id": "review-1", "name": "Review", "type": "review", "config": {}},
+            {"id": "notify-1", "name": "Notify", "type": "notification", "config": {}},
             {"id": "hook-1", "name": "Webhook", "type": "trigger_webhook", "config": {}},
         ],
     )

@@ -27,12 +27,15 @@ async def _approved(stack, user, steps, name="Failure case"):
 
 def _failing_steps() -> list[WorkflowStep]:
     return [
-        WorkflowStep(id="review-1", name="Review", type="review"),
+        WorkflowStep(id="notice-1", name="Notify", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
-            id="check-1",
-            name="Check the details",
-            type="validation",
-            config={"requiredFields": ["complainant"]},
+            id="doc-1",
+            name="Write the report",
+            type="document",
+            config={
+                "title": "Report",
+                "templateId": "00000000-0000-0000-0000-000000000001",
+            },
         ),
         WorkflowStep(
             id="send-1",
@@ -61,10 +64,10 @@ async def test_a_failing_step_fails_the_run_and_is_logged_once(
 
     assert detail["instance"]["status"] == "FAILED"
     assert detail["instance"]["finalStatus"] == "FAILED"
-    assert detail["instance"]["failureCode"] == "VALIDATION_FAILED"
+    assert detail["instance"]["failureCode"] == "DOCUMENT_SERVICE_UNAVAILABLE"
     runs = {run["stepId"]: run["status"] for run in detail["stepRuns"]}
-    assert runs["review-1"] == "COMPLETED"
-    assert runs["check-1"] == "FAILED"
+    assert runs["notice-1"] == "COMPLETED"
+    assert runs["doc-1"] == "FAILED"
     # A failed step never reaches the terminal connector.
     assert "send-1" not in runs
 

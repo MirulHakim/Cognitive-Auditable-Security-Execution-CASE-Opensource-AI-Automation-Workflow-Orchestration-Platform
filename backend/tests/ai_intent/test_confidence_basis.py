@@ -35,13 +35,13 @@ class _StubLlm:
         return "stub text"
 
 
-def _template(template_id: str, name: str, step_name: str = "Review the case") -> dict:
+def _template(template_id: str, name: str, step_name: str = "Notify the case") -> dict:
     return {
         "templateId": template_id,
         "name": name,
         "version": 1,
         "steps": [
-            {"id": "s1", "name": step_name, "type": "review", "description": ""}
+            {"id": "s1", "name": step_name, "type": "notification", "description": ""}
         ],
         "isActive": True,
         "reviewStatus": "APPROVED",

@@ -376,7 +376,7 @@ def approver() -> CurrentUser:
 
 def _steps() -> list[WorkflowStep]:
     return [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Process the refund request", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(id="ai-1", name="Summarise", type="llm_agent", config={"instruction": "Summarise the case."}),
         WorkflowStep(id="send-1", name="Send the outcome", type="gmail", config={"emailRecipient": "a@example.com"}),
     ]

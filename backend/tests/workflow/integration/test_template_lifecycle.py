@@ -26,7 +26,7 @@ A = AuditAction
 
 def _steps() -> list[WorkflowStep]:
     return [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="doc-1",
             name="Write the letter",
@@ -144,7 +144,7 @@ async def test_a_manual_template_is_persisted_pending_inactive_and_version_1(
     assert template["createdBy"] == user.user_id
     assert template["reviewedBy"] is None
     assert len(template["templateHash"]) == 64
-    assert [step["id"] for step in template["steps"]] == ["review-1", "doc-1", "send-1"]
+    assert [step["id"] for step in template["steps"]] == ["notice-1", "doc-1", "send-1"]
 
     rows = await _fetch(
         db,
@@ -189,7 +189,7 @@ async def test_a_manual_template_is_edited_while_pending_then_approved_and_activ
 
     # A PENDING manual template may still change; the change keeps it PENDING.
     changed = _steps()
-    changed[0] = WorkflowStep(id="review-1", name="Review twice", type="review")
+    changed[0] = WorkflowStep(id="notice-1", name="Notify twice", type="logic_condition", config={"expression": "subject != ''"})
     edited = await stack.template_service.update(
         template_id, UpdateTemplateRequest(steps=changed), user
     )
@@ -363,10 +363,11 @@ class _DraftLlm:
         "name": "AI leave reply",
         "steps": [
             {
-                "id": "review-1",
-                "name": "Review the leave request",
-                "type": "review",
+                "id": "notice-1",
+                "name": "Notify the requester",
+                "type": "notification",
                 "description": "",
+                "config": {},
                 "config": {},
             },
             {
@@ -488,7 +489,7 @@ async def test_an_ai_drafted_template_stays_pending_inactive_until_approved(
     )
     assert template_id not in {item["templateId"] for item in candidates}
     preview = await _chooser(stack, db, template_id).preview(
-        "Review the case and send the decision"
+        "Notify the case and send the decision"
     )
     # Even when the model names it, a PENDING draft is never the selection.
     assert preview.get("templateId") != template_id
@@ -505,7 +506,7 @@ async def test_an_ai_drafted_template_stays_pending_inactive_until_approved(
     assert approved["reviewStatus"] == "APPROVED"
     assert approved["isActive"] is True
     matched = await _chooser(stack, db, template_id).preview(
-        "Review the case and send the decision"
+        "Notify the case and send the decision"
     )
     assert matched["matched"] is True
     assert matched["templateId"] == template_id
@@ -540,7 +541,7 @@ async def test_deactivation_removes_a_template_from_matching_and_from_new_runs(
     )
     assert template_id not in {item["templateId"] for item in candidates}
     preview = await _chooser(stack, db, template_id).preview(
-        "Review the case and send the decision"
+        "Notify the case and send the decision"
     )
     # Even when the model names it, an inactive template is never selected.
     assert preview.get("templateId") != template_id

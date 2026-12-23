@@ -69,7 +69,7 @@ async def test_a_restart_resumes_the_paused_gate(
     assert result["instance"]["cursorIndex"] == 2
     assert {run["stepId"] for run in result["stepRuns"]} >= {
         "gate_1",
-        "review-1",
+        "notice-1",
         "ai-1",
     }
 

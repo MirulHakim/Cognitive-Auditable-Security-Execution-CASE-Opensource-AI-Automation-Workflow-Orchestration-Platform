@@ -39,8 +39,8 @@ class _UpdatableTemplates:
             "steps": [
                 {
                     "id": "s1",
-                    "name": "Review",
-                    "type": "review",
+                    "name": "Notify",
+                    "type": "notification",
                     "description": "",
                     "config": {},
                 }
@@ -100,7 +100,7 @@ def _user() -> CurrentUser:
 
 
 def _steps() -> list[WorkflowStep]:
-    return [WorkflowStep(id="s1", name="Review", type="review")]
+    return [WorkflowStep(id="s1", name="Notify", type="notification")]
 
 
 def test_every_new_template_starts_pending() -> None:
@@ -182,7 +182,7 @@ async def test_an_invalid_manual_template_is_refused_at_save() -> None:
     service = TemplateService(_Db(), repository, _Llm())  # type: ignore[arg-type]
     # A terminal send with another step after it breaks the workflow rules.
     steps = [
-        WorkflowStep(id="s1", name="Review", type="review"),
+        WorkflowStep(id="s1", name="Notify", type="notification"),
         WorkflowStep(id="s2", name="Send", type="gmail", config={"recipientMode": "manual"}),
         WorkflowStep(id="s3", name="Notify", type="notification"),
     ]

@@ -74,7 +74,7 @@ def _template(template_id: str = "t-1", name: str = "Invoice payment approval") 
         "templateId": template_id,
         "name": name,
         "version": 1,
-        "steps": [{"id": "s1", "name": "Review invoice", "type": "review", "description": ""}],
+        "steps": [{"id": "s1", "name": "Notify finance", "type": "notification", "description": ""}],
         "isActive": True,
         "reviewStatus": "APPROVED",
         "templateHash": HASH,

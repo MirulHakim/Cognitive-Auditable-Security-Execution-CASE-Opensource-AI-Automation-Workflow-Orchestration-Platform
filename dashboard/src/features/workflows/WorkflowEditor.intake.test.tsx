@@ -38,7 +38,7 @@ describe("File intake under an AI step", () => {
   it("keeps side ports on other manual steps", () => {
     render(
       <ManualStepNode
-        node={{ id: "rv-1", type: "review", position: { x: 0, y: 0 }, config: {} }}
+        node={{ id: "rv-1", type: "notification", position: { x: 0, y: 0 }, config: {} }}
         scale={1}
         onUpdatePosition={vi.fn()}
         onStartConnection={vi.fn()}
@@ -57,13 +57,13 @@ describe("File intake under an AI step", () => {
         { fromNodeId: "ai-1", fromPort: "output", toNodeId: "mail-1", toPort: "input" },
       ],
     });
-    const review = step("rv-1", "review", 0, {
+    const notice = step("rv-1", "notification", 0, {
       __outgoing: [{ fromNodeId: "rv-1", fromPort: "output", toNodeId: "ai-1", toPort: "input" }],
     });
     const intake = step("in-1", "intake", 600, { acceptedFileTypes: ["pdf"] });
     const mail = step("mail-1", "gmail", 900);
 
-    const graph = graphFromTemplate(template([review, ai, intake, mail]));
+    const graph = graphFromTemplate(template([notice, ai, intake, mail]));
     const wire = graph.edges.find((edge) => edge.toNodeId === "ai-1" && edge.toPort === "data");
     expect(wire).toMatchObject({ fromNodeId: "in-1", fromPort: "tool" });
 

@@ -351,7 +351,7 @@ async def test_an_llm_agent_step_marks_its_case_data_untrusted() -> None:
 
 @pytest.mark.anyio
 async def test_both_document_engine_calls_mark_data_untrusted() -> None:
-    llm = _PromptLlm({"title": "t", "content": "c"})
+    llm = _PromptLlm({"title": "t", "content": "c", "summary": "s"})
     context = {"case": {"message": INJECTION}}
 
     await synthesize_custom_payload(llm, "DOCX", context, None)

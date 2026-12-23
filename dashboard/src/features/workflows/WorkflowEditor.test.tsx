@@ -53,9 +53,9 @@ function template(overrides: Partial<Template> = {}): Template {
     version: 1,
     steps: [
       {
-        id: "review-1",
-        name: "Review the case",
-        type: "review",
+        id: "notice-1",
+        name: "Notify the case",
+        type: "notification",
         description: "",
         config: {},
         position: { x: 80, y: 80 },
@@ -360,9 +360,9 @@ describe("IF/ELSE save and reload", () => {
       isActive: false,
       steps: [
         {
-          id: "review-1",
-          name: "Review the case",
-          type: "review",
+          id: "notice-1",
+          name: "Notify the case",
+          type: "notification",
           description: "",
           config: {},
           position: { x: 80, y: 80 },
@@ -400,9 +400,9 @@ describe("IF/ELSE save and reload", () => {
       isActive: false,
       steps: [
         {
-          id: "review-1",
-          name: "Review the case",
-          type: "review",
+          id: "notice-1",
+          name: "Notify the case",
+          type: "notification",
           description: "",
           config: {},
           position: { x: 80, y: 80 },
@@ -427,15 +427,44 @@ describe("IF/ELSE save and reload", () => {
 });
 
 describe("hidden palette nodes in an existing template", () => {
+  it("blocks an existing template with removed nodes and saves nothing", async () => {
+    const legacy = template({
+      reviewStatus: "PENDING",
+      isActive: false,
+      steps: [
+        {
+          id: "check-1",
+          name: "Validate the details",
+          type: "validation",
+          description: "",
+          config: { requiredFields: ["location"] },
+          position: { x: 80, y: 80 },
+        },
+      ] as unknown as Template["steps"],
+    });
+    api.getTemplate.mockResolvedValue(legacy);
+    const user = userEvent.setup();
+
+    render(<WorkflowEditor workflowId="t-1" onBack={vi.fn()} />);
+
+    expect(
+      await screen.findByText(/contains a removed workflow step/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/contains a removed workflow step \(Validation Check\)/i)).toBeInTheDocument();
+    expect(screen.queryByText("Validate the details")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(api.updateTemplate).not.toHaveBeenCalled();
+  });
+
   it("keeps http_request and db_query readable and saves them unchanged", async () => {
     const legacy = template({
       reviewStatus: "PENDING",
       isActive: false,
       steps: [
         {
-          id: "review-1",
-          name: "Review the case",
-          type: "review",
+          id: "notice-1",
+          name: "Notify the case",
+          type: "notification",
           description: "",
           config: {},
           position: { x: 80, y: 80 },
@@ -501,9 +530,9 @@ describe("hidden palette nodes in an existing template", () => {
           position: { x: 80, y: 80 },
         },
         {
-          id: "review-1",
-          name: "Review the case",
-          type: "review",
+          id: "notice-1",
+          name: "Notify the case",
+          type: "notification",
           description: "",
           config: {},
           position: { x: 80, y: 260 },
@@ -532,9 +561,9 @@ describe("hidden palette nodes in an existing template", () => {
       isActive: false,
       steps: [
         {
-          id: "review-1",
-          name: "Review the case",
-          type: "review",
+          id: "notice-1",
+          name: "Notify the case",
+          type: "notification",
           description: "",
           config: {},
           position: { x: 80, y: 80 },
@@ -582,9 +611,9 @@ describe("hidden palette nodes in an existing template", () => {
           position: { x: 80, y: 80 },
         },
         {
-          id: "review-1",
-          name: "Review the case",
-          type: "review",
+          id: "notice-1",
+          name: "Notify the case",
+          type: "notification",
           description: "",
           config: {},
           position: { x: 80, y: 260 },
@@ -623,9 +652,9 @@ describe("File Intake sample documents", () => {
       isActive: false,
       steps: [
         {
-          id: "review-1",
-          name: "Review the case",
-          type: "review",
+          id: "notice-1",
+          name: "Notify the case",
+          type: "notification",
           description: "",
           config: {},
           position: { x: 80, y: 80 },
@@ -680,9 +709,9 @@ describe("File Intake sample documents", () => {
         isActive: false,
         steps: [
           {
-            id: "review-1",
-            name: "Review the case",
-            type: "review",
+            id: "notice-1",
+            name: "Notify the case",
+            type: "notification",
             description: "",
             config: {},
             position: { x: 80, y: 80 },
@@ -718,7 +747,7 @@ describe("WorkflowEditor working copy (Gate 1)", () => {
   // Annotated so `renderRun` accepts any step type; without it the parameter
   // type is inferred from these three steps and a document step is rejected.
   const aiDraft: Template["steps"] = [
-    { id: "step-1", name: "Review", type: "review" as const, description: "", config: {} },
+    { id: "step-1", name: "Review", type: "notification" as const, description: "", config: {} },
     {
       id: "step-2",
       name: "Summarise",
@@ -796,5 +825,36 @@ describe("WorkflowEditor working copy (Gate 1)", () => {
 
     expect(saved.map((step) => step.id)).toEqual(["step-1", "step-2", "step-3", "step-4"]);
     expect(saved.every((step) => (step.config.__outgoing ?? []).length === 0)).toBe(true);
+  });
+
+  it("blocks a run working copy that still contains a removed node", async () => {
+    const legacySteps = [
+      {
+        id: "check-1",
+        name: "Old validate step",
+        type: "validation",
+        description: "",
+        config: { requiredFields: ["location"] },
+      },
+    ] as unknown as Template["steps"];
+    render(
+      <WorkflowEditor
+        onBack={vi.fn()}
+        workingCopy={{
+          instanceId: "i-legacy",
+          name: "Legacy run",
+          steps: legacySteps,
+          revision: 0,
+        }}
+      />,
+    );
+    const user = userEvent.setup();
+
+    expect(
+      await screen.findByText(/contains a removed workflow step \(Validation Check\)/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Old validate step")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Save changes to this run" }));
+    expect(api.updateInstanceSteps).not.toHaveBeenCalled();
   });
 });

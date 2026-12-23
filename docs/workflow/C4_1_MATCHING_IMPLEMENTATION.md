@@ -23,6 +23,11 @@ The matcher now sends the model the workflow's actual step content:
 - output format;
 - safe channel, data source and tool names.
 
+> **Historical note (2026-12-22):** the prompt examples below come from before the removal
+> of the `Validation Check` (`validation`) and `Human Review` (`review`) workflow steps.
+> These two nodes are no longer supported; current drafts use only supported steps and the
+> `llm_agent` step is named **AI Thinker**. See [`PHASE6_NODE_REMOVAL.md`](PHASE6_NODE_REMOVAL.md).
+
 The arbitrary 12-step cap is gone. Every step is kept in order. A soft 24,000-character catalogue budget shortens optional text in fixed stages before shortening step names. It never drops a step or a template. When shortening happens, the prompt says so.
 
 The deterministic fallback changed from flat Jaccard overlap to a weighted F1 score with inverse-document-frequency weights. It uses the request plus the workflow name, step names, types, descriptions, instructions and required fields. It keeps the 0.2 threshold, rejects one-word evidence, and returns an explicit ambiguity when two workflows score within 0.03 of each other.

@@ -259,7 +259,7 @@ const WhitelistView: React.FC = () => {
               placeholder={
                 testChannel === "GMAIL"
                   ? "finance@company.com"
-                  : "123456789 or @ops_bot"
+                  : "123456789 or @alice"
               }
               autoComplete="off"
               className="min-h-11 w-full rounded-lg border border-subtle bg-background px-3 text-sm text-primary placeholder:text-faint focus:border-accent-primary/40 focus:outline-none focus:ring-1 focus:ring-accent-primary/30"

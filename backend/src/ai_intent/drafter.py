@@ -102,10 +102,10 @@ def clarify_question(prompt: str) -> str:
     return CLARIFY_QUESTION_MS if words & _MALAY_MARKERS else CLARIFY_QUESTION
 
 SYSTEM = (
-    "You design audited workflows. The request may be written in English or Malay "
-    "(Bahasa Melayu); understand either and write every name, description and "
-    "config value in English. Answer with JSON only, no prose. Every step must "
-    "carry the complete settings its node type needs to execute."
+    "You are AI Thinker. You design audited workflows. The request may be written "
+    "in English or Malay (Bahasa Melayu); understand either and write every name, "
+    "description and config value in English. Answer with JSON only, no prose. "
+    "Every step must carry the complete settings its node type needs to execute."
 )
 
 CONFIG_RULES = (
@@ -113,10 +113,9 @@ CONFIG_RULES = (
     "type needs; an empty config is never executable. Requirements per type:\n"
     "- llm_agent / agent_react: \"instruction\" saying what the AI must do for this "
     "case (required).\n"
-    "- document: \"title\" and \"outputFormat\" (DOCX, XLSX, PDF or JSON).\n"
+    "- document: \"title\" and \"outputFormat\" (DOCX, XLSX, PDF, JSON, HTML, CSV or PPTX).\n"
     "- intake: \"acceptedFileTypes\".\n"
     "- notification: \"channel\" (email or telegram).\n"
-    "- validation: \"requiredFields\".\n"
     "- logic_condition: \"expression\".\n"
     "- db_query: \"table\" and \"filterColumn\".\n"
     "- document_reader: \"instruction\".\n"
@@ -126,7 +125,13 @@ CONFIG_RULES = (
     "give the \"emailRecipient\" (or \"telegramChatId\") the request states; if "
     "the request states none, use \"ai\" and never invent one.\n"
     "Never invent a recipient, endpoint, template id, credential or other "
-    "operational value. Never add an approval or decision gate as a step."
+    "operational value. Never add an approval or decision gate as a step. "
+    "Validation Check and Human Review are not supported workflow steps: never "
+    "generate them or any alias such as validation_check, check_details, "
+    "human_review or review. If the request requires either one, do not replace "
+    "it silently. Return needsClarification with a clear explanation that the "
+    "step is no longer supported, and ask how the user wants to proceed using "
+    "supported steps. Gate 1 and Gate 2 still require human approval."
 )
 
 
@@ -148,7 +153,10 @@ The request may be in English or Malay (Bahasa Melayu).
 
 Rules: use only the allowed node types above; never add an approval or decision
 gate as a step (the two approval gates are built into the engine); a trigger may
-only be first and at most one; gmail/telegram must be last. Use only case details the request actually states;
+only be first and at most one; gmail/telegram must be last. Validation Check and
+Human Review are removed and are not supported steps; if the request needs one,
+return needsClarification and explain the limitation instead of generating it or
+silently replacing it. Use only case details the request actually states;
 never invent a name, amount, date, recipient, endpoint or template id.
 
 {CONFIG_RULES}

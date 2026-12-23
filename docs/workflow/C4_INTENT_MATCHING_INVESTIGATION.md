@@ -122,6 +122,11 @@ The fallback returns `NO_MATCH` with `reason_code=NO_CONFIDENT_MATCH` when the s
 }
 ```
 
+> **Historical note (2026-12-22):** this investigation predates the removal of the
+> `Validation Check` (`validation`) and `Human Review` (`review`) workflow steps shown in
+> the example steps below. They are no longer supported workflow steps; the `llm_agent`
+> step is named **AI Thinker**. See [`PHASE6_NODE_REMOVAL.md`](PHASE6_NODE_REMOVAL.md).
+
 | Requested information | Sent to the model? | Notes |
 |---|---|---|
 | Workflow name | **Yes** | `name` |

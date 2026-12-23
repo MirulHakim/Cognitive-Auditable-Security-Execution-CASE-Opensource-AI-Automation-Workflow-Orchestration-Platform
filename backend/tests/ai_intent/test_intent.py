@@ -41,7 +41,7 @@ def _template(name: str, steps=None, active=True):
         "templateId": "t-1",
         "name": name,
         "version": 1,
-        "steps": steps or [{"id": "s", "name": "Review", "type": "review", "description": ""}],
+        "steps": steps or [{"id": "s", "name": "Notify", "type": "notification", "description": ""}],
         "isActive": active,
         "templateHash": HASH,
     }

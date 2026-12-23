@@ -43,6 +43,7 @@ import csv
 import io
 import math
 import os
+import re
 import threading
 import zipfile
 from contextlib import contextmanager
@@ -600,6 +601,7 @@ def _ocr_scanned_pdf(data: bytes, page_texts: list[str]) -> dict[str, Any]:
         raise FileReadError("PDF_UNREADABLE", "That PDF could not be read.") from None
 
     texts: list[str] = []
+    page_outputs: list[str] = []
     scores: list[float] = []
     language = ""
     requested = ""
@@ -616,6 +618,7 @@ def _ocr_scanned_pdf(data: bytes, page_texts: list[str]) -> dict[str, Any]:
             existing = str(page_texts[index] or "") if index < len(page_texts) else ""
             if existing.strip():
                 texts.append(existing.strip())
+                page_outputs.append(existing.strip())
                 continue
             timeout = 0.0
             if deadline is not None:
@@ -633,9 +636,11 @@ def _ocr_scanned_pdf(data: bytes, page_texts: list[str]) -> dict[str, Any]:
                     "PDF_UNREADABLE", "That PDF could not be read."
                 ) from None
             if pixmap is None:
+                page_outputs.append("")
                 continue
             ocr = _ocr_image(pixmap.tobytes("png"), timeout_seconds=timeout)
             text = str(ocr.get("text") or "").strip()
+            page_outputs.append(text)
             if text:
                 texts.append(text)
             if ocr.get("confidence") is not None:
@@ -651,6 +656,7 @@ def _ocr_scanned_pdf(data: bytes, page_texts: list[str]) -> dict[str, Any]:
 
     return {
         "text": "\n".join(texts),
+        "page_texts": page_outputs,
         "pages": pages,
         "confidence": round(sum(scores) / len(scores), 2) if scores else None,
         "language": language,
@@ -872,12 +878,178 @@ def _read_csv(data: bytes) -> tuple[str, int]:
     return "\n".join(rows), 1
 
 
+_NUMERIC_CELL = re.compile(r"^-?(?:0|[1-9]\d*)(?:\.\d+)?$")
+
+
+def _source_cell(value: Any) -> Any:
+    """A spreadsheet source cell that stays JSON-safe and keeps its type."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else _cell_text(value)
+    return _cell_text(value)
+
+
+def _csv_source_cell(value: str) -> Any:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if _NUMERIC_CELL.match(text):
+        try:
+            number = float(text) if "." in text else int(text)
+        except (ValueError, OverflowError):
+            return _cell_text(value)
+        if isinstance(number, float) and not math.isfinite(number):
+            return _cell_text(value)
+        return number
+    if text.lower() in {"true", "false"}:
+        return text.lower() == "true"
+    return _cell_text(value)
+
+
+def _sheet_name(raw: str, fallback: str) -> str:
+    text = str(raw or "").strip()
+    for char in "[]:*?/\\":
+        text = text.replace(char, "_")
+    text = text[:31].strip().strip("'")
+    return text or fallback
+
+
+def _table_payload(rows: list[list[Any]], name: str) -> dict[str, Any] | None:
+    """Turn raw rows into the bounded XLSX payload shape used by the compiler."""
+    cleaned: list[list[Any]] = []
+    for row in rows:
+        values = list(row)
+        while values and values[-1] in (None, ""):
+            values.pop()
+        if not values or all(value in (None, "") for value in values):
+            continue
+        cleaned.append(values)
+    if not cleaned:
+        return None
+    width = max(len(row) for row in cleaned)
+    header_values = list(cleaned[0]) + [""] * (width - len(cleaned[0]))
+    headers = [
+        _cell_text(value) if value not in (None, "") else f"Column {index + 1}"
+        for index, value in enumerate(header_values)
+    ]
+    data_rows = [
+        [_source_cell(value) for value in row] + [""] * (width - len(row))
+        for row in cleaned[1:]
+    ]
+    return {"name": name, "headers": headers, "rows": data_rows}
+
+
+def _read_xlsx_source(data: bytes) -> dict[str, Any]:
+    """Read workbook sheets as structured headers and rows for XLSX generation."""
+    if _is_encrypted_package(data):
+        raise FileReadError("XLSX_ENCRYPTED", "The Excel workbook is password protected.")
+    _check_ooxml_archive("xlsx", data)
+    try:
+        from openpyxl import load_workbook
+    except Exception:  # pragma: no cover - the dependency ships with the app
+        raise FileReadError(
+            "XLSX_READER_UNAVAILABLE", "Excel reading is not available.", 503
+        ) from None
+    try:
+        workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    except Exception:
+        raise FileReadError("XLSX_UNREADABLE", "That Excel workbook could not be read.") from None
+
+    sheets: list[dict[str, Any]] = []
+    cells = 0
+    try:
+        names = list(workbook.sheetnames)
+        if len(names) > MAX_XLSX_SHEETS:
+            raise FileReadError(
+                "XLSX_TOO_LARGE",
+                f"The workbook has more than {MAX_XLSX_SHEETS} worksheets to convert.",
+                413,
+            )
+        for name in names:
+            try:
+                sheet = workbook[name]
+            except Exception:
+                continue
+            raw_rows: list[list[Any]] = []
+            row_count = 0
+            for row in sheet.iter_rows(values_only=True):
+                row_count += 1
+                if row_count > MAX_XLSX_ROWS_PER_SHEET:
+                    raise FileReadError(
+                        "XLSX_TOO_LARGE",
+                        f"A worksheet has more than {MAX_XLSX_ROWS_PER_SHEET} rows to convert.",
+                        413,
+                    )
+                cells += len(row)
+                if cells > MAX_XLSX_CELLS:
+                    raise FileReadError(
+                        "XLSX_TOO_LARGE",
+                        "The workbook has too many cells to convert.",
+                        413,
+                    )
+                raw_rows.append([_source_cell(value) for value in row])
+            payload = _table_payload(
+                raw_rows, _sheet_name(name, f"Sheet{len(sheets) + 1}")
+            )
+            if payload is not None:
+                sheets.append(payload)
+    finally:
+        try:
+            workbook.close()
+        except Exception:  # pragma: no cover - closing is best effort
+            pass
+
+    if not sheets:
+        raise FileReadError(
+            "NO_READABLE_TEXT", "The workbook has no cell values to read."
+        )
+    return {"title": sheets[0]["name"], "sheets": sheets}
+
+
+def _read_csv_source(data: bytes, file_name: str) -> dict[str, Any]:
+    """Read a CSV file as one structured worksheet for XLSX generation."""
+    raw_rows: list[list[Any]] = []
+    chars = 0
+    try:
+        reader = csv.reader(io.StringIO(_decode_text(data)))
+        for index, row in enumerate(reader):
+            if index >= MAX_TABLE_ROWS:
+                raise FileReadError(
+                    "CSV_TOO_LARGE",
+                    f"The CSV file has more than {MAX_TABLE_ROWS} rows to convert.",
+                    413,
+                )
+            cells = [_csv_source_cell(value) for value in row]
+            chars += sum(len(str(value)) for value in cells)
+            if chars > BUILD_CHAR_BUDGET:
+                raise FileReadError(
+                    "CSV_TOO_LARGE",
+                    "The CSV file has too much data to convert.",
+                    413,
+                )
+            raw_rows.append(cells)
+    except csv.Error:
+        raise FileReadError("CSV_UNREADABLE", "That CSV file could not be read.") from None
+    payload = _table_payload(raw_rows, _sheet_name(Path(file_name).stem, "Sheet1"))
+    if payload is None:
+        raise FileReadError(
+            "NO_READABLE_TEXT", "The CSV file has no rows to read."
+        )
+    return {"title": payload["name"], "sheets": [payload]}
+
+
 def read_upload(
     *,
     file_name: str,
     mime_type: str,
     data: bytes,
     accepted: list[str] | tuple[str, ...] | None = None,
+    include_spreadsheet: bool = False,
 ) -> dict:
     """Return the reading record stored in `step_runs.result`."""
     if not data:
@@ -975,6 +1147,12 @@ def read_upload(
         "truncated": total_chars > len(text),
         "text": text,
     }
+    if include_spreadsheet and kind in {"csv", "xlsx"}:
+        reading["spreadsheet"] = (
+            _read_xlsx_source(data)
+            if kind == "xlsx"
+            else _read_csv_source(data, file_name)
+        )
     if ocr is not None:
         confidence = ocr.get("confidence")
         reading.update(

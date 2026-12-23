@@ -70,13 +70,13 @@ async def test_an_edit_at_gate_1_changes_this_run_only(stack, approved_template,
     instance = detail["instance"]
     assert instance["status"] == "PAUSED" and instance["currentStep"] == "gate_1"
     assert instance["workingCopyRevision"] == 1
-    assert [step["type"] for step in instance["steps"]] == ["review", "llm_agent"]
+    assert [step["type"] for step in instance["steps"]] == ["logic_condition", "llm_agent"]
     assert instance["approvedTemplateHash"] == instance["executedTemplateHash"]
     assert instance["approvedTemplateHash"] != before["approvedTemplateHash"]
 
     # The template itself is untouched.
     template = await stack.template_service.get(approved_template["templateId"])
-    assert [step["type"] for step in template["steps"]] == ["review", "llm_agent", "gmail"]
+    assert [step["type"] for step in template["steps"]] == ["logic_condition", "llm_agent", "gmail"]
 
     rows = await _audit(db, run_id)
     modified = next(row for row in rows if row["action"] == "EXECUTION_TEMPLATE_MODIFIED")

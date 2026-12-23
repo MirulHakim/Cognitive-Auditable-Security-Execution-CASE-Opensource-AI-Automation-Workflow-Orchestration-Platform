@@ -1,0 +1,20 @@
+{
+  "model": "qwen3.5:9b",
+  "request": "Draft a workflow for a staff travel booking request: collect the destination and travel dates, let a manager review, then send the approval by email.",
+  "question": null,
+  "draftReturned": true,
+  "name": "Staff Travel Booking Workflow",
+  "purpose": "Collects travel details from a staff member, allows a manager to review the request, and sends an email notification upon completion.",
+  "stepTypes": [
+    "intake",
+    "review",
+    "notification"
+  ],
+  "unknownStepTypes": [],
+  "forbiddenStepTypes": [],
+  "hasApprovalStep": false,
+  "validationIssues": [],
+  "purposeGrounded": true,
+  "note": "Draft shape only; persistence as PENDING and inactive is verified by tests/ai_intent/test_drafting.py::test_draft_is_created_as_pending_inactive_and_ai_drafted.",
+  "passed": true
+}

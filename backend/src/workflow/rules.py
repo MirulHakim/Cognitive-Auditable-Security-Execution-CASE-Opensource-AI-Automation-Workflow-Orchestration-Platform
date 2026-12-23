@@ -1,9 +1,9 @@
 """Business rules ("can this workflow actually run?").
 
 Structural validation (Pydantic) proves the payload has the right shape. These
-rules decide whether the *workflow* makes sense: a trigger can only open it, an
-approval needs a validation before it, terminal connectors can only close it, and
-each node's settings are complete enough to execute.
+rules decide whether the *workflow* makes sense: a trigger can only open it,
+terminal connectors can only close it, and each node's settings are complete
+enough to execute. Removed workflow nodes are refused explicitly.
 
 Each violation is returned as ``{rule, message, stepId?}`` — the shape the
 dashboard already renders.
@@ -25,6 +25,8 @@ from .schemas import (
     TERMINAL_TYPES,
     TRIGGER_TYPES,
     WorkflowStep,
+    removed_step_kind,
+    removed_step_message,
 )
 
 
@@ -33,6 +35,15 @@ def _violation(rule: str, message: str, step_id: str | None = None) -> dict[str,
     if step_id:
         payload["stepId"] = step_id
     return payload
+
+
+# Destinations supplied by the inbound system at run time. A grounded draft
+# may reference the sender instead of inventing an address.
+SYSTEM_RECIPIENT_PLACEHOLDERS = {
+    "{{sender}}",
+    "{{telegram_chat_id}}",
+    "{{sender_username}}",
+}
 
 
 # Selection grammar: the same safe DSL, but stricter than the legacy reader.
@@ -122,6 +133,18 @@ def validate_business_rules(
                 )
             )
 
+    # --- removed workflow nodes are never available -----------------------
+    for index, kind in enumerate(types):
+        removed = removed_step_kind(kind)
+        if removed:
+            issues.append(
+                _violation(
+                    "removed-node",
+                    removed_step_message(removed),
+                    step_id(steps[index]),
+                )
+            )
+
     # --- where triggers may sit -------------------------------------------
     trigger_positions = [index for index, kind in enumerate(types) if kind in TRIGGER_TYPES]
     if len(trigger_positions) > 1:
@@ -143,9 +166,8 @@ def validate_business_rules(
             )
 
     # --- the opening step --------------------------------------------------
-    # Any step may open a workflow without a starter. The former `review-first`
-    # rule is gone: the engine's two approval gates already stop every run for
-    # a person, so a review step in front added nothing.
+    # Any supported step may open a workflow without a starter. The engine's
+    # two approval gates already stop every run for a person.
 
     # --- terminal connectors close the flow --------------------------------
     for index, kind in enumerate(types):
@@ -286,6 +308,9 @@ def validate_business_rules(
 
     # --- per-node settings -------------------------------------------------
     for step, kind in zip(steps, types):
+        if removed_step_kind(kind):
+            # Already reported as removed-node above; do not add a duplicate.
+            continue
         node = NODE_BY_TYPE.get(kind)  # type: ignore[arg-type]
         if node is None:
             issues.append(_violation("unknown-node", f"This step type is not available ('{kind}').", step_id(step)))
@@ -337,7 +362,7 @@ def validate_business_rules(
                         step_id(step),
                     )
                 )
-            else:
+            elif recipient.casefold() not in SYSTEM_RECIPIENT_PLACEHOLDERS:
                 try:
                     normalize_identifier("GMAIL", "EXACT", recipient)
                 except WhitelistValidationError:
@@ -356,18 +381,26 @@ def validate_business_rules(
 
         if kind in {"llm_agent", "agent_react"} and not str(config.get("instruction") or "").strip():
             issues.append(
-                _violation("llm-instruction", "This AI step needs an instruction.", step_id(step))
+                _violation("llm-instruction", "AI Thinker needs an instruction.", step_id(step))
             )
 
         if kind == "document":
             template_id = str(config.get("templateId") or "").strip()
             output_format = str(config.get("outputFormat") or "DOCX").upper()
             output_scope = str(config.get("outputScope") or "PERSONAL").upper()
-            if output_format not in {"DOCX", "XLSX", "PDF", "JSON"}:
+            if output_format not in {
+                "DOCX",
+                "XLSX",
+                "PDF",
+                "JSON",
+                "HTML",
+                "CSV",
+                "PPTX",
+            }:
                 issues.append(
                     _violation(
                         "document-format",
-                        "Choose DOCX, XLSX, PDF or JSON for this document.",
+                        "Choose DOCX, XLSX, PDF, JSON, HTML, CSV or PPTX for this document.",
                         step_id(step),
                     )
                 )
@@ -453,7 +486,7 @@ def validate_ai_draft(
             instruction = str(own.get("instruction") or step.instruction or "").strip()
             if not instruction:
                 issues.append(
-                    _violation("llm-instruction", "This AI step needs an instruction.", step.id)
+                    _violation("llm-instruction", "AI Thinker needs an instruction.", step.id)
                 )
         if step.type == "document":
             template_id = str(own.get("templateId") or "").strip()
@@ -508,7 +541,13 @@ def validate_ai_draft(
         if step.type in {"gmail", "telegram"}:
             key = "emailRecipient" if step.type == "gmail" else "telegramChatId"
             destination = str(own.get(key) or "").strip()
-            if destination and _norm(destination) not in request:
+            # The inbound sender is a system-provided destination, not an
+            # invented address.  A draft may reference it by placeholder.
+            if (
+                destination
+                and _norm(destination) not in request
+                and destination.casefold() not in SYSTEM_RECIPIENT_PLACEHOLDERS
+            ):
                 issues.append(
                     _violation(
                         "recipient-invented",

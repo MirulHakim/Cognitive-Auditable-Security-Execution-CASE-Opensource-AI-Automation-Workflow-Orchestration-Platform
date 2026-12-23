@@ -30,6 +30,8 @@ MIME_BY_FORMAT = {
     "XLSX": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "JSON": "application/json",
     "HTML": "text/html; charset=utf-8",
+    "CSV": "text/csv; charset=utf-8",
+    "PPTX": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 }
 BUILDER_DIRS = {
     "PDF": get_workflow_settings().documents_root / "pdf",
@@ -179,6 +181,9 @@ async def generate_document(
         raise DocumentError("DOCUMENT_GENERATION_FAILED", "The generated file is missing.", 500)
 
     data = path.read_bytes()
+    from .document_formats import validate_generated_document
+
+    validate_generated_document(fmt, data)
     return GeneratedDocument(
         file=str(path),
         file_name=path.name,

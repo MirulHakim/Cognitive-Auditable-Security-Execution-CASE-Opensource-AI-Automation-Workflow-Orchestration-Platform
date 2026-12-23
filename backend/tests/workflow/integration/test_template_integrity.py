@@ -27,7 +27,7 @@ PURPOSE = "Handle staff leave applications and send the decision letter."
 
 def _steps() -> list[WorkflowStep]:
     return [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="doc-1",
             name="Write the letter",
@@ -52,7 +52,7 @@ async def _fetch(db, sql: str, params=()) -> list[dict]:
 
 def _runnable_steps() -> list[WorkflowStep]:
     return [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="ai-1",
             name="Summarise",
@@ -134,7 +134,7 @@ async def test_a_changed_working_copy_is_refused_before_execution_starts(
 
     # An edit to the stored working copy after the run was created.
     edited = [step_to_json(step) for step in _steps()]
-    edited[0]["name"] = "Review the case (changed after start)"
+    edited[0]["name"] = "Notify the case (changed after start)"
     async with db.connection() as conn:
         await conn.execute(
             "UPDATE workflow_instances SET steps = %s::jsonb WHERE instance_id = %s",
@@ -205,7 +205,7 @@ async def test_the_rejection_event_carries_hashes_and_no_template_content(
     assert details["approved_template_hash"] != details["working_copy_hash"]
     # Never template content, a prompt or recipient data.
     text = str(details)
-    assert "Review the case" not in text
+    assert "Notify the case" not in text
     assert "a@example.com" not in text
     assert "Secret Person" not in text
 
@@ -326,7 +326,7 @@ async def test_a_concurrent_working_copy_modification_cannot_bypass_the_hash_che
     instance_id = started["instance"]["instanceId"]
 
     edited = [step_to_json(step) for step in _runnable_steps()]
-    edited[0]["name"] = "Review the case (changed concurrently)"
+    edited[0]["name"] = "Notify the case (changed concurrently)"
     async with db.transaction() as tx:
         await tx.execute(
             "SELECT instance_id FROM workflow_instances WHERE instance_id = %s FOR UPDATE",
@@ -460,7 +460,7 @@ async def test_a_new_manual_version_waits_for_review_and_keeps_the_old_one(
     # The version may be edited while it is a draft: the content change happens
     # here, not on the approved row.
     changed = _steps()
-    changed[0] = WorkflowStep(id="review-1", name="Review the case twice", type="review")
+    changed[0] = WorkflowStep(id="notice-1", name="Notify twice", type="logic_condition", config={"expression": "subject != ''"})
     edited = await stack.template_service.update(
         v2["templateId"], UpdateTemplateRequest(steps=changed), user
     )
@@ -472,7 +472,7 @@ async def test_a_new_manual_version_waits_for_review_and_keeps_the_old_one(
     assert old["reviewStatus"] == "APPROVED"
     assert old["isActive"] is True
     assert old["templateHash"] == v1["templateHash"]
-    assert old["steps"][0]["name"] == "Review the case"
+    assert old["steps"][0]["name"] == "Notify the case"
 
     # Only a person can make the new version the approved one.
     with pytest.raises(WorkflowError) as refused:
@@ -509,7 +509,7 @@ async def test_an_existing_run_keeps_its_snapshot_after_a_new_version(
 
     v2 = await stack.template_service.create_version(v1["templateId"], user)
     changed = _steps()
-    changed[0] = WorkflowStep(id="review-1", name="A different review", type="review")
+    changed[0] = WorkflowStep(id="notice-1", name="A different notice", type="logic_condition", config={"expression": "subject != ''"})
     await stack.template_service.update(
         v2["templateId"], UpdateTemplateRequest(steps=changed), user
     )

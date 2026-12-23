@@ -45,7 +45,7 @@ const base: InstanceDetail = {
     templateName: "Refund case",
     templateVersion: 1,
     steps: [
-      { id: "review-1", name: "Review the case", type: "review", description: "" },
+      { id: "notice-1", name: "Notify the case", type: "notification", description: "" },
       {
         id: "send-1",
         name: "Send the outcome",
@@ -68,7 +68,7 @@ const base: InstanceDetail = {
     instanceId: "i-1",
     stepNumber: 2,
     totalSteps: 4,
-    step: { id: "gate_1", name: "Gate 1 — approve the plan", type: "review", description: "" },
+    step: { id: "gate_1", name: "Gate 1 — approve the plan", type: "approval", description: "" },
   },
   provenance: {
     status: "SEALED",
@@ -163,7 +163,7 @@ describe("RunDetail", () => {
       instanceId: "i-1",
       stepNumber: 4,
       totalSteps: 4,
-      step: { id: "gate_2", name: "Gate 2 — approve delivery", type: "review", description: "" },
+      step: { id: "gate_2", name: "Gate 2 — approve delivery", type: "approval", description: "" },
       deliveries: [
         {
           channel: "GMAIL",
@@ -244,7 +244,7 @@ describe("RunDetail", () => {
       instanceId: "i-1",
       stepNumber: 4,
       totalSteps: 4,
-      step: { id: "gate_2", name: "Gate 2 — approve delivery", type: "review", description: "" },
+      step: { id: "gate_2", name: "Gate 2 — approve delivery", type: "approval", description: "" },
       deliveries: [
         {
           channel: "GMAIL",
@@ -324,11 +324,11 @@ describe("RunDetail", () => {
       finishedAt: "2026-12-04T10:05:01Z",
     };
     const review: StepRun = {
-      runId: "r-review",
+      runId: "r-notice",
       instanceId: "i-1",
-      stepId: "review-1",
-      stepType: "review",
-      status: "COMPLETED",
+      stepId: "notice-1",
+      stepType: "notification",
+      status: "SIMULATED",
       performedBy: null,
       result: {},
       startedAt: "2026-12-04T10:05:02Z",
@@ -365,7 +365,7 @@ describe("RunDetail Gate 2 recipient choice", () => {
       instanceId: "i-1",
       stepNumber: 4,
       totalSteps: 4,
-      step: { id: "gate_2", name: "Gate 2 — approve delivery", type: "review", description: "" },
+      step: { id: "gate_2", name: "Gate 2 — approve delivery", type: "approval", description: "" },
       deliveries,
       ...(account ? { account } : {}),
       ...(telegramAccount ? { telegramAccount } : {}),

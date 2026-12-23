@@ -12,7 +12,7 @@ def generate_pdf_safely(data) -> str:
     # 🛡️ Security Check: Ensure file is written ONLY in current directory
     script_dir = Path(__file__).parent.resolve()
     clean_filename = Path(data.filename).name
-    if not clean_filename.endswith(".pdf"):
+    if not clean_filename.lower().endswith(".pdf"):
         clean_filename += ".pdf"
         
     target_path = (script_dir / clean_filename).resolve()

@@ -54,7 +54,7 @@ def test_an_ai_step_that_is_not_the_last_before_the_send_is_not_asked():
         "cursor": 0,
         "steps": [
             {"id": "ai-1", "type": "llm_agent", "config": {}},
-            {"id": "review-1", "type": "review", "config": {}},
+            {"id": "notice-1", "type": "notification", "config": {}},
             {"id": "ai-2", "type": "llm_agent", "config": {}},
             {"id": "send-1", "type": "gmail", "config": {"recipientMode": "ai"}},
         ],

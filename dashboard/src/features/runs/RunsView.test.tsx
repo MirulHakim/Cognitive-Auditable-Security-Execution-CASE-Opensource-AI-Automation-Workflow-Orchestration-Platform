@@ -115,7 +115,7 @@ describe("RunsView tabs", () => {
         currentStep: "intake-1",
         cursorIndex: 1,
         steps: [
-          { id: "review-1", name: "Review the case", type: "review", description: "" },
+          { id: "notice-1", name: "Notify the case", type: "notification", description: "" },
           { id: "intake-1", name: "Upload the letter", type: "intake", description: "" },
           { id: "send-1", name: "Send the outcome", type: "gmail", description: "" },
         ],

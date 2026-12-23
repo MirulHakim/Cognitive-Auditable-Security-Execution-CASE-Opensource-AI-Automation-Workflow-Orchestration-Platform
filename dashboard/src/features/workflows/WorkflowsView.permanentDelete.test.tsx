@@ -34,9 +34,9 @@ const template: Template = {
   version: 1,
   steps: [
     {
-      id: "review-1",
-      name: "Review the case",
-      type: "review",
+      id: "notice-1",
+      name: "Notify the case",
+      type: "notification",
       description: "",
       config: {},
     },

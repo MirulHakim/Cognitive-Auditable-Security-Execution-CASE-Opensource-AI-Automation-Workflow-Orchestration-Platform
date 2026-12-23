@@ -24,7 +24,7 @@ def _state(instance_id: str):
         "templateName": "Gate test",
         "input": {"complainant": "A"},
         "steps": [
-            {"id": "review-1", "name": "Review", "type": "review", "description": "", "config": {}},
+            {"id": "notify-1", "name": "Notify", "type": "notification", "description": "", "config": {}},
             {"id": "send-1", "name": "Send", "type": "gmail", "description": "", "config": {}},
         ],
         "cursor": 0,
@@ -49,7 +49,7 @@ async def test_run_pauses_at_gate1_gate2_then_delivers_simulated():
     assert engine.interrupt_of(after_gate1)["gate"] == 2
     first_events = after_gate1["events"]
     assert [event["status"] for event in first_events if event["stepType"] == "gate_1"] == ["APPROVED"]
-    assert [event["stepType"] for event in first_events if event["stepType"] == "review"] == ["review"]
+    assert [event["status"] for event in first_events if event["stepType"] == "notification"] == ["SIMULATED"]
 
     delivered = await engine.resume(
         "run-1", {"approved": True, "by": "u-1", "comments": "ship"}

@@ -43,7 +43,7 @@ class _Llm:
 
 def _steps(accepted: list[str] | None = None) -> list[WorkflowStep]:
     return [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="intake-1",
             name="Upload the document",
@@ -59,12 +59,6 @@ def _steps(accepted: list[str] | None = None) -> list[WorkflowStep]:
             name="Summarise",
             type="llm_agent",
             config={"instruction": "Summarise the case."},
-        ),
-        WorkflowStep(
-            id="check-1",
-            name="Check the reading",
-            type="validation",
-            config={"requiredFields": ["intake.intake-1"]},
         ),
     ]
 
@@ -157,8 +151,6 @@ async def test_one_text_file_resumes_the_run_and_reaches_the_ai(custom_stack, us
     assert result["fileHash"]
     assert resumed["instance"]["status"] == "PAUSED"
     assert resumed["pendingApproval"]["step"]["id"] == "gate_2"
-    check = next(run for run in resumed["stepRuns"] if run["stepId"] == "check-1")
-    assert check["status"] == "COMPLETED"
     assert "Paip bocor di blok B." in "\n".join(llm.text_calls)
 
 

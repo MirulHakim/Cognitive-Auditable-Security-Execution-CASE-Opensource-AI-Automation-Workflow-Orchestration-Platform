@@ -38,9 +38,9 @@ PROMPT = "Draft a workflow that reviews a leave application, reads the attached 
 DRAFT_STEPS = [
     {
         "id": "step-1",
-        "name": "Check the request",
-        "type": "review",
-        "description": "An officer checks the details.",
+        "name": "Notify the officer",
+        "type": "notification",
+        "description": "A simulated notice is recorded for the officer.",
         "config": {},
     },
     {
@@ -135,7 +135,7 @@ def _draft(steps: list[dict], name: str = "Leave reply") -> dict:
 async def test_drafter_returns_a_clarifying_question_when_the_model_asks_one():
     draft, question = await draft_template(
         PROMPT,
-        [{"type": "review", "title": "Review", "category": "manual", "description": "x"}],
+        [{"type": "notification", "title": "Send a notice", "category": "manual", "description": "x"}],
         _StubLlm(json_value={"needsClarification": True, "question": "Who approves it?"}),
     )
 
@@ -159,7 +159,7 @@ async def test_drafting_uses_the_longer_draft_timeout_and_its_repair_does_too():
             return await super().generate_json(*args, **kwargs)
 
     catalogue = [
-        {"type": "review", "title": "Review", "category": "manual", "description": "x"}
+        {"type": "notification", "title": "Send a notice", "category": "manual", "description": "x"}
     ]
 
     # A cold draft needs more than the 60 s matching bound.
@@ -182,9 +182,11 @@ async def test_drafting_uses_the_longer_draft_timeout_and_its_repair_does_too():
 async def test_drafter_prompt_offers_no_approval_step_and_bans_one_explicitly():
     from src.ai_intent.drafter import build_prompt
 
-    prompt = build_prompt(PROMPT, [{"type": "review", "title": "Review", "category": "manual", "description": "x"}])
+    prompt = build_prompt(PROMPT, [{"type": "notification", "title": "Send a notice", "category": "manual", "description": "x"}])
 
     assert "never add an approval" in prompt.lower()
+    assert "Validation Check and Human Review are not supported workflow steps" in prompt
+    assert "needsclarification" in prompt.lower()
     assert '"type": "approval"' not in prompt
     # Every step must carry the settings the engine will execute (fix A).
     assert '"config"' in prompt
@@ -381,7 +383,7 @@ async def test_a_draft_that_breaks_a_workflow_rule_is_rejected_with_the_violatio
 @pytest.mark.anyio
 async def test_a_generated_approval_step_is_refused():
     steps = [
-        {"id": "s1", "name": "Review", "type": "review", "description": "", "config": {}},
+        {"id": "s1", "name": "Notify", "type": "notification", "description": "", "config": {}},
         {"id": "s2", "name": "Approve", "type": "approval", "description": "", "config": {}},
     ]
     repository = InMemoryAuditRepository()
@@ -408,7 +410,7 @@ def test_approval_is_not_a_catalogue_node_and_the_rule_names_it():
 def test_a_step_type_outside_the_catalogue_is_a_rule_violation():
     issues = validate_business_rules(
         "Unknown node",
-        [{"id": "s1", "name": "Do it", "type": "review", "description": ""},
+        [{"id": "s1", "name": "Notify", "type": "notification", "description": ""},
          {"id": "s2", "name": "Mystery", "type": "not_a_node", "description": ""}],
     )
 
@@ -471,7 +473,7 @@ async def test_the_saved_steps_are_exactly_what_the_model_returned():
 @pytest.mark.anyio
 async def test_an_invalid_node_configuration_is_rejected():
     steps = [
-        {"id": "s1", "name": "Review the request", "type": "review", "description": "", "config": {}},
+        {"id": "s1", "name": "Notify intake", "type": "notification", "description": "", "config": {}},
         {
             "id": "s2",
             "name": "Notify the officer",
@@ -494,7 +496,7 @@ async def test_an_invalid_node_configuration_is_rejected():
 def test_a_catalogue_step_type_survives_schema_validation():
     steps = [WorkflowStep.model_validate(step) for step in DRAFT_STEPS]
 
-    assert [step.type for step in steps] == ["review", "intake", "document"]
+    assert [step.type for step in steps] == ["notification", "intake", "document"]
     assert validate_business_rules("Leave reply", steps) == []
 
 
@@ -507,9 +509,9 @@ AI_STEP_DRAFT = {
     "steps": [
         {
             "id": "step-1",
-            "name": "Check the request",
-            "type": "review",
-            "description": "An officer checks the request.",
+            "name": "Notify the officer",
+            "type": "notification",
+            "description": "A simulated notice is recorded for the officer.",
             "config": {},
         },
         {
@@ -568,7 +570,7 @@ async def test_a_generated_draft_is_stored_with_executable_step_configs():
     result = await service.generate(PROMPT, _user())
 
     saved = templates.created[0]["steps"]
-    assert [step["type"] for step in saved] == ["review", "llm_agent", "document"]
+    assert [step["type"] for step in saved] == ["notification", "llm_agent", "document"]
     ai_config = saved[1]["config"]
     assert ai_config["instruction"] == AI_STEP_DRAFT["steps"][1]["config"]["instruction"]
     # The model's own settings are stored: nothing is filled in on its behalf.
@@ -713,3 +715,29 @@ async def test_an_ai_draft_is_never_approved_or_activated_by_the_model():
     assert result["template"]["isActive"] is False
     assert templates.created[0]["review_status"] == "PENDING"
     assert "is_active" not in templates.created[0]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "step_type,label",
+    [("validation", "Validation Check"), ("review", "Human Review")],
+)
+async def test_ai_thinker_never_generates_a_removed_node(step_type, label):
+    steps = [
+        {"id": "s1", "name": "Old step", "type": step_type, "description": "", "config": {}},
+        {
+            "id": "s2",
+            "name": "Notify",
+            "type": "notification",
+            "description": "",
+            "config": {"channel": "email"},
+        },
+    ]
+    service, templates = _service(_StubLlm(json_value=_draft(steps)))
+
+    result = await service.generate(PROMPT, _user())
+
+    assert result["needsClarification"] is True
+    assert label in result["question"]
+    assert "no longer a supported" in result["question"].lower()
+    assert templates.created == []

@@ -3,6 +3,13 @@
 **Owner:** Samantha (Workflow Engine + AI Intent Classification)
 **Status:** decisions settled. Reply only if one of them doesn't work for your module.
 
+> **Update — removed workflow nodes and AI Thinker rename (2026-12-22):** `Validation Check`
+> (`validation`) and `Human Review` (`review`) are no longer supported workflow steps. The
+> `llm_agent` step is presented as **AI Thinker**. Gate 1, Gate 2 and human approval of
+> AI-drafted templates remain mandatory. Statements below that list `review`/`validation` as
+> template steps or first-step rules are superseded; see
+> [`PHASE6_NODE_REMOVAL.md`](PHASE6_NODE_REMOVAL.md). System-level validation stays.
+
 > **For the AI coding assistant:** read this whole file, `docs/audit/README.md` (sections 3–7), `backend/src/audit/port.py`, `catalogue.py`, `errors.py`, `docs/audit/AUDIT_MODULE_PLAN.md` Appendix A and `backend/server.py` before writing code. Use the code in `template-module/server/src/` as the reference for behaviour, but write everything in Python inside `backend/`. Follow the order in §9; §12 splits it into small prompts, one at a time. After each step, run its check and the tests, then stop and report what changed before starting the next step. Don't change anything in §4 (Decisions) or in `src/audit/` without asking.
 
 ---
@@ -141,7 +148,7 @@ Why: `backend/src/storage/migrate.py` applies files in filename order, so copied
 
 **New, for D6:** `POST /api/templates/{id}/versions` creates version + 1 from an approved template (PENDING). The dashboard has no button for it yet, so tell Amirul when the endpoint exists.
 
-**Rules** (port `businessRules.ts`): max steps, unique step ids, first step is `review`, roles and channels from config. **Remove** the `approval` step type and the `approval-requires-validation` rule (D7). Deactivated templates are never offered to the matcher or the operator.
+**Rules** (port `businessRules.ts`): max steps, unique step ids, trigger-first, selection-condition position, terminal-last, roles and channels from config. **Remove** the `approval` step type and the `approval-requires-validation` rule (D7); removed `validation` and `review` step types are rejected with `removed-node`. Deactivated templates are never offered to the matcher or the operator.
 
 ### S2 — Engine (`src/workflow/engine.py`)
 
@@ -151,7 +158,7 @@ Port `execution/graph.ts`, but with the gates fixed around the template's steps:
 START
   → instantiate     working copy of the template for this request (TEMPLATE_INSTANTIATED)
   → gate_1          interrupt(): operator reviews the working copy        (GATE1_SUBMITTED, then GATE1_APPROVED / GATE1_REJECTED)
-  → run_steps       the template's steps in order: review, validation, intake, document, notification
+  → run_steps       the template's supported steps in order (intake, llm_agent/AI Thinker, document, logic_condition, notification, gmail, telegram, …)
                     (EXECUTION_STARTED first; ATTACHMENT_EXTRACTED, AI_CONTENT_GENERATED, DOCUMENT_GENERATED as they happen)
   → gate_2          interrupt(): operator reviews the generated document   (GATE2_APPROVED / GATE2_REJECTED)
   → deliver         (JOB_DELIVERED)

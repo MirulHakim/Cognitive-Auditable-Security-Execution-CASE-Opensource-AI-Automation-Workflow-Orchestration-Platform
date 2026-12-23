@@ -31,15 +31,9 @@ def _steps(sample: dict | None = None) -> list[WorkflowStep]:
     if sample is not None:
         config["sample"] = sample
     return [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="intake-1", name="Upload the letter", type="intake", config=config
-        ),
-        WorkflowStep(
-            id="check-1",
-            name="Check the reading",
-            type="validation",
-            config={"requiredFields": ["intake.intake-1"]},
         ),
         WorkflowStep(
             id="ai-1",
@@ -144,9 +138,8 @@ async def test_a_docx_upload_is_read_and_the_run_resumes(custom_stack, user) -> 
     assert "penghawa dingin" in result["text"]
     assert "Please repair the unit" in result["text"]
     assert "| Penapis | 2 |" in result["text"]
-    # The step after the pause only passes because the reading was passed on.
-    assert runs["check-1"]["status"] == "COMPLETED"
-    assert runs["check-1"]["result"]["checked"] == ["intake.intake-1"]
+    # The AI step after the pause receives the reading.
+    assert runs["ai-1"]["status"] == "COMPLETED"
 
 
 @pytest.mark.anyio

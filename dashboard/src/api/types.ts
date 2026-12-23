@@ -1,8 +1,6 @@
 /* Shapes returned by the unified CASE FastAPI backend. */
 
 export type StepType =
-  | "review"
-  | "validation"
   /** Display-only pseudo-step for the two fixed engine gates; never a template step. */
   | "approval"
   | "intake"
@@ -364,7 +362,14 @@ export interface StepRun {
 
 /* ---------------- documents library ---------------- */
 
-export type DocumentFormat = "DOCX" | "XLSX" | "PDF" | "JSON";
+export type DocumentFormat =
+  | "DOCX"
+  | "XLSX"
+  | "PDF"
+  | "JSON"
+  | "HTML"
+  | "CSV"
+  | "PPTX";
 export type DocumentScope = "WORKSPACE" | "PERSONAL";
 
 export interface DocumentPlaceholder {

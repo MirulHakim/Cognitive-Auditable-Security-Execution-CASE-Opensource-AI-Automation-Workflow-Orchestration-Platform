@@ -60,7 +60,7 @@ class _EchoLlm:
 
 def _document_steps() -> list[WorkflowStep]:
     return [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="ai-1",
             name="Summarise",
@@ -84,7 +84,7 @@ def _document_steps() -> list[WorkflowStep]:
 
 def _intake_steps() -> list[WorkflowStep]:
     return [
-        WorkflowStep(id="review-1", name="Review the case", type="review"),
+        WorkflowStep(id="notice-1", name="Notify the case", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="intake-1",
             name="Upload the letter",
@@ -93,12 +93,6 @@ def _intake_steps() -> list[WorkflowStep]:
                 "acceptedFileTypes": ["pdf"],
                 "instruction": "Summarise the letter.",
             },
-        ),
-        WorkflowStep(
-            id="check-1",
-            name="Check the summary",
-            type="validation",
-            config={"requiredFields": ["intake.intake-1"]},
         ),
         WorkflowStep(
             id="ai-1",
@@ -176,7 +170,7 @@ async def test_steps_run_in_order_and_the_document_step_uses_the_ai_text(
             for run in detail["stepRuns"]
             if not run["stepId"].startswith("gate_")
         ]
-        assert ordered == ["review-1", "ai-1", "doc-1", "send-1"]
+        assert ordered == ["notice-1", "ai-1", "doc-1", "send-1"]
         assert runs["ai-1"]["result"]["text"] == AI_TEXT
         # The document step was prompted with the AI step's own answer.
         assert AI_TEXT in stack.llm.prompts[-1]
@@ -279,10 +273,6 @@ async def test_intake_reads_a_real_pdf_and_passes_it_to_the_next_steps(
     assert runs["intake-1"]["status"] == "COMPLETED"
     assert runs["intake-1"]["result"]["method"].startswith("pdf")
     assert runs["intake-1"]["result"]["fileHash"] == sha256_hex(data)
-    # The validation step requires the intake's field, so it only passes
-    # because the reading was passed on to the steps after the upload.
-    assert runs["check-1"]["status"] == "COMPLETED"
-    assert runs["check-1"]["result"]["checked"] == ["intake.intake-1"]
     assert runs["ai-1"]["status"] == "COMPLETED"
     # The reading itself stays in the graph state and the step event; the
     # instance row still carries the input it was started with.
@@ -349,8 +339,8 @@ async def test_intake_refuses_an_unsupported_file_and_keeps_the_run_paused(
     detail = await stack.instance_service.detail(instance_id)
     assert detail["instance"]["status"] == "PAUSED"
     assert detail["instance"]["currentStep"] == "intake-1"
-    # Gate 1 and the review before the upload are recorded; no step read a file.
-    assert [run["stepId"] for run in detail["stepRuns"]] == ["gate_1", "review-1"]
+    # Gate 1 and the notice before the upload are recorded; no step read a file.
+    assert [run["stepId"] for run in detail["stepRuns"]] == ["gate_1", "notice-1"]
     actions = await audit_actions(instance_id)
     assert A.ATTACHMENT_EXTRACTED.value not in actions
     assert A.AI_CONTENT_GENERATED.value not in actions

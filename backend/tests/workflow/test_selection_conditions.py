@@ -118,7 +118,7 @@ def _names(issues: list[dict]) -> set[str]:
 def test_selection_condition_may_open_a_workflow_without_a_trigger():
     steps = [
         _step("gate", "logic_condition", {"mode": "selection", "expression": "source == 'GMAIL'"}),
-        _step("look", "review"),
+        _step("look", "notification"),
         _step("send", "gmail"),
     ]
     assert _names(_rules(steps)) == set()
@@ -149,7 +149,7 @@ def test_two_selection_conditions_are_refused():
 
 def test_selection_condition_after_another_decision_is_refused():
     steps = [
-        _step("look", "review"),
+        _step("look", "notification"),
         _step("gate", "logic_condition", {"mode": "selection", "expression": "source == 'GMAIL'"}),
         _step("send", "gmail"),
     ]
@@ -167,7 +167,7 @@ def test_selection_condition_cannot_carry_execution_routes():
                 "routes": {"true": "look", "merge": "send"},
             },
         ),
-        _step("look", "review"),
+        _step("look", "notification"),
         _step("send", "gmail"),
     ]
     assert "selection-no-routes" in _names(_rules(steps))
@@ -248,7 +248,7 @@ def test_branch_mode_is_validated_as_a_branch_and_not_converted():
 
 def test_legacy_condition_without_a_mode_is_untouched():
     steps = [
-        _step("look", "review"),
+        _step("look", "notification"),
         _step("gate", "logic_condition", {"expression": "amount > 400"}),
         _step("send", "gmail"),
     ]
@@ -257,7 +257,7 @@ def test_legacy_condition_without_a_mode_is_untouched():
 
 def test_legacy_if_else_value_is_not_a_selection_condition():
     steps = [
-        _step("look", "review"),
+        _step("look", "notification"),
         _step(
             "gate",
             "logic_condition",
@@ -295,7 +295,7 @@ def test_selection_condition_is_part_of_the_template_hash():
 
 def test_template_hash_is_stable_without_a_selection_condition():
     plain = [
-        {"id": "look", "name": "Look", "type": "review", "description": "", "config": {}},
+        {"id": "look", "name": "Notify", "type": "notification", "description": "", "config": {}},
         {"id": "send", "name": "Send", "type": "gmail", "description": "", "config": {}},
     ]
     assert compute_template_hash(plain) == compute_template_hash(list(plain))

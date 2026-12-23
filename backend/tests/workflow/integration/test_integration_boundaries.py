@@ -42,7 +42,7 @@ async def _approved(stack, user, steps, name: str):
 
 def _delivery_steps() -> list[WorkflowStep]:
     return [
-        WorkflowStep(id="review-1", name="Review", type="review"),
+        WorkflowStep(id="notice-1", name="Notify", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="send-1",
             name="Send",
@@ -73,7 +73,7 @@ async def test_a_failing_external_http_step_fails_the_run_before_delivery(
         lambda: replace(get_workflow_settings(), allow_http_steps=True),
     )
     steps = [
-        WorkflowStep(id="review-1", name="Review", type="review"),
+        WorkflowStep(id="notice-1", name="Notify", type="logic_condition", config={"expression": "subject != ''"}),
         WorkflowStep(
             id="http-1",
             name="Send to the website",
@@ -104,7 +104,7 @@ async def test_a_failing_external_http_step_fails_the_run_before_delivery(
     assert detail["instance"]["failureCode"] == "HTTP_REQUEST_FAILED"
 
     runs = {run["stepId"]: run for run in detail["stepRuns"]}
-    assert runs["review-1"]["status"] == "COMPLETED"
+    assert runs["notice-1"]["status"] == "COMPLETED"
     assert runs["http-1"]["status"] == "FAILED"
     assert runs["http-1"]["result"]["reason"] == "HTTP_REQUEST_FAILED"
     # A broken external call never reaches the delivery connector.

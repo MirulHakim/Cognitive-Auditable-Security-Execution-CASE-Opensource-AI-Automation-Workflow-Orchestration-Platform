@@ -39,9 +39,9 @@ function template(overrides: Partial<Template> = {}): Template {
     version: 1,
     steps: [
       {
-        id: "review-1",
-        name: "Review the case",
-        type: "review",
+        id: "notice-1",
+        name: "Notify the case",
+        type: "notification",
         description: "",
         config: {},
         position: { x: 80, y: 80 },
@@ -140,7 +140,7 @@ describe("WorkflowEditor Start action", () => {
 
     // Adding a node marks the canvas dirty without touching the frozen template.
     await user.click(screen.getByRole("button", { name: "Add node" }));
-    await user.click(await screen.findByText("LLM Reasoner"));
+    await user.click(await screen.findByText("AI Thinker"));
 
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Start workflow" })).toBeDisabled(),

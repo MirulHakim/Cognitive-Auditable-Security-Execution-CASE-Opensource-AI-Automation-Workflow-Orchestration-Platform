@@ -88,8 +88,8 @@ def _template() -> dict[str, Any]:
             },
             {
                 "id": "step-2",
-                "name": "Review",
-                "type": "review",
+                "name": "Notify",
+                "type": "notification",
                 "description": "",
                 "config": {},
             },

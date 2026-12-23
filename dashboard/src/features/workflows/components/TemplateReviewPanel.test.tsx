@@ -34,9 +34,9 @@ const pending: Template = {
   version: 1,
   steps: [
     {
-      id: "review-1",
-      name: "Review the refund",
-      type: "review",
+      id: "notice-1",
+      name: "Notify the requester",
+      type: "notification",
       description: "",
       config: {},
     },

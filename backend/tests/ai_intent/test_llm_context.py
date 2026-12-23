@@ -371,7 +371,7 @@ def _step(index: int) -> dict:
     return {
         "id": f"s{index}",
         "name": f"Step {index}",
-        "type": "review",
+        "type": "notification",
         "description": f"Description {index} " + ("detail " * 20),
         "config": {"instruction": f"Instruction {index} " + ("more " * 30)},
     }
@@ -469,14 +469,14 @@ async def test_a_prompt_inside_the_budget_still_reaches_the_model():
             {
                 "id": "s1",
                 "name": "Inspect the ceiling light",
-                "type": "review",
+                "type": "notification",
                 "description": "Check the flickering ceiling light in the reception area.",
                 "config": {},
             },
             {
                 "id": "s2",
                 "name": "Repair the light",
-                "type": "review",
+                "type": "notification",
                 "description": "Repair the reception light.",
                 "config": {},
             },

@@ -47,16 +47,6 @@ interface ManualConfig {
 }
 
 const META: Record<string, { badge: string; hint: string; color: string }> = {
-  review: {
-    badge: "REVIEW",
-    hint: "Paused until someone reviews the case",
-    color: "text-warning bg-warning/10 border-warning/20",
-  },
-  validation: {
-    badge: "CHECK",
-    hint: "Automatic check before the run continues",
-    color: "text-demo bg-demo/10 border-demo/20",
-  },
   intake: {
     badge: "UPLOAD",
     hint: "Waits for a file, then the AI reads it",
@@ -75,9 +65,9 @@ const META: Record<string, { badge: string; hint: string; color: string }> = {
 };
 
 /**
- * A manual step is one card with one incoming and one outgoing wire. Review,
- * validation, intake, notification and db_query share this shape; their
- * FastAPI catalogue entry supplies the title, description and defaults.
+ * A manual step is one card with one incoming and one outgoing wire. Intake,
+ * notification and db_query share this shape; their FastAPI catalogue entry
+ * supplies the title, description and defaults.
  */
 export const ManualStepNode: React.FC<ManualStepNodeProps> = ({
   node,
@@ -257,7 +247,7 @@ export const ManualStepNode: React.FC<ManualStepNodeProps> = ({
             e.stopPropagation();
             onConnectTarget?.(node.id, "tool");
           }}
-          title="Connect to the left port under an AI step (LLM Reasoner)"
+          title="Connect to the left port under AI Thinker"
           className="connection-handle absolute -top-2 left-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-surface-sunken border-2 border-success hover:scale-125 transition-transform cursor-pointer z-30 shadow-md shadow-success/50"
         />
       ) : (
